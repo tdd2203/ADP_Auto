@@ -8,13 +8,15 @@
 //              recreate changes the fingerprint values in NOT_COPYABLE (fidelity.js)
 //   lost     - deleted, gone from the recycle bin, and no bundle
 // Profiles and recycle-bin entries that no email claims are listed apart ("unlinked").
+// Removed emails (accounts.js) are listed apart too: waiting to be purged, then history only. Their
+// deleted profiles and saved bundles are not shown as "unlinked" - they belong to the removed email.
 //
 // Measured 2026-11-15 on this machine (TEST profiles): the plan allows 22 profiles; a profile in the
 // recycle bin does NOT use a slot (create after delete succeeded at 22/22); restore-recycle-bin is
 // refused at 22/22 ("after restoration the number of profiles exceeds the package limit").
 import { RECYCLE_DAYS } from '../session/index.js';
 import { listBundles } from './bundles.js';
-import { savedProxies, proxyUsage, proxyIdOf, isTestEmail, profileNameFor } from './accounts.js';
+import { savedProxies, proxyUsage, proxyHistory, proxyIdOf, isTestEmail, profileNameFor, REMOVE_GRACE_DAYS } from './accounts.js';
 import { mailboxes } from './settings.js';
 
 export const PLAN_LIMIT = Number(process.env.UI_PROFILE_LIMIT) || 22;
@@ -69,6 +71,8 @@ function profileState(id, { monitor, binById, bundles }) {
 }
 
 export async function buildVault({ ads, monitor, state, store }) {
+  // Right after a server restart the profile list is not loaded yet: every count would read 0.
+  if (!monitor.profilesAt) await monitor.tick({ full: true });
   const bin = await recycleBin(ads);
   const proxies = await savedProxies(ads);
   let boxes = null;
@@ -83,10 +87,12 @@ export async function buildVault({ ads, monitor, state, store }) {
   const bundles = baselineBundles();
   const accountsList = store.all();
   const usage = proxyUsage(proxies, accountsList, monitor.profiles);
+  const removedList = store.removed();
+  const history = proxyHistory(proxies, removedList);
   const limit = store.settings.proxyLimit;
   const proxyView = (id) => {
     const p = proxies.find((x) => x.id === id);
-    return p ? { id, type: p.type, host: p.host, test: p.test, used: usage.get(id).count, limit } : { id, missing: true };
+    return p ? { id, type: p.type, host: p.host, test: p.test, used: usage.get(id).count, limit, needsChange: Boolean(history.get(id)?.needsChange) } : { id, missing: true };
   };
   const ctx = { monitor, binById, bundles };
 
@@ -109,6 +115,7 @@ export async function buildVault({ ads, monitor, state, store }) {
 
   // Profiles no email claims: current ones, the recycle bin (test leftovers skipped) and bundles.
   const linked = new Set(accountsList.map((a) => a.profileId).filter(Boolean));
+  for (const t of removedList) for (const id of t.profileIds ?? []) linked.add(id);
   const unlinked = [];
   const seen = new Set();
   const push = (id, extra) => {
@@ -126,7 +133,37 @@ export async function buildVault({ ads, monitor, state, store }) {
     warnDays: WARN_DAYS,
     recycleDays: RECYCLE_DAYS,
     proxyLimit: limit,
-    proxies: proxies.map((p) => ({ id: p.id, type: p.type, host: p.host, test: p.test, used: usage.get(p.id).count, accounts: usage.get(p.id).accounts.length, others: usage.get(p.id).profiles })),
+    // users: the vault emails on this proxy (with the profile number when it has one), then
+    // profiles outside the vault that use the same host:port.
+    proxies: proxies.map((p) => {
+      const u = usage.get(p.id);
+      const emails = u.accounts.map((e) => {
+        const acc = accountsList.find((a) => a.email === e);
+        const prof = acc?.profileId ? monitor.profile(acc.profileId) : null;
+        return prof ? `#${prof.no} ${e}` : e;
+      });
+      const h = history.get(p.id);
+      return {
+        id: p.id, type: p.type, host: p.host, port: p.port, test: p.test, used: u.count, accounts: u.accounts.length, others: u.profiles, users: [...emails, ...u.profiles],
+        // emails the owner removed that ran on this proxy; needsChange: not handed to new accounts until changed
+        removed: (h?.emails ?? []).map((t) => ({ email: t.email, removedAt: t.removedAt, changed: Boolean(t.proxyChangedAt) })),
+        needsChange: Boolean(h?.needsChange),
+      };
+    }),
+    graceDays: REMOVE_GRACE_DAYS,
+    removed: removedList.map((t) => ({
+      email: t.email,
+      isTest: isTestEmail(t.email),
+      removedAt: t.removedAt,
+      purgeAt: t.purgeAt,
+      purgedAt: t.purgedAt ?? null,
+      daysLeft: t.purgedAt ? 0 : Math.max(0, Math.round(((t.purgeAt - Date.now()) / 86_400_000) * 10) / 10),
+      profileNo: t.profileNo,
+      proxyId: t.proxyId,
+      proxyLabel: t.proxyLabel,
+      proxyNeedsChange: Boolean(t.proxyId && history.get(t.proxyId)?.needsChange && !t.proxyChangedAt),
+      proxyMissing: Boolean(t.proxyId && !proxies.some((x) => x.id === t.proxyId)),
+    })),
     mail: { configured: Boolean(process.env.EMAIL_API_KEY), error: mailError, mailboxes: boxes ? boxes.length : null },
     canCreate: true,
     accounts,

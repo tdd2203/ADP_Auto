@@ -19,6 +19,7 @@ function summarize(file) {
     bytes: fs.statSync(file).size,
     exportedAt: bundle.exported_at ?? null,
     deletedAt: bundle.deleted_at ?? null,
+    cookiesUpdatedAt: bundle.cookies_updated_at ?? null, // retention.js: cookies refreshed after the first save
     source: {
       id: bundle.source?.profile_id ?? '',
       no: bundle.source?.profile_no ?? '',

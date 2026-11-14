@@ -4,6 +4,12 @@
 // directly. Any other profile is deleted only when the request carries its exact current name,
 // typed by the owner in the confirmation dialog, and the name is checked again against AdsPower
 // right before the delete.
+//
+// Saved data belongs to email accounts (owner, 2026-11-15): linking an email to a profile is what
+// starts it (first save right there, cookies refreshed afterwards: retention.js). A real profile
+// with no email cannot be exported or "saved then deleted", only deleted. Removing an email
+// (removeEmail) is the end of the account: its profile is deleted with it and its saved data is
+// deleted for good REMOVE_GRACE_DAYS later.
 import path from 'node:path';
 import { TEST_PREFIX } from '../adspower/index.js';
 import {
@@ -15,7 +21,8 @@ import { checkProfile } from './login-runner.js';
 import { bundlePath } from './bundles.js';
 import { fidelityReport } from './fidelity.js';
 import { PLAN_LIMIT, baselineBundles, recycleBin } from './vault.js';
-import { savedProxies, proxyUsage, pickProxy, proxyIdOf, proxyKey, isTestEmail, profileNameFor } from './accounts.js';
+import { savedProxies, proxyUsage, proxyHistory, pickProxy, proxyIdOf, proxyKey, isTestEmail, profileNameFor, REMOVE_GRACE_DAYS } from './accounts.js';
+import { saveBaseline, syncCookies } from './retention.js';
 import { mailboxes } from './settings.js';
 import { kernelErrorText, clearKernelCache } from './kernels.js';
 
@@ -92,6 +99,36 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
     const free = PLAN_LIMIT - monitor.profiles.length;
     if (n > free) {
       throw new HttpError(409, `Không đủ chỗ: còn ${Math.max(0, free)}/${PLAN_LIMIT} chỗ trống, cần ${n}. Cất bớt tài khoản trước (AdsPower từ chối khôi phục khi đã đầy ${PLAN_LIMIT}).`);
+    }
+  }
+
+  /** Saving data needs an email on the profile (TEST profiles are exempt so the tool can be tried). */
+  function requireEmail(profiles, what) {
+    for (const p of profiles) {
+      if (!p.isTest && !store.byProfile(p.id)) throw new HttpError(400, `${label(p)} chưa gắn email nên ${what}. Gắn email cho nó trước (tab Kho tài khoản).`);
+    }
+  }
+
+  /**
+   * First save of a just-linked profile, or a cookie refresh when it already has a measured
+   * baseline. Never throws: a failed save is reported and the link stays.
+   * @returns {Promise<{ok:boolean, text:string}>}
+   */
+  async function firstSave(ctx, key, id) {
+    try {
+      const base = baselineBundles().get(id);
+      if (base?.measured) {
+        const r = await syncCookies(ads, id);
+        return { ok: true, text: r.status === 'updated' ? `cập nhật cookie ${r.before} → ${r.count}` : 'dữ liệu đã lưu từ trước' };
+      }
+      const open = (await ads.getActive(id)).active;
+      ctx.update(key, 'working', open ? 'lưu dữ liệu lần đầu (đang mở nên chưa đo fingerprint)' : 'lưu dữ liệu lần đầu: mở ẩn để đo fingerprint (khoảng 15 giây)');
+      const { file, bundle } = await saveBaseline(ads, id, { measure: !open });
+      ctx.log(`Lưu dữ liệu lần đầu: ${file} (${bundle.cookies.length} cookie${open ? ', chưa đo fingerprint' : ''})`, { key });
+      return { ok: true, text: `đã lưu ${bundle.cookies.length} cookie${open ? ', chưa đo fingerprint' : ' và fingerprint'}` };
+    } catch (err) {
+      ctx.log(`Chưa lưu được dữ liệu lần đầu: ${err.message}`, { key, level: 'warn' });
+      return { ok: false, text: 'CHƯA lưu được dữ liệu (xem nhật ký)' };
     }
   }
 
@@ -177,11 +214,14 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
           monitor.publish();
           return { site, tally };
         },
+        // A login changes the cookies: refresh the saved ones once the profiles are released.
+        after: () => api.retention?.sync(profiles.map((p) => p.id)),
       });
     },
 
     export({ profileIds, measure = false }) {
       const profiles = pickProfiles(profileIds);
+      requireEmail(profiles, 'không lưu dữ liệu');
       return jobs.create({
         kind: 'export',
         title: `Xuất bundle · ${profiles.length === 1 ? label(profiles[0]) : count(profiles.length, 'profile')}`,
@@ -383,11 +423,13 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
       const bin = await recycleBin(ads);
       const bundles = baselineBundles();
       const linked = [];
+      const firstSaves = [];
       for (const acc of added) {
         const p = monitor.profiles.find((x) => x.name.toLowerCase() === acc.email && !store.byProfile(x.id));
         if (p) {
           store.link(acc.email, p.id, proxyIdOf(proxies, p));
           linked.push(`${acc.email} → #${p.no}`);
+          firstSaves.push(p.id);
           continue;
         }
         const x = bin.find((y) => String(y.name ?? '').toLowerCase() === acc.email && !store.byProfile(String(y.profile_id)));
@@ -401,6 +443,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
         }
       }
       monitor.publish();
+      for (const id of firstSaves) api.saveFirst({ profileId: id });
       return {
         added: added.length,
         existing,
@@ -410,8 +453,89 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
       };
     },
 
-    removeEmail({ email }) {
-      store.remove(email);
+    /** First save for a linked profile that has none yet (emails linked by name, or found by the cookie refresh). */
+    saveFirst({ profileId }) {
+      const p = monitor.profile(String(profileId));
+      if (!p || !store.byProfile(p.id) || jobs.claims.has(p.id)) return null;
+      return jobs.create({
+        kind: 'export',
+        title: `Lưu dữ liệu lần đầu · ${label(p)}`,
+        items: [{ key: p.id, label: label(p) }],
+        claims: [p.id],
+        run: async (ctx) => {
+          const r = await firstSave(ctx, p.id, p.id);
+          ctx.update(p.id, r.ok ? 'done' : 'warn', r.text);
+        },
+      });
+    },
+
+    /**
+     * Remove an email: the account is no longer used. Its profile is deleted with it (data saved
+     * first, so the removal can be undone), the email moves to the "removed" list, and
+     * REMOVE_GRACE_DAYS later its saved data is deleted for good. `confirm` must be the email itself,
+     * typed by the owner (rule 1: this deletes a real profile).
+     */
+    removeEmail({ email, confirm }) {
+      const acc = store.find(email);
+      if (!acc) throw new HttpError(404, `Không có ${email} trong kho`);
+      if (String(confirm ?? '').trim().toLowerCase() !== acc.email) throw new HttpError(400, `Gõ lại đúng email ${acc.email} để xác nhận xóa.`);
+      const id = acc.profileId;
+      if (id && monitor.openIds.has(id)) throw new HttpError(400, `Profile của ${acc.email} đang mở. Đóng nó trước khi xóa email.`);
+      return jobs.create({
+        kind: 'remove-email',
+        title: `Xóa email ${acc.email}`,
+        items: [{ key: acc.email, label: acc.email }],
+        claims: [`email:${acc.email}`, ...(id ? [id] : [])],
+        run: async (ctx) => {
+          const key = acc.email;
+          const proxies = await savedProxies(ads);
+          const px = proxies.find((q) => q.id === acc.proxyId);
+          let how = 'không có profile để xóa';
+          let profileNo = null;
+          const fresh = id ? await ads.getProfile(id) : null;
+          if (fresh) {
+            profileNo = String(fresh.profile_no ?? '');
+            if ((await ads.getActive(id)).active) throw new Error('Profile đang mở: đóng nó trước. Chưa xóa gì.');
+            ctx.update(key, 'working', `lưu dữ liệu rồi xóa profile #${profileNo}`);
+            try {
+              // measure: the vault restores from the newest MEASURED bundle (baselineBundles), and this
+              // one carries the latest cookies and the browser-data backup an undo needs.
+              const { bundle } = await retireProfile(ads, id, { measure: true, cache: true });
+              how = `đã xóa profile #${profileNo} (lưu ${bundle.cookies.length} cookie${bundle.cache ? ' và dữ liệu trình duyệt' : ''})`;
+            } catch (err) {
+              // These two refusals happen before anything is deleted; the account is going away
+              // anyway, so delete without the extra save. Any other error stops the removal.
+              if (!/^Not retiring|^No cache folder/.test(err.message)) throw err;
+              ctx.log(`Không lưu thêm được trước khi xóa (${err.message}): xóa profile với dữ liệu đã lưu từ trước`, { key, level: 'warn' });
+              await ads.deleteProfiles([id]);
+              how = `đã xóa profile #${profileNo} (không lưu thêm được dữ liệu)`;
+            }
+            ctx.log(`Đã xóa profile ${id} của ${acc.email}`, { key, level: 'warn' });
+          } else if (id) {
+            how = 'profile đã bị xóa từ trước';
+          }
+          const tomb = store.remove(acc.email, {
+            profileNo,
+            proxyKey: px ? proxyKey(px.host, px.port) : null,
+            proxyLabel: px ? `${px.type} ${px.host}${px.port ? `:${px.port}` : ''}` : null,
+          });
+          store.save.flush();
+          ctx.update(key, 'done', `${how} · dữ liệu đã lưu sẽ bị xóa hẳn sau ${REMOVE_GRACE_DAYS} ngày (${new Date(tomb.purgeAt).toLocaleDateString('vi-VN')})${px ? ` · proxy #${px.id} cần đổi` : ''}`);
+          monitor.tick({ full: true });
+        },
+      });
+    },
+
+    /** Put a removed email back (within the grace period). Its profile, if deleted, shows as "in the recycle bin". */
+    restoreEmail({ email }) {
+      const acc = store.undoRemove(email);
+      monitor.publish();
+      return { ok: true, email: acc.email };
+    },
+
+    /** The owner changed this proxy in AdsPower: stop flagging it. */
+    proxyChanged({ proxyId }) {
+      if (!store.markProxyChanged(proxyId)) throw new HttpError(404, `Proxy #${proxyId} không có email đã xóa nào đang đánh dấu`);
       return { ok: true };
     },
 
@@ -455,7 +579,10 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
           store.link(acc.email, p.id, proxyId ?? acc.proxyId);
           const u = proxyId ? proxyUsage(proxies, store.all(), monitor.profiles).get(proxyId) : null;
           const over = u && u.count > store.settings.proxyLimit;
-          ctx.update(p.id, over ? 'warn' : 'done', `Đã gắn ${acc.email}${proxyId ? ` · proxy #${proxyId} (${u.count}/${store.settings.proxyLimit}${over ? ': VƯỢT giới hạn' : ''})` : ' · proxy không nằm trong danh sách proxy đã lưu'}`);
+          const linkedText = `Đã gắn ${acc.email}${proxyId ? ` · proxy #${proxyId} (${u.count}/${store.settings.proxyLimit}${over ? ': VƯỢT giới hạn' : ''})` : ' · proxy không nằm trong danh sách proxy đã lưu'}`;
+          // Linking is what makes the profile's data worth keeping: save it now.
+          const saved = await firstSave(ctx, p.id, p.id);
+          ctx.update(p.id, over || !saved.ok ? 'warn' : 'done', `${linkedText} · ${saved.text}`);
           if (thenLogin) ctx.log(`Tiếp theo: kiểm đăng nhập ${site}; chỉ đăng nhập nếu đang mất đăng nhập`, { key: p.id });
           monitor.tick({ full: true });
         },
@@ -495,9 +622,13 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
             const usage = proxyUsage(proxies, store.all(), monitor.profiles);
             const limit = store.settings.proxyLimit;
             const test = isTestEmail(email);
-            const proxy = acc.proxyId ? proxies.find((p) => p.id === acc.proxyId) : pickProxy(proxies, usage, limit, { test });
+            // A proxy that ran a removed email is not given to a new account until it is changed.
+            const history = proxyHistory(proxies, store.removed());
+            const skip = new Set([...history].filter(([, h]) => h.needsChange).map(([pid]) => pid));
+            const proxy = acc.proxyId ? proxies.find((p) => p.id === acc.proxyId) : pickProxy(proxies, usage, limit, { test, skip });
             if (!proxy) {
-              throw new Error(`Hết proxy: mọi proxy ${test ? 'thử ' : ''}đã dùng đủ ${limit} tài khoản. Tăng giới hạn trong Cài đặt hoặc thêm proxy trong AdsPower.`);
+              const flagged = proxies.filter((p) => p.test === test && skip.has(p.id)).map((p) => `#${p.id}`);
+              throw new Error(`Hết proxy: mọi proxy ${test ? 'thử ' : ''}đã dùng đủ ${limit} tài khoản${flagged.length ? ` hoặc đang chờ đổi vì từng chạy email đã xóa (${flagged.join(', ')})` : ''}. Tăng giới hạn trong Cài đặt, thêm proxy trong AdsPower${flagged.length ? ', hoặc đổi proxy rồi bấm "Đã đổi proxy"' : ''}.`);
             }
             ctx.update(email, 'working', `tạo profile, proxy #${proxy.id}`);
             const newOnProxy = acc.proxyId !== proxy.id; // read before link() sets it
@@ -509,7 +640,8 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
             }
             store.link(email, created.profile_id, proxy.id);
             const n = (usage.get(proxy.id)?.count ?? 0) + (newOnProxy ? 1 : 0);
-            ctx.update(email, 'done', `#${created.profile_no} · Chrome ${created.chrome_version} · proxy #${proxy.id} (${n}/${limit})`);
+            const saved = await firstSave(ctx, email, created.profile_id);
+            ctx.update(email, saved.ok ? 'done' : 'warn', `#${created.profile_no} · Chrome ${created.chrome_version} · proxy #${proxy.id} (${n}/${limit}) · ${saved.text}`);
           });
           clearKernelCache();
           monitor.tick({ full: true });
@@ -525,6 +657,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
     delete({ profileIds, mode = 'retire', confirm = {}, measure = true, cache = true }) {
       const profiles = pickProfiles(profileIds);
       if (!['retire', 'delete'].includes(mode)) throw new HttpError(400, `Kiểu xóa không hợp lệ: ${mode}`);
+      if (mode === 'retire') requireEmail(profiles, 'không lưu dữ liệu trước khi xóa được: chọn "Chỉ xóa"');
       for (const p of profiles) {
         if (monitor.openIds.has(p.id)) throw new HttpError(400, `${label(p)} đang mở. Đóng nó trước khi xóa.`);
         if (!p.isTest && confirm?.[p.id] !== p.name) {

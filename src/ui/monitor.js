@@ -73,7 +73,7 @@ export class Monitor {
   snapshot() {
     return {
       api: this.api,
-      profiles: this.profiles.map((p) => ({ ...p, email: this.emailFor(p), login: this.state.login[p.id] ?? {} })),
+      profiles: this.profiles.map((p) => ({ ...p, email: this.emailFor(p), linked: Boolean(this.store?.byProfile(p.id)), login: this.state.login[p.id] ?? {} })),
       groups: this.groups,
       openIds: [...this.openIds],
       busy: this.jobs?.busyMap() ?? {},
@@ -120,7 +120,11 @@ export class Monitor {
       }
       const opened = await this.ads.call('get-opened-browser');
       const list = Array.isArray(opened?.list) ? opened.list : Array.isArray(opened) ? opened : [];
+      const before = this.openIds;
       this.openIds = new Set(list.map((x) => String(x.user_id ?? x.profile_id ?? '')).filter(Boolean));
+      // A profile that just closed has stored its latest cookies: let the cookie refresh know.
+      const closed = [...before].filter((id) => !this.openIds.has(id));
+      if (closed.length) this.onClosed?.(closed);
       if (full || !this.profilesAt || Date.now() - this.profilesAt > LIST_MAX_AGE_MS) {
         const profiles = await this.ads.listProfiles();
         const groups = await this.ads.listGroups();

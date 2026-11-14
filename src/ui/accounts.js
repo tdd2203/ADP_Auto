@@ -7,12 +7,20 @@
 // taking it out later always gets the same proxy back and a proxy never goes over the limit.
 // TEST accounts (email starting with "TEST") only get the test proxies (ADS_TEST_PROXY_IDS);
 // real accounts never get them.
+//
+// Removing an email (owner, 2026-11-15) means the account is no longer used. It is not the same as
+// deleting the browser: a deleted browser keeps its email and its saved data. A removed email
+// moves to `removed` with everything needed to undo it; REMOVE_GRACE_DAYS later its saved data is
+// deleted for good (retention.js) and only the history line stays. The proxy it ran on is flagged
+// "needs changing" and is not handed to a new account until the owner says it was changed (or
+// its host:port changes).
 import fs from 'node:fs';
 import path from 'node:path';
 import { PROJECT_ROOT } from '../adspower/index.js';
 import { HttpError } from './jobs.js';
 
 const FILE = path.join(PROJECT_ROOT, 'data', 'ui', 'accounts.json');
+export const REMOVE_GRACE_DAYS = 7;
 export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const isTestEmail = (email) => /^TEST/i.test(email);
 /**
@@ -29,9 +37,10 @@ function load() {
     return {
       settings: { proxyLimit: 1, ...(d.settings ?? {}) },
       accounts: Array.isArray(d.accounts) ? d.accounts : [],
+      removed: Array.isArray(d.removed) ? d.removed : [],
     };
   } catch {
-    return { settings: { proxyLimit: 1 }, accounts: [] };
+    return { settings: { proxyLimit: 1 }, accounts: [], removed: [] };
   }
 }
 
@@ -61,6 +70,9 @@ export function createAccountStore() {
     all: () => data.accounts,
     find: (email) => data.accounts.find((a) => a.email === norm(email)) ?? null,
     byProfile: (id) => (id ? data.accounts.find((a) => a.profileId === String(id)) ?? null : null),
+    /** Removed emails, newest first: waiting to be purged, or already purged (history only). */
+    removed: () => [...data.removed].sort((a, b) => b.removedAt - a.removedAt),
+    pendingRemoved: (email) => data.removed.find((t) => t.email === norm(email) && !t.purgedAt) ?? null,
 
     /** Add new emails. Returns { added: [...], existing: [...], invalid: [...] }. */
     add(emails, meta = {}) {
@@ -72,6 +84,7 @@ export function createAccountStore() {
         if (!email) continue;
         if (!EMAIL_RE.test(email)) invalid.push(raw);
         else if (data.accounts.some((a) => a.email === email)) existing.push(email);
+        else if (this.pendingRemoved(email)) added.push(this.undoRemove(email)); // added again within the grace period: same account back
         else {
           const acc = { email, addedAt: Date.now(), profileId: null, proxyId: null, linkedAt: null, mailbox: meta[email] ?? null };
           data.accounts.push(acc);
@@ -87,6 +100,8 @@ export function createAccountStore() {
       if (!acc) throw new HttpError(404, `Không có ${email} trong kho`);
       const other = this.byProfile(profileId);
       if (other && other !== acc) throw new HttpError(409, `Profile ${profileId} đã gắn với ${other.email}`);
+      // A recreate gives a new profile id: the old ones still own saved data of this account.
+      if (acc.profileId && acc.profileId !== String(profileId)) acc.pastProfileIds = [...new Set([...(acc.pastProfileIds ?? []), acc.profileId])];
       acc.profileId = String(profileId);
       if (proxyId) acc.proxyId = String(proxyId);
       acc.linkedAt = Date.now();
@@ -103,12 +118,66 @@ export function createAccountStore() {
       return acc;
     },
 
-    remove(email) {
+    /**
+     * Take an email out of the list. The account record is kept for REMOVE_GRACE_DAYS so it can be
+     * put back; `info` records the profile and proxy it had ({profileNo, proxyKey, proxyLabel}).
+     */
+    remove(email, info = {}) {
       const acc = this.find(email);
       if (!acc) throw new HttpError(404, `Không có ${email} trong kho`);
-      if (acc.profileId) throw new HttpError(400, `${email} đang gắn profile: bỏ gắn trước khi xóa khỏi kho`);
       data.accounts.splice(data.accounts.indexOf(acc), 1);
+      const now = Date.now();
+      const tomb = {
+        email: acc.email,
+        removedAt: now,
+        purgeAt: now + REMOVE_GRACE_DAYS * 86_400_000,
+        purgedAt: null,
+        profileIds: [...new Set([acc.profileId, ...(acc.pastProfileIds ?? [])].filter(Boolean))],
+        profileNo: info.profileNo ?? null,
+        proxyId: acc.proxyId ?? null,
+        proxyKey: info.proxyKey ?? null,
+        proxyLabel: info.proxyLabel ?? null,
+        proxyChangedAt: null,
+        account: acc,
+      };
+      data.removed.push(tomb);
       save();
+      return tomb;
+    },
+
+    /** Put a removed email back, as long as its data has not been purged. */
+    undoRemove(email) {
+      const tomb = this.pendingRemoved(email);
+      if (!tomb) throw new HttpError(404, `${email} không nằm trong danh sách email đã xóa, hoặc dữ liệu đã bị xóa hẳn`);
+      if (this.find(email)) throw new HttpError(409, `${email} đã có lại trong kho`);
+      const acc = tomb.account;
+      const other = this.byProfile(acc.profileId);
+      if (other) throw new HttpError(409, `Profile ${acc.profileId} giờ đã gắn với ${other.email}`);
+      data.removed.splice(data.removed.indexOf(tomb), 1);
+      data.accounts.push(acc);
+      save();
+      return acc;
+    },
+
+    /** The grace period is over and the saved data is gone: keep only the history line. */
+    markPurged(tomb, result = {}) {
+      tomb.purgedAt = Date.now();
+      tomb.purged = result;
+      delete tomb.account;
+      save();
+    },
+
+    /** The owner changed this proxy: removed emails no longer flag it. */
+    markProxyChanged(proxyId) {
+      let n = 0;
+      for (const t of data.removed) {
+        if (t.proxyId === String(proxyId) && !t.proxyChangedAt) {
+          t.proxyChangedAt = Date.now();
+          n++;
+        }
+      }
+      if (n) save();
+      return n;
     },
 
     setProxyLimit(n) {
@@ -155,15 +224,31 @@ export function proxyUsage(proxies, accounts, profiles) {
     if (!id) continue;
     const acc = accounts.find((a) => a.profileId === p.id);
     if (acc && acc.proxyId === id) continue; // already counted as an account
-    usage.get(id).profiles.push(`#${p.no}`);
+    usage.get(id).profiles.push(`#${p.no} ${p.name}`);
   }
   for (const u of usage.values()) u.count = u.accounts.length + u.profiles.length;
   return usage;
 }
 
-/** The saved proxy with the fewest users below `limit` (lowest id on a tie), or null. */
-export function pickProxy(proxies, usage, limit, { test = false } = {}) {
-  const pool = proxies.filter((p) => p.test === test);
+/**
+ * Removed emails per saved proxy, newest first. `needsChange`: at least one of them was removed
+ * while the proxy was what it is now (same host:port) and the owner has not marked it changed.
+ * @returns {Map<string, {emails:object[], needsChange:boolean}>}
+ */
+export function proxyHistory(proxies, removed) {
+  const out = new Map();
+  for (const p of proxies) {
+    const emails = removed.filter((t) => t.proxyId === p.id);
+    if (!emails.length) continue;
+    const key = proxyKey(p.host, p.port);
+    out.set(p.id, { emails, needsChange: emails.some((t) => !t.proxyChangedAt && (!t.proxyKey || t.proxyKey === key)) });
+  }
+  return out;
+}
+
+/** The saved proxy with the fewest users below `limit` (lowest id on a tie), or null. `skip`: proxy ids never picked. */
+export function pickProxy(proxies, usage, limit, { test = false, skip = new Set() } = {}) {
+  const pool = proxies.filter((p) => p.test === test && !skip.has(p.id));
   let best = null;
   for (const p of pool) {
     const n = usage.get(p.id)?.count ?? 0;

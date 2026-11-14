@@ -25,6 +25,7 @@ import { setEmailApiKey, mailboxes, settingsView } from './settings.js';
 import { kernelOverview, saveKernels } from './kernels.js';
 import { knownSites, mailStatus } from './login-runner.js';
 import { loadState, createPersister } from './state.js';
+import { createRetention } from './retention.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
 const STATIC = {
@@ -49,6 +50,17 @@ monitor.jobs = jobs;
 monitor.store = store;
 jobs.onClaimsChange = () => monitor.publish();
 const actions = createActions({ ads, jobs, monitor, state, persist, store });
+const retention = createRetention({
+  ads, store, monitor, jobs, state, persist, hub,
+  onMissing: (profileId) => {
+    try {
+      actions.saveFirst({ profileId });
+    } catch {
+      // busy with another job: the next cookie refresh asks again
+    }
+  },
+});
+actions.retention = retention;
 
 // ---- helpers ----------------------------------------------------------------
 
@@ -123,6 +135,7 @@ const JOB_ACTIONS = {
   fidelity: actions.fidelity,
   link: actions.link,
   create: actions.createFor,
+  'remove-email': actions.removeEmail,
   renew: (b) => actions.renew({ ...b, deleteAgain: true }),
   'restore-bin': (b) => actions.renew({ ...b, deleteAgain: false }),
 };
@@ -164,7 +177,8 @@ async function api(req, res, url) {
     return sendJson(res, 200, { kernels: await kernelOverview(ads, monitor, store, { fresh: true }) });
   }
   if (method === 'POST' && pathname === '/api/accounts/add') return sendJson(res, 200, await actions.addEmails(await readJson(req)));
-  if (method === 'POST' && pathname === '/api/accounts/remove') return sendJson(res, 200, actions.removeEmail(await readJson(req)));
+  if (method === 'POST' && pathname === '/api/accounts/restore') return sendJson(res, 200, actions.restoreEmail(await readJson(req)));
+  if (method === 'POST' && pathname === '/api/accounts/proxy-changed') return sendJson(res, 200, actions.proxyChanged(await readJson(req)));
   if (method === 'POST' && pathname === '/api/accounts/unlink') return sendJson(res, 200, actions.unlinkEmail(await readJson(req)));
   const fm = pathname.match(/^\/api\/fidelity\/([\w-]+)$/);
   if (method === 'GET' && fm) {
@@ -232,6 +246,7 @@ server.listen(port, '127.0.0.1', () => {
   console.log(`Email xác minh khi chạy login: ${mail.ok ? 'đọc qua EMAIL_API_KEY' : `chưa dùng được (${mail.error})`}.`);
   console.log('Ctrl+C để dừng.');
   monitor.start();
+  retention.start();
 });
 
 function shutdown() {

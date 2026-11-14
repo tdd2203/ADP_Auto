@@ -44,6 +44,15 @@ Mỗi **email là một tài khoản**, gắn với tối đa **1 profile** tạ
 - **Giới hạn proxy** (Cài đặt): mỗi proxy dùng cho tối đa N tài khoản. **Tính cả tài khoản đang nằm trong thùng rác**: tài khoản giữ proxy của nó mãi, khôi phục vẫn đúng proxy cũ. Tài khoản có email bắt đầu bằng `test` chỉ dùng proxy thử (`ADS_TEST_PROXY_IDS`); tài khoản thật không bao giờ dùng proxy thử.
 - **API key hệ thống email** (Cài đặt): key được thử gọi một lần trước khi lưu vào `.env` (`EMAIL_API_KEY`), và không bao giờ hiện lại trên trang. Key sai bị từ chối, `.env` không bị đổi (đã thử: lỗi 401, hash file giữ nguyên).
 
+### Dữ liệu đi theo email (chủ dự án, 2026-11-15)
+
+- **Gắn email là lúc bắt đầu lưu dữ liệu.** Vừa gắn email cho profile (hoặc tạo profile cho email) là công cụ lưu lần đầu: cookie, UA, proxy và đo fingerprint (mở ẩn khoảng 15 giây; profile đang mở thì lưu chưa kèm fingerprint). Profile thật **chưa gắn email thì không lưu được**: nút Xuất bị khóa, và khi xóa chỉ còn kiểu "Chỉ xóa". Profile TEST được miễn để thử công cụ.
+- **Cookie tự cập nhật** (`retention.js`): sau khi profile đóng, sau mỗi lần kiểm / đăng nhập, và mỗi 30 phút (`UI_COOKIE_SYNC_MIN`). Chỉ phần cookie trong bản đã lưu bị thay khi có khác biệt; **UA, proxy, fingerprint của bản gốc không bị ghi lại**. Câu trả lời rỗng từ AdsPower không bao giờ ghi đè cookie đã lưu.
+- **Xóa trình duyệt khác xóa email.** "Xóa trình duyệt" lưu dữ liệu rồi xóa profile; email và dữ liệu vẫn ở trong kho, khôi phục được. **"Xóa email" là bỏ hẳn tài khoản**: phải gõ lại đúng email để xác nhận, rồi công cụ lưu lần cuối, xóa profile (thùng rác AdsPower), chuyển email sang mục **Email đã xóa**. Trong **7 ngày** còn bấm **Hoàn tác** được (email về kho, profile lấy lại bằng Khôi phục). Hết 7 ngày, mọi dữ liệu đã lưu của email bị **xóa hẳn**: bundle, bản sao dữ liệu trình duyệt, file cookie của công cụ làm mới và dòng trong `sessions.txt`. Việc xóa hẳn chạy khi server đang chạy (lúc khởi động và mỗi giờ). Profile trong thùng rác AdsPower không xóa sớm được qua API: nó tự hết hạn sau 30 ngày.
+- **Proxy ghi lại email đã xóa.** Proxy từng chạy một email đã xóa được đánh dấu **cần đổi**: hiện ở đầu tab, không tính vào giới hạn, và **không được tự gán cho email mới**. Dấu này mất khi bạn đổi proxy trong AdsPower rồi bấm **Đã đổi proxy**, hoặc khi host:port của proxy đổi. Lịch sử email đã xóa vẫn giữ.
+
+Đã thử 2026-11-15 bằng email và profile TEST (#84, #85), proxy thử #12: tạo profile → lưu lần đầu (1 cookie + fingerprint); kiểm đăng nhập → cookie trong cùng file bản lưu tăng 1 → 14; xóa email → profile bị xóa, proxy #12 báo cần đổi, tạo profile cho email TEST khác bị từ chối vì hết proxy; Hoàn tác → email về trạng thái "Trong thùng rác" kèm bản lưu có dữ liệu trình duyệt; đặt hạn về quá khứ → 2 bundle và 1 bản sao dữ liệu trình duyệt bị xóa, bundle của profile khác còn nguyên. Chưa thử: chờ đủ 7 ngày thật, nhánh cập nhật cookie mỗi 30 phút và nhánh "sau khi profile đóng" (chỉ nhánh sau khi kiểm đăng nhập được chạy), hộp thoại xóa của profile thật chưa gắn email.
+
 ### Xóa, khôi phục, gia hạn
 
 Đo trên máy này ngày 2026-11-15, bằng profile TEST và proxy thử:
@@ -55,7 +64,7 @@ Mỗi **email là một tài khoản**, gắn với tối đa **1 profile** tạ
 
 | Nút | Làm gì |
 |---|---|
-| **Xóa** | Lưu dữ liệu trước (`retireProfile`): cookie, UA, proxy, **đo fingerprint** (bắt buộc), sao lưu thư mục dữ liệu trình duyệt. Rồi mới xóa profile; profile vào thùng rác 30 ngày và không chiếm chỗ. Dữ liệu đã lưu là **bản gốc**. Profile thật phải gõ lại tên. |
+| **Xóa trình duyệt** | Lưu dữ liệu trước (`retireProfile`): cookie, UA, proxy, **đo fingerprint** (bắt buộc), sao lưu thư mục dữ liệu trình duyệt. Rồi mới xóa profile; profile vào thùng rác 30 ngày và không chiếm chỗ. Dữ liệu đã lưu là **bản gốc**. Profile thật phải gõ lại tên. |
 | **Khôi phục** | Còn trong thùng rác: lấy đúng profile cũ ra (fingerprint giống hệt) và chép lại thư mục dữ liệu. **Hết hạn thùng rác**: tạo profile mới từ dữ liệu đã lưu, sau một hộp xác nhận nêu rõ 5 trường fingerprint sẽ khác; email tự gắn sang profile mới. Cả hai cách đều **tự đối chiếu** ngay sau đó. |
 | **Gia hạn** | Khôi phục rồi xóa lại ngay, không mở, để hạn 30 ngày tính lại từ đầu. Khi có tài khoản còn ≤ 5 ngày, đầu tab hiện nút gia hạn cho tất cả cùng lúc. |
 | **Đối chiếu** | So profile đang có với bản gốc. Có ý nghĩa nhất ngay sau khi khôi phục: sau khi dùng, cookie thay đổi là chuyện bình thường. |
@@ -126,7 +135,8 @@ Theo phiên login (2026-11-15), claude.ai có thể đưa ra captcha hình ảnh
 | `actions.js` | từng nút làm gì, gồm các chốt khi xóa |
 | `login-runner.js` | kiểm và đăng nhập lại một profile |
 | `vault.js` | kho tài khoản: email ↔ profile, thùng rác, bundle, giới hạn gói |
-| `accounts.js` | danh sách email (`data/ui/accounts.json`), gán proxy theo giới hạn |
+| `accounts.js` | danh sách email (`data/ui/accounts.json`), email đã xóa, gán proxy theo giới hạn |
+| `retention.js` | lưu lần đầu khi gắn email, tự cập nhật cookie, xóa hẳn dữ liệu của email đã xóa sau 7 ngày |
 | `settings.js` | API key email vào `.env`, danh sách hộp thư |
 | `kernels.js` | bảng bản nhân Chrome: gọi hàm của `src/adspower/`, đếm profile của kho |
 | `fidelity.js` | phiếu đối chiếu bản gốc với profile hiện tại |
