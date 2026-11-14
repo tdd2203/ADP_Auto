@@ -14,9 +14,8 @@
 // refused at 22/22 ("after restoration the number of profiles exceeds the package limit").
 import { RECYCLE_DAYS } from '../session/index.js';
 import { listBundles } from './bundles.js';
-import { savedProxies, proxyUsage, proxyIdOf, isTestEmail } from './accounts.js';
+import { savedProxies, proxyUsage, proxyIdOf, isTestEmail, profileNameFor } from './accounts.js';
 import { mailboxes } from './settings.js';
-import { kernelApi } from './kernels.js';
 
 export const PLAN_LIMIT = Number(process.env.UI_PROFILE_LIMIT) || 22;
 export const WARN_DAYS = 5;
@@ -99,7 +98,7 @@ export async function buildVault({ ads, monitor, state, store }) {
       isTest: isTestEmail(acc.email),
       addedAt: acc.addedAt,
       ...st,
-      nameMismatch: st.status === 'active' && st.profile.name !== acc.email,
+      nameMismatch: st.status === 'active' && st.profile.name !== profileNameFor(acc.email),
       proxy: acc.proxyId ? proxyView(acc.proxyId) : null,
       bundle: acc.profileId ? bundles.get(acc.profileId) ?? null : null,
       fidelity: acc.profileId ? fidelitySummary(state.fidelity[acc.profileId]) : null,
@@ -129,8 +128,7 @@ export async function buildVault({ ads, monitor, state, store }) {
     proxyLimit: limit,
     proxies: proxies.map((p) => ({ id: p.id, type: p.type, host: p.host, test: p.test, used: usage.get(p.id).count, accounts: usage.get(p.id).accounts.length, others: usage.get(p.id).profiles })),
     mail: { configured: Boolean(process.env.EMAIL_API_KEY), error: mailError, mailboxes: boxes ? boxes.length : null },
-    // Rule 7: creating profiles needs the API session's kernel picker.
-    canCreate: Boolean(kernelApi(ads).pick),
+    canCreate: true,
     accounts,
     unlinked,
     at: Date.now(),

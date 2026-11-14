@@ -111,30 +111,50 @@ export function isChromeDownloaded(kernelList, version) {
 }
 
 /**
- * Counted quota, not a probability: in every block of W new profiles (W = sum of weights) each
- * version gets exactly its weight. Within a block the versions are interleaved (smooth weighted
- * round robin), e.g. 5:3:2 -> 157,156,157,155,157,156,157,155,156,157. Pure.
+ * Where the counts stand against the shares, and the chance of each version for the NEXT new
+ * profile. Pure. Owner's choice (2026-11-15): random order, no fixed block, but the totals follow
+ * the shares (weight / sum of weights, e.g. 5:3:2 -> 50/30/20 %) at any count.
+ * Rule: after n new profiles, a version may be drawn only while it is behind its share
+ * (share x (n+1) - used > 0); among those, the chance is proportional to how far behind it is.
+ * So no version is ever more than about 1.5 profiles off its share, and whenever n x share is a
+ * whole number for every version (5:3:2 -> every 10) the counts are exact.
+ * Versions with weight 0 are never drawn.
  * @param {{version:string, weight:number}[]} versions
- * @param {string[]} history versions of the new profiles created since the list was last changed, oldest first
- * @returns {{next:string, cycleSize:number, position:number, used:Record<string,number>}}
- *          position = how many of the current block are already created (0..W-1)
+ * @param {string[]} history versions of the new profiles created since the list was last changed
+ * @returns {{counted:number, used:Record<string,number>, share:Record<string,number>, chances:Record<string,number>}}
+ *          share and chances are fractions (0..1); chances only lists versions that can be drawn next
  */
-export function pickByQuota(versions, history) {
-  const cycleSize = versions.reduce((s, v) => s + v.weight, 0);
-  if (!cycleSize) throw new KernelVersionError('kernel list is empty', { code: 'EMPTY' });
-  const position = history.length % cycleSize;
-  const block = history.slice(history.length - position);
-  const used = Object.fromEntries(versions.map((v) => [v.version, 0]));
-  for (const v of block) if (v in used) used[v]++;
-  const open = versions.filter((v) => used[v.version] < v.weight);
-  const pool = open.length ? open : versions;
-  // Most behind its share after this pick; ties go to the higher version.
-  const score = (v) => (v.weight * (position + 1)) / cycleSize - used[v.version];
-  const next = pool.reduce((best, v) => {
-    const d = score(v) - score(best);
-    if (d > 1e-9) return v;
-    if (Math.abs(d) <= 1e-9 && Number(v.version) > Number(best.version)) return v;
-    return best;
-  }).version;
-  return { next, cycleSize, position, used };
+export function shareStatus(versions, history) {
+  const weighted = versions.filter((v) => v.weight > 0);
+  const total = weighted.reduce((s, v) => s + v.weight, 0);
+  if (!total) throw new KernelVersionError('no version has a weight above 0', { code: 'ZERO_TOTAL' });
+  const used = Object.fromEntries(weighted.map((v) => [v.version, 0]));
+  for (const v of history) if (v in used) used[v]++;
+  const counted = Object.values(used).reduce((s, n) => s + n, 0);
+  const share = Object.fromEntries(weighted.map((v) => [v.version, v.weight / total]));
+  const behind = weighted
+    .map((v) => [v.version, share[v.version] * (counted + 1) - used[v.version]])
+    .filter(([, d]) => d > 1e-9);
+  // Sum of (share x (n+1) - used) over all versions is 1, so some version is always behind;
+  // the fallback only guards against float rounding.
+  const pool = behind.length ? behind : weighted.map((v) => [v.version, share[v.version]]);
+  const sum = pool.reduce((s, [, d]) => s + d, 0);
+  const chances = Object.fromEntries(pool.map(([v, d]) => [v, d / sum]));
+  return { counted, used, share, chances };
+}
+
+/**
+ * Draw the version for the next new profile (see shareStatus). Pure apart from `random`.
+ * @param {() => number} [random] returns [0,1), default Math.random
+ * @returns {string}
+ */
+export function pickByShare(versions, history, random = Math.random) {
+  const { chances } = shareStatus(versions, history);
+  const entries = Object.entries(chances);
+  let r = random();
+  for (const [v, p] of entries) {
+    r -= p;
+    if (r < 0) return v;
+  }
+  return entries.at(-1)[0];
 }

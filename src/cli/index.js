@@ -10,6 +10,9 @@
 //
 // Browser windows are hidden by default (ADS_HEADLESS in the wrapper); --show opens a visible window.
 // --test profiles use the shared test proxies (ADS_TEST_PROXY_IDS), never a real profile's proxy.
+// Rule 7: import / restore --recreate create on the source's own Chrome version (UA = kernel = its
+// "Last Version"); a version not in the kernel settings or not downloaded stops with an error, and
+// retire refuses to delete such a profile.
 //
 // Port and key come from .env (ADS_PORT, ADS_API_KEY) or the environment.
 // Output never contains cookie values, proxy passwords or the API key.
@@ -18,7 +21,7 @@ import path from 'node:path';
 import { AdsPower } from '../adspower/index.js';
 import {
   exportProfile, importBundle, retireProfile, restoreProfile, verifyProfile,
-  saveBundle, loadBundle, summarizeCookies, kernelCheck,
+  saveBundle, loadBundle, summarizeCookies, kernelCheck, allowedKernels,
 } from '../session/index.js';
 
 const USAGE = `Usage:
@@ -52,7 +55,7 @@ const print = (obj) => console.log(JSON.stringify(obj, null, 2));
 function describeBundle(bundle, file, site) {
   // Recomputed (not read from bundle.config.kernel) so bundles written before rule 7 are checked too,
   // against the current kernel settings. Offline: whether the kernel is downloaded is checked at create.
-  const allowed = new AdsPower().cfg.kernelVersions;
+  const allowed = allowedKernels(new AdsPower());
   const kernel = kernelCheck(bundle.config.ua, bundle.config.engine_version, { allowed });
   if (kernel.problem) console.error(`Warning (rule 7): ${kernel.problem}. import/restore --recreate will refuse this bundle.`);
   return {
@@ -82,6 +85,13 @@ function describeBundle(bundle, file, site) {
     cache: bundle.cache ? { backup_dir: bundle.cache.backup_dir, mb: Math.round(bundle.cache.bytes / 1e5) / 10, files: bundle.cache.files } : null,
     cookies: summarizeCookies(bundle.cookies, { site }),
   };
+}
+
+function warnOnKernel(result) {
+  if (result.method !== 'recycle-bin' && result.kernel_pick && result.kernel_pick !== 'named') {
+    console.error(`Warning (rule 7): the profile got Chrome ${result.kernel} from the new-profile quota (${result.kernel_pick}), not the source's version.`);
+    process.exitCode = 1;
+  }
 }
 
 function warnOnCookieCheck(result) {
@@ -122,6 +132,7 @@ async function main() {
       const result = await importBundle(ads, loadBundle(target), target_opts);
       print(result);
       warnOnCookieCheck(result);
+      warnOnKernel(result);
       break;
     }
     case 'retire': {
@@ -138,6 +149,7 @@ async function main() {
       const result = await restoreProfile(ads, loadBundle(target), { ...target_opts, recreate: values.recreate, cache: values.cache ?? true });
       print(result);
       warnOnCookieCheck(result);
+      warnOnKernel(result);
       break;
     }
     case 'verify': {

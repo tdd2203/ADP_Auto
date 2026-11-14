@@ -15,6 +15,12 @@ import { HttpError } from './jobs.js';
 const FILE = path.join(PROJECT_ROOT, 'data', 'ui', 'accounts.json');
 export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const isTestEmail = (email) => /^TEST/i.test(email);
+/**
+ * Profile name for an account: the email itself. TEST accounts get an upper-case "TEST" prefix,
+ * because src/adspower createProfile recognises TEST profiles with a case-sensitive startsWith('TEST')
+ * and would otherwise count them as real profiles in its kernel ledger.
+ */
+export const profileNameFor = (email) => (isTestEmail(email) ? `TEST${email.slice(4)}` : email);
 const norm = (email) => String(email ?? '').trim().toLowerCase();
 
 function load() {

@@ -18,6 +18,8 @@
     "ads:fields": "node scripts/adspower-readable-fields.mjs",
     "ads:e2e": "node scripts/adspower-e2e-transfer.mjs",
     "ads:proxies": "node scripts/adspower-free-proxies.mjs",
+    "ads:kernels": "node scripts/adspower-kernel-match.mjs",
+    "ads:quota": "node scripts/adspower-kernel-quota.mjs",
     "ads:refresh": "node scripts/cookie-refresh.mjs",
     "ui": "node src/ui/server.js"
   }

@@ -15,9 +15,9 @@ import { checkProfile } from './login-runner.js';
 import { bundlePath } from './bundles.js';
 import { fidelityReport } from './fidelity.js';
 import { PLAN_LIMIT, baselineBundles, recycleBin } from './vault.js';
-import { savedProxies, proxyUsage, pickProxy, proxyIdOf, proxyKey, isTestEmail } from './accounts.js';
+import { savedProxies, proxyUsage, pickProxy, proxyIdOf, proxyKey, isTestEmail, profileNameFor } from './accounts.js';
 import { mailboxes } from './settings.js';
-import { kernelApi, KERNEL_API, clearKernelCache } from './kernels.js';
+import { kernelErrorText, clearKernelCache } from './kernels.js';
 
 const FID_STEPS = {
   settings: 'cài đặt profile',
@@ -446,10 +446,11 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
         run: async (ctx) => {
           const proxies = await savedProxies(ads);
           const proxyId = proxyIdOf(proxies, p);
-          if (p.name !== acc.email) {
-            ctx.update(p.id, 'working', `đổi tên "${p.name}" → "${acc.email}"`);
-            await ads.updateProfile(p.id, { name: acc.email });
-            ctx.log(`Đổi tên profile #${p.no}: "${p.name}" → "${acc.email}"`, { key: p.id });
+          const newName = profileNameFor(acc.email);
+          if (p.name !== newName) {
+            ctx.update(p.id, 'working', `đổi tên "${p.name}" → "${newName}"`);
+            await ads.updateProfile(p.id, { name: newName });
+            ctx.log(`Đổi tên profile #${p.no}: "${p.name}" → "${newName}"`, { key: p.id });
           }
           store.link(acc.email, p.id, proxyId ?? acc.proxyId);
           const u = proxyId ? proxyUsage(proxies, store.all(), monitor.profiles).get(proxyId) : null;
@@ -478,11 +479,8 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
         return acc;
       });
       if (!accs.length) throw new HttpError(400, 'Chưa chọn email');
-      // Rule 7: a new profile gets an explicit kernel = UA version, picked by the ratio in src/adspower/.
-      const pick = kernelApi(ads).pick;
-      if (!pick) {
-        throw new HttpError(503, `Tạo profile đang tạm khóa (luật 7): chưa có hàm chọn bản nhân theo tỉ lệ (${KERNEL_API.pick}, phiên AdsPower API đang viết). Không tạo để CLI khỏi tự điền nhân "latest".`);
-      }
+      // Chrome version (rule 7): createProfile with no version named picks it by the saved ratio,
+      // counted across every process (src/adspower/). Nothing to pick here.
       requireSlots(accs.length);
       return jobs.create({
         kind: 'create',
@@ -501,17 +499,17 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
             if (!proxy) {
               throw new Error(`Hết proxy: mọi proxy ${test ? 'thử ' : ''}đã dùng đủ ${limit} tài khoản. Tăng giới hạn trong Cài đặt hoặc thêm proxy trong AdsPower.`);
             }
-            const kernel = await pick(ads);
-            if (!kernel?.fingerprint_config) throw new Error(`${KERNEL_API.pick} không trả fingerprint_config`);
-            ctx.update(email, 'working', `tạo profile, Chrome ${kernel.version}, proxy #${proxy.id}`);
+            ctx.update(email, 'working', `tạo profile, proxy #${proxy.id}`);
             const newOnProxy = acc.proxyId !== proxy.id; // read before link() sets it
-            const created = await ads.createProfile({
-              name: email, group_id: String(groupId || '0'), proxyid: proxy.id, remark: 'Tạo từ kho tài khoản (dashboard)',
-              fingerprint_config: kernel.fingerprint_config,
-            });
+            let created;
+            try {
+              created = await ads.createProfile({ name: profileNameFor(email), group_id: String(groupId || '0'), proxyid: proxy.id, remark: 'Tạo từ kho tài khoản (dashboard)' });
+            } catch (err) {
+              throw new Error(kernelErrorText(err));
+            }
             store.link(email, created.profile_id, proxy.id);
             const n = (usage.get(proxy.id)?.count ?? 0) + (newOnProxy ? 1 : 0);
-            ctx.update(email, 'done', `#${created.profile_no} · Chrome ${kernel.version} · proxy #${proxy.id} (${n}/${limit})`);
+            ctx.update(email, 'done', `#${created.profile_no} · Chrome ${created.chrome_version} · proxy #${proxy.id} (${n}/${limit})`);
           });
           clearKernelCache();
           monitor.tick({ full: true });

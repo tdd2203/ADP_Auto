@@ -32,6 +32,59 @@ Chủ dự án yêu cầu (2026-11-14): không thử bằng IP thật của máy
 - Smoke có bước **"exit IP is not this machine IP"**: so IP mà trình duyệt dùng để ra ngoài với IP của máy (cùng hỏi `api.ipify.org`). Trùng nhau thì FAIL. Script không in địa chỉ IP nào.
 - Đo 2026-11-14: có 13 proxy đã lưu, 10 proxy trống. Smoke qua proxy `13`: PASS, IP ra ngoài khác IP của máy. Loại proxy là `http`. API không trả quốc gia, và `ip_country` của AdsPower để trống khi tắt `proxy_detection`; quốc gia chưa đo.
 
+## Phiên bản Chrome khi tạo profile (luật 7)
+
+Chủ dự án yêu cầu (2026-11-15): bản Chrome trong UA phải bằng bản nhân, và chỉ dùng các bản trong danh sách bản nhân kèm tỉ lệ. `createProfile()` và `updateProfile()` tự ép điều này; người gọi không cần tự ghép UA với nhân.
+
+**Cách ghim nhân.** CLI 2.1.5 (bản mới nhất trên npm, kiểm 2026-11-15) chỉ nhận `browser_kernel_config.version` tới Chrome 144, cộng thêm `ua_auto` và `latest`, nên **không gửi được số 155/156/157**. Vì vậy lớp bọc luôn gửi `ua_auto` (AdsPower chạy nhân cùng bản với UA) và ghim bản của UA: giữ `ua` nếu người gọi đưa, hoặc đặt `random_ua.ua_version = ["<bản>"]`. Lớp bọc không bao giờ gửi `latest`, và lời gọi nào nhờ "latest" thì bị từ chối.
+
+**Danh sách và tỉ lệ** nằm trong `data/kernel-settings.json` (git-ignored, mỗi máy một danh sách vì nhân tải về theo máy). Chưa lưu lần nào thì dùng mặc định **157 : 156 : 155 = 5 : 3 : 2**. Đọc bằng `getKernelSettings()`, ghi bằng `saveKernelSettings({ versions })`; dashboard là nơi sửa, không sửa tay. Quy tắc khi lưu:
+- Mỗi bản phải có trong `get-kernel-list` và **phải ghi trọng số**: số nguyên từ 0 trở lên. Thêm bản mới mà không đặt tỉ lệ thì không lưu được.
+- **Trọng số 0**: bản vẫn nằm trong danh sách, nên gói có bản đó vẫn tạo lại được (nếu nhân đã tải), nhưng profile mới không bao giờ nhận bản này.
+- Bản có trọng số lớn hơn 0 phải **đã tải về**.
+- Tổng trọng số phải lớn hơn 0.
+- Lưu một danh sách khác thì sổ đếm tính lại từ đầu.
+
+**Cách chọn bản cho profile mới: ngẫu nhiên, bám tỉ lệ.** Chủ dự án chọn cách này ngày 2026-11-15, trả lời trực tiếp ở phiên API. Thay cho cách cũ là khối 10 với thứ tự cố định:
+- Thứ tự bản là ngẫu nhiên, không có khối nào lặp lại.
+- Sau n profile mới, một bản chỉ được bốc khi còn thiếu so với phần của nó (tỉ lệ × (n+1) − số đã có > 0). Bản càng thiếu nhiều thì càng dễ được bốc.
+- Nhờ vậy, ở bất kỳ thời điểm nào, không bản nào lệch quá khoảng 1,5 profile so với tỉ lệ. Hễ tỉ lệ nhân với số profile ra số nguyên thì số đếm khớp đúng: với 5:3:2, cứ đủ 10 là ra 5/3/2, đủ 20 là 10/6/4.
+- Cách bốc độc lập 50/30/20 bị loại. Mô phỏng 10.000 lần thì chỉ 8,5% số lần 10 profile ra đúng 5/3/2, có lần không có 156 nào.
+- Mã: `shareStatus` / `pickByShare` trong `kernel.js`.
+
+**Vì sao đếm bằng sổ có khóa, không đếm profile đang có.** Cách đếm số profile hiện có theo từng bản rồi chọn bản đang thiếu nhất bị loại vì bốn lý do:
+1. Cách đó lẫn cả profile tạo lại từ gói, profile TEST và profile tạo tay. Như vậy bản của profile mới sẽ bị lịch sử khôi phục chi phối, trái với luật 7.
+2. Xóa một profile thì số đếm tụt, và các lần chọn sau lệch theo.
+3. File `Last Version` chỉ có sau lần mở đầu tiên.
+4. Đọc UA của mọi profile tốn nhiều lệnh: `get-profile-ua` chỉ nhận 10 profile mỗi lần, còn lệnh list bị giới hạn 1 lần mỗi giây.
+
+Sổ `data/kernel-ledger.jsonl` có khóa thì giữ tỉ lệ đúng như trên, vẫn còn sau khi khởi động lại, và dùng chung cho mọi tiến trình. Đổi lại, sổ không đếm profile tạo ngoài lớp bọc.
+
+**Bản nào được dùng:**
+
+| Lời gọi `createProfile` | Bản dùng | Ghi vào sổ đếm |
+|---|---|---|
+| Có nêu bản qua `fingerprint_config.browser_kernel_config.version` (vd. `'156'`), `fingerprint_config.ua` (bản lấy từ `Chrome/<n>`), hoặc `random_ua.ua_version: ['156']`. Nêu nhiều chỗ thì phải giống nhau | đúng bản đó; phải nằm trong danh sách và đã tải, nếu không thì ném lỗi (luật 7: dừng và hỏi, không tự đổi bản). Đây là đường của **tạo lại từ gói** | không |
+| Không nêu bản (profile mới) | **bốc ngẫu nhiên, bám tỉ lệ** (xem trên), ví dụ thật: `157,155,157,156,157,156,155,156,157,157` | có, ghi vào `data/kernel-ledger.jsonl` |
+| Không nêu bản, tên bắt đầu bằng `TEST` | bốc theo cùng cách | không |
+
+- Bốc bản và ghi sổ diễn ra dưới **một khóa file** (`data/kernel-ledger.jsonl.lock`) dùng chung cho mọi tiến trình: dashboard, CLI của phiên cookie, script. Vì vậy hai nơi cùng tạo profile vẫn giữ đúng tỉ lệ. Khóa bị bỏ lại quá 3 phút (tiến trình chết giữa chừng) thì được lấy lại.
+- Sổ chỉ đếm profile tạo qua lớp bọc. Profile tạo tay trong ứng dụng AdsPower không được đếm.
+- Lỗi về phiên bản là `KernelVersionError` có `err.code`: `MISMATCH` (UA và nhân lệch, thông điệp kèm hai số), `NOT_IN_LIST`, `NOT_DOWNLOADED`, `LATEST`, `NOT_CHROME`, `UA_NO_CHROME`, `MANY_UA_VERSIONS`, `NO_VERSION`; khi lưu danh sách thêm `EMPTY`, `BAD_VERSION`, `DUPLICATE`, `BAD_WEIGHT` (thiếu, âm hoặc không nguyên), `ZERO_TOTAL` (mọi trọng số đều 0), `NOT_LISTED`. Có `err.version` khi lỗi gắn với một bản. Mọi lỗi đều ném **trước khi** tạo profile.
+- `updateProfile()` có `fingerprint_config`: CLI sẽ tự điền nhân `latest` nếu thiếu, tức đổi nhân của profile đang có. Vì vậy lớp bọc ghép bản như khi tạo, nhưng không có bản mặc định. Lời gọi không nêu bản thì lớp bọc đọc UA hiện tại của profile, giữ nguyên UA đó và cho nhân đi theo. Đường này **chưa chạy thử trên API thật**.
+- Kiểm nhân đã tải bằng `get-kernel-list` (lưu tạm 10 phút, chưa thấy thì hỏi lại một lần). Lớp bọc không tự tải nhân. `get-kernel-list` có thể trả một bản hai lần (đo 2026-11-15: Chrome 152 có hai dòng). `chromeKernels()` trả nguyên như vậy, nên muốn hiển thị thì tự lọc trùng.
+- **Profile TEST được nhận diện bằng tên bắt đầu đúng chữ hoa `TEST`** (có phân biệt hoa thường). Cách này có chủ ý: email thật viết thường kiểu `testuser@…` thì không bị coi là TEST, nên vẫn được ghi vào sổ đếm và vẫn bị chặn khi tạo không proxy. Profile thử phải đặt tên với tiền tố viết hoa `TEST`; dashboard đã làm vậy.
+
+**Đo 2026-11-15** (`npm run ads:kernels`, 3 profile TEST, chạy ẩn, proxy thử 13/12, tạo xong xóa ngay, sổ đếm không bị đụng). Với từng bản, sáu chỗ đọc đều ra cùng một bản: `chrome_version` của lớp bọc, UA mà AdsPower lưu (`get-profile-ua`), `navigator.userAgent`, `userAgentData.fullVersionList`, CDP `Browser.getVersion`, và file `Last Version`:
+
+| Bản | UA trong trình duyệt | `fullVersionList` (Google Chrome) | `Last Version` = CDP |
+|---|---|---|---|
+| 157 | `Chrome/157.0.0.0` | 157.0.8103.15 | 157.0.8103.15 |
+| 156 | `Chrome/156.0.0.0` | 156.0.8078.74 | 156.0.8078.36 |
+| 155 | `Chrome/155.0.0.0` | 155.0.8059.39 | 155.0.8059.40 |
+
+Bản chính khớp ở cả ba. **Số build trong `fullVersionList` có thể khác build của nhân** (156 và 155 ở trên): build ghi trong UA ngẫu nhiên lấy từ kho UA của AdsPower, không phải build thật của nhân.
+
 ## Cách gọi
 
 ```js
@@ -56,9 +109,14 @@ await ads.withProfile(id, async ({ ws }) => { /* ... */ });
 | `listProfiles(filters?)` | `get-browser-list` | mảng profile, gom đủ mọi trang (200 mỗi trang) |
 | `listGroups(filters?)` | `get-group-list` | mảng nhóm, gom đủ mọi trang (100 mỗi trang) |
 | `getProfile(id)` | `get-browser-list` | 1 profile hoặc `null` |
-| `createProfile(params)` | `create-browser` | `{ profile_id, profile_no }`; mặc định `group_id: "0"`; **bắt buộc** `proxyid` hoặc `user_proxy_config`; profile `TEST*` không có proxy bị từ chối |
+| `createProfile(params)` | (`get-kernel-list`) + `create-browser` | `{ profile_id, profile_no, chrome_version, kernel_pick }`, với `kernel_pick` là `named`, `quota` hoặc `quota-test`; mặc định `group_id: "0"`; **bắt buộc** `proxyid` hoặc `user_proxy_config`; profile `TEST*` không có proxy bị từ chối; bản Chrome theo luật 7 (xem mục trên) |
 | `testProxy(i?)` | — | `{ proxyid }` lấy từ `ADS_TEST_PROXY_IDS`; ném lỗi khi trống |
-| `updateProfile(id, fields)` | `update-browser` | dữ liệu API |
+| `updateProfile(id, fields)` | `update-browser` | dữ liệu API; có `fingerprint_config` thì UA và nhân được ghép như khi tạo |
+| `getKernelSettings()` | — (đọc file) | `{ versions: [{ version, weight }], updated_at, is_default }` |
+| `saveKernelSettings({ versions })` | `get-kernel-list` | danh sách đã lưu; sai thì ném `KernelVersionError` có `.code` |
+| `kernelQuotaStatus()` | — (đọc file) | `{ versions, counted, used, share, chances }`: `counted` là số profile mới đã ghi sổ từ lần lưu danh sách gần nhất; `used` là số theo từng bản; `share` là tỉ lệ đặt (0..1); `chances` là xác suất của từng bản ở lần bốc tiếp theo (0..1), chỉ liệt kê bản có thể ra. Không còn `next`, vì bản chỉ biết lúc tạo |
+| `chromeKernels({ refresh? })` | `get-kernel-list` | danh sách nhân Chrome `{ kernel_type, kernel, is_downloaded }` (lưu tạm 10 phút) |
+| `assertChromeKernelDownloaded(version)` | `get-kernel-list` | không trả gì; nhân chưa tải thì ném `KernelVersionError` mã `NOT_DOWNLOADED` (chưa thấy thì hỏi lại một lần trước khi ném) |
 | `openProfile(id, opts?)` | `open-browser` | `{ ws, selenium, debugPort, webdriver, raw }`; mặc định mở ẩn (`ADS_HEADLESS`) |
 | `closeProfile(id)` | `close-browser` | dữ liệu API |
 | `getActive(id)` | `get-browser-active` | `{ active, raw }` |
@@ -74,8 +132,8 @@ await ads.withProfile(id, async ({ ws }) => { /* ... */ });
 Lỗi API ném ra `AdsCliError`, với `err.apiMessage` là thông điệp gốc của AdsPower.
 
 **Ai đang dùng lớp bọc** (đổi chữ ký hàm nào thì báo phiên đó):
-- `src/session/`, `src/cli/` (phiên cookie): `getProfileConfig`, `getCookies`, `getUAString`, `createProfile`, `testProxy`, `withProfile`, `closeAndConfirm`, `deleteTestProfiles`, `PROJECT_ROOT`, `TEST_PREFIX`, `cdp.js`.
-- `src/ui/` (phiên giao diện, `npm run ui`, 127.0.0.1:8790): `status`, `listProfiles`, `listGroups`, `getProfile`, `call('get-opened-browser')` (đọc `list[].user_id`), `openProfile`, `closeAndConfirm`, `getActive`, `deleteProfiles`, `testProxy`. Dashboard dùng một đối tượng `AdsPower` duy nhất, nên hàng đợi giới hạn tốc độ áp dụng cho nó.
+- `src/session/`, `src/cli/` (phiên cookie): `getProfileConfig`, `getCookies`, `getUAString`, `createProfile` (đọc `chrome_version`, `kernel_pick`; CLI của họ báo lỗi khi `kernel_pick` khác `'named'`), `getKernelSettings().versions[].version`, `assertChromeKernelDownloaded`, `testProxy`, `withProfile`, `closeAndConfirm`, `deleteTestProfiles`, `PROJECT_ROOT`, `TEST_PREFIX`, `cdp.js`.
+- `src/ui/` (phiên giao diện, `npm run ui`, 127.0.0.1:8790): `status`, `listProfiles`, `listGroups`, `getProfile`, `call('get-opened-browser')` (đọc `list[].user_id`), `openProfile`, `closeAndConfirm`, `getActive`, `deleteProfiles`, `testProxy`, `createProfile` (không nêu bản, để lớp bọc bốc theo tỉ lệ), `getKernelSettings`, `saveKernelSettings`, `kernelQuotaStatus`, `chromeKernels`. Dashboard dùng một đối tượng `AdsPower` duy nhất, nên hàng đợi giới hạn tốc độ áp dụng cho nó.
 
 ## Những điều cần biết (đọc từ mã nguồn CLI và đo trên máy)
 
@@ -84,7 +142,7 @@ Lỗi API ném ra `AdsCliError`, với `err.apiMessage` là thông điệp gốc
 - **Không đọc lại được `fingerprint_config`** (đo trên API thật ngày 2026-11-14 bằng `npm run ads:fields`): `get-browser-list` trả về `category_id, created_time, fakey, fbcc_proxy_acc_id, group_id, group_name, ip, ip_country, ipchecker, last_open_time, name, password, platform, platform_account, profile_id, profile_no, profile_tags, remark, user_proxy_config, username`, không có `fingerprint_config`. Trong 38 trường của `fingerprint_config`, chỉ **`ua`** đọc lại được (qua `get-profile-ua`, mỗi item có `profile_id, profile_no, ua`). Proxy đọc được qua `user_proxy_config` (`proxy_soft, proxy_type, proxy_host, proxy_port, proxy_user, proxy_password, proxy_url`). `get-browser-active` chỉ trả `status`.
 - **Cookie**: API trả về `{ cookies: "<chuỗi JSON>" }`. `getCookies()` đã parse sẵn thành mảng; mỗi cookie có các trường `domain, expires, httpOnly, name, path, sameSite, secure, session, value`.
 - **Thời gian đo** (chuỗi thử 2026-11-14, không proxy): tạo 1,4 s, mở 2,0 s, chạy JS qua CDP 0,08 s, đóng 2,2 s, xóa 3,4 s; cả chuỗi khoảng 15 s. Profile bị xóa nằm trong thùng rác (`get-recycle-bin-list`).
-- `create-browser` của CLI dùng schema `strict`: trường lạ bị từ chối (ví dụ `launch_args` chỉ có ở `update-browser`). Trường `cookie` thì được nhận. Khi thiếu `fingerprint_config`, CLI tự điền `{ browser_kernel_config: { version: "latest", type: "chrome" } }`. Phiên cookie đo 2026-11-14:
+- `create-browser` của CLI dùng schema `strict`: trường lạ bị từ chối (ví dụ `launch_args` chỉ có ở `update-browser`). Trường `cookie` thì được nhận. Khi thiếu `fingerprint_config`, hoặc có `fingerprint_config` mà thiếu `browser_kernel_config` (với cả `update-browser`), CLI tự điền `{ browser_kernel_config: { version: "latest", type: "chrome" } }`. Từ 2026-11-15 lớp bọc luôn gửi `ua_auto` (xem mục luật 7). Phiên cookie đo 2026-11-14:
   - Profile tạo theo mặc định chạy kernel "latest" (Chrome 157) nhưng UA ngẫu nhiên lại ghi Chrome 155, tức kernel và UA không khớp nhau.
   - Tạo lại với `ua_auto` thì kernel bị hạ xuống Chrome 155 và mất dữ liệu cache; giữ "latest" thì cache còn.
   - Phiên bản kernel thật mà một profile đang dùng đọc được ở file `<thư mục cache của profile>/Last Version` (chỉ đọc).
@@ -124,6 +182,8 @@ Lỗi API ném ra `AdsCliError`, với `err.apiMessage` là thông điệp gốc
 | `npm run ads:inventory` | đếm profile và nhóm, chỉ đọc |
 | `npm run ads:smoke` | tạo profile thử → mở → chạy JS qua CDP → đóng → xóa |
 | `npm run ads:e2e -- [--bulk=300]` | chạy đầu-cuối luồng chuyển profile của phiên cookie (`src/cli` export → xóa → import → verify) trên profile TEST, so cookie qua từng chặng và so fingerprint nguồn với bản dựng lại. Báo cáo không chứa giá trị cookie, lưu ở `out/` |
+| `npm run ads:kernels -- [--versions=155,156]` | với mỗi bản trong danh sách nhân: tạo 1 profile TEST (nêu bản, không ghi sổ đếm), mở ẩn qua proxy thử, kiểm UA, `fullVersionList`, CDP và `Last Version` cùng bản, rồi xóa. Báo cáo lưu ở `out/` |
+| `npm run ads:quota -- [--runs=10,20] [--trials=10000] [--mix=157:5,156:3,155:2]` | không gọi API, không tạo profile, không đụng sổ thật: mô phỏng cách bốc bản cho profile mới (danh sách đã lưu, hoặc `--mix`). In một dãy ví dụ, rồi chạy lặp `--trials` lần để kiểm: số đếm khớp đúng khi tỉ lệ nhân số profile ra số nguyên, không lúc nào lệch từ 2 profile trở lên, và thứ tự có thay đổi. Đo 2026-11-15: 10 profile ra 5/3/2 trong 100% số lần (421 thứ tự khác nhau), 20 profile ra 10/6/4 trong 100%, lệch lớn nhất 1,5 |
 | `npm run ads:fields -- [profile_id]` | chỉ đọc: liệt kê trường API trả về cho một profile (tên và kiểu, không in giá trị), và cho biết trường nào của `fingerprint_config` đọc lại được, trường nào chỉ ghi được |
 
 ## Kết quả chạy đầu-cuối (2026-11-14, `npm run ads:e2e`, chỉ profile TEST, không proxy; chạy trước khi có luật proxy, nay script dùng `ADS_TEST_PROXY_IDS`)

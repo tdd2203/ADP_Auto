@@ -34,6 +34,28 @@ export function storePath(profileId) {
   return path.join(DIR, `${profileId}.json`);
 }
 
+// Plain-text export, one line per account. Change SESSION_SEP / formatSessionLine
+// here to change the on-disk format everywhere.
+export const SESSION_SEP = '------';
+export function formatSessionLine(email, value) {
+  return `${email}${SESSION_SEP}${value}`;
+}
+export function sessionsFilePath() {
+  return path.join(DIR, 'sessions.txt');
+}
+
+// Insert or replace the line for `email` in data/cookies/sessions.txt.
+export function upsertSessionLine(email, value) {
+  fs.mkdirSync(DIR, { recursive: true });
+  const f = sessionsFilePath();
+  const lines = fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split(/\r?\n/).filter(Boolean) : [];
+  const line = formatSessionLine(email, value);
+  const idx = lines.findIndex((l) => l.startsWith(email + SESSION_SEP));
+  if (idx >= 0) lines[idx] = line; else lines.push(line);
+  fs.writeFileSync(f, lines.join('\n') + '\n');
+  return line;
+}
+
 /** Load the stored record for a profile, or null. */
 export function loadStored(profileId) {
   const f = storePath(profileId);
@@ -61,9 +83,11 @@ export function saveCookies(profileId, cookies, extra = {}) {
 /**
  * Read current cookies for an open profile, compare the sessionKey to what's
  * stored, and re-save a full snapshot when it changed (or on the first save).
+ * When `email` is given, also keep its line in sessions.txt (email------sessionKey)
+ * current.
  * @returns {Promise<{status:'saved-new'|'updated'|'unchanged'|'no-session', sessionKey:string|null}>}
  */
-export async function syncSessionCookies(ws, profileId, { log = () => {} } = {}) {
+export async function syncSessionCookies(ws, profileId, { email, log = () => {} } = {}) {
   const cookies = await readAllCookies(ws);
   const current = getSessionKey(cookies);
   if (!current) {
@@ -71,16 +95,10 @@ export async function syncSessionCookies(ws, profileId, { log = () => {} } = {})
     return { status: 'no-session', sessionKey: null };
   }
   const stored = loadStored(profileId);
-  if (!stored) {
-    saveCookies(profileId, cookies);
-    log(`  ${profileId}: sessionKey saved (first time)`);
-    return { status: 'saved-new', sessionKey: current };
-  }
-  if (stored.sessionKey === current) {
-    log(`  ${profileId}: sessionKey unchanged`);
-    return { status: 'unchanged', sessionKey: current };
-  }
-  saveCookies(profileId, cookies);
-  log(`  ${profileId}: sessionKey changed → saved updated cookies`);
-  return { status: 'updated', sessionKey: current };
+  const changed = !stored || stored.sessionKey !== current;
+  if (changed) saveCookies(profileId, cookies, email ? { email } : {});
+  if (email) upsertSessionLine(email, current); // keep email------sessionKey line current
+  const status = changed ? (stored ? 'updated' : 'saved-new') : 'unchanged';
+  log(`  ${profileId}: sessionKey ${status}${email ? ' (+ sessions.txt)' : ''}`);
+  return { status, sessionKey: current };
 }

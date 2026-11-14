@@ -2,14 +2,14 @@
 import { TEST_PREFIX } from '../adspower/index.js';
 import { toImportCookies, parseExportedCookies } from './cookies.js';
 import { validateBundle } from './bundle.js';
-import { kernelCheck } from './export.js';
+import { kernelCheck, allowedKernels } from './export.js';
 
 /**
  * Rule 7 (CLAUDE.md): kernel for a profile recreated from this bundle = the source's own version, or throw.
  * Recomputed from the UA and "Last Version" stored in the bundle, so bundles written before the rule
  * (whose fingerprint_config says "latest" or "ua_auto") are pinned correctly too.
  * Not downloaded: ads.createProfile refuses it before creating anything.
- * @param {string[]} [allowed] ads.cfg.kernelVersions (ADS_KERNEL_VERSIONS)
+ * @param {string[]} [allowed] allowedKernels(ads): versions in the kernel settings
  */
 export function kernelForBundle(bundle, allowed) {
   const check = kernelCheck(bundle.config?.ua, bundle.config?.engine_version, { allowed });
@@ -31,7 +31,8 @@ export function kernelForBundle(bundle, allowed) {
  */
 export async function importBundle(ads, bundle, options = {}) {
   validateBundle(bundle);
-  const kernel = kernelForBundle(bundle, ads.cfg.kernelVersions); // throws before anything is created
+  // Named version: createProfile pins UA = kernel to it and does not count it in the new-profile quota.
+  const kernel = kernelForBundle(bundle, allowedKernels(ads)); // throws before anything is created
   const cookies = toImportCookies(bundle.cookies);
   const baseName = options.name ?? bundle.source.name ?? '';
   // Add the test prefix once: a bundle exported from a TEST profile already carries it.
@@ -57,7 +58,12 @@ export async function importBundle(ads, bundle, options = {}) {
 
   const created = await ads.createProfile(params);
   const cookieCheck = await checkStoredCookies(ads, created.profile_id, cookies);
-  return { profile_id: created.profile_id, profile_no: created.profile_no, name, kernel: created.chrome_version ?? kernel.version, cookieCount: cookies.length, cookieCheck };
+  return {
+    profile_id: created.profile_id, profile_no: created.profile_no, name,
+    kernel: created.chrome_version ?? kernel.version,
+    kernel_pick: created.kernel_pick ?? null, // 'named' expected: a recreate never takes the new-profile quota
+    cookieCount: cookies.length, cookieCheck,
+  };
 }
 
 const cookieKey = (c) => `${c.domain}|${c.path || '/'}|${c.name}`;

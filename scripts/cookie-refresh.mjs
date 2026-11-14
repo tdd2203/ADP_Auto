@@ -109,7 +109,7 @@ async function refreshOne(ads, profileId, mail) {
     if (loggedIn || loggedIn === null) {
       // Still logged in: keep the stored sessionKey/cookies current if it rotated.
       if (loggedIn && site === 'claude.ai') {
-        await syncSessionCookies(session.ws, profileId, { log: console.log })
+        await syncSessionCookies(session.ws, profileId, { email, log: console.log })
           .catch((e) => console.log(`  ${profileId}: cookie sync warning: ${e.message}`));
       }
       return { status: loggedIn ? 'ok' : 'unknown', href: page?.href };
@@ -127,7 +127,7 @@ async function refreshOne(ads, profileId, mail) {
     const lr = await loginSite(session.ws, site, { email, mail, log: console.log });
     // Fresh login issues a new sessionKey — save it (and the full cookie set).
     if (lr.success && site === 'claude.ai') {
-      await syncSessionCookies(session.ws, profileId, { log: console.log })
+      await syncSessionCookies(session.ws, profileId, { email, log: console.log })
         .catch((e) => console.log(`  ${profileId}: cookie sync warning: ${e.message}`));
     }
     return { status: lr.success ? 'logged-in' : 'login-failed', href: lr.href };

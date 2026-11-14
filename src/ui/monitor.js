@@ -113,7 +113,7 @@ export class Monitor {
       if (!this.api.up) {
         const up = await this.ads.status();
         if (!up) {
-          this.setApi(false, `AdsPower Local API không trả lời ở cổng ${this.ads.cfg.port}. Mở AdsPower, rồi kiểm ADS_PORT trong .env (cổng có thể đổi sau khi AdsPower khởi động lại).`);
+          this.setApi(false, `AdsPower không trả lời ở cổng ${this.ads.cfg.port}. Mở AdsPower; nếu vừa khởi động lại thì cổng có thể đã đổi.`);
           return;
         }
         full = true;

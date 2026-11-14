@@ -235,7 +235,7 @@ function filtered() {
 function renderHeader() {
   const el = $('#api-status');
   if (!S.connected) {
-    el.innerHTML = '<span class="dot bad"></span><span class="err">Mất kết nối với server dashboard. Kiểm terminal đang chạy <code>node src/ui/server.js</code>, rồi tải lại trang.</span>';
+    el.innerHTML = '<span class="dot bad"></span><span class="err">Mất kết nối với dashboard: chạy lại server rồi tải lại trang.</span>';
     return;
   }
   const a = S.snap?.api;
@@ -332,7 +332,7 @@ function renderProfiles() {
   if (!S.snap.profiles.length) {
     tbody.innerHTML = `<tr><td colspan="8" class="empty">${
       S.snap.api?.up === false
-        ? '<strong>Chưa đọc được danh sách profile</strong>AdsPower Local API không trả lời. Mở AdsPower, kiểm ADS_PORT trong .env rồi bấm Làm mới.'
+        ? '<strong>Chưa đọc được danh sách profile</strong>AdsPower không trả lời. Mở AdsPower rồi bấm Làm mới.'
         : '<strong>Chưa có profile</strong>Đang tải, hoặc AdsPower chưa có profile nào.'
     }</td></tr>`;
   } else if (!rows.length) {
@@ -493,7 +493,7 @@ function appendLogLine(e, scroll = true) {
 
 async function loadBundles() {
   const tbody = $('#bundles');
-  if (!S.bundles) tbody.innerHTML = '<tr><td colspan="6" class="empty">Đang đọc data/bundles…</td></tr>';
+  if (!S.bundles) tbody.innerHTML = '<tr><td colspan="6" class="empty">Đang đọc…</td></tr>';
   try {
     S.bundles = (await api('/api/bundles')).bundles;
     S.bundlesStale = false;
@@ -643,8 +643,8 @@ function checkDialog(ids, login) {
   const siteOptions = S.sites.map((s) => `<option value="${esc(s.site)}"></option>`).join('');
   const openOnes = ps.filter((p) => isOpen(p.id));
   const mailNote = S.config.mail
-    ? 'Email xác minh được đọc tự động qua hộp thư API (<code>EMAIL_API_KEY</code>), rồi link trong email được mở ngay trong profile. Email phải là hộp thư của dịch vụ đó; mỗi profile chờ email tối đa 2 phút.'
-    : '<strong>Chưa có <code>EMAIL_API_KEY</code> trong .env</strong>: profile mất đăng nhập sẽ chỉ được báo, không đăng nhập lại được.';
+    ? 'Email xác minh được đọc tự động rồi mở trong profile; mỗi profile chờ email tối đa 2 phút.'
+    : '<strong>Chưa có API key hệ thống email</strong> (Cài đặt ở tab Kho): profile mất đăng nhập chỉ được báo, không đăng nhập lại.';
   const rows = ps
     .map((p) => `<tr>
       <td><div class="cell-title">#${esc(p.no)} ${esc(p.name)}</div>${isOpen(p.id) ? '<div class="cell-sub">Đang mở: sẽ bỏ qua</div>' : ''}</td>
@@ -663,7 +663,7 @@ function checkDialog(ids, login) {
       ${openOnes.length ? `<div class="note warn">${openOnes.length} profile đang mở sẽ bị bỏ qua để không đóng trình duyệt đang dùng.</div>` : ''}
       <div class="table-wrap"><table class="mini"><thead><tr><th>Profile</th>${login ? '<th>Email đăng nhập</th>' : ''}</tr></thead><tbody>${rows}</tbody></table></div>
       ${login
-        ? '<div class="note warn"><strong>Cửa sổ trình duyệt sẽ hiện.</strong> Nếu trang đưa ra captcha hình ảnh, bạn phải giải tay trong cửa sổ AdsPower của profile đó, trong vòng 180 giây; đầu dashboard sẽ báo khi cần. Đừng rời máy khi đang chạy login.</div><input type="checkbox" id="f-show" checked hidden>'
+        ? '<div class="note warn"><strong>Cửa sổ trình duyệt sẽ hiện.</strong> Gặp captcha thì giải tay trong cửa sổ đó (tối đa 180 giây); đầu dashboard sẽ báo.</div><input type="checkbox" id="f-show" checked hidden>'
         : '<label class="check"><input type="checkbox" id="f-show"><span>Hiện cửa sổ trình duyệt<small>Chạy ẩn thì trang web thấy màn hình 800×600, khác lúc bạn dùng profile bình thường.</small></span></label>'}`,
     validate: (dlg) => {
       const s = $('#f-site', dlg).value.trim();
@@ -684,7 +684,7 @@ function exportDialog(ids) {
     title: `Xuất bundle · ${ps.length} profile`,
     confirm: 'Xuất',
     body: `
-      <div class="note">Lưu cookie, User-Agent và proxy của từng profile vào <code>data/bundles/</code>. Profile không bị sửa.</div>
+      <div class="note">Lưu cookie, User-Agent và proxy của từng profile. Profile không bị sửa.</div>
       <label class="check"><input type="checkbox" id="f-measure"><span>Đo fingerprint trong trình duyệt<small>Mở profile ẩn một lần để đo WebGL, CPU, RAM, giúp profile tạo lại giống hơn. Profile đang mở thì bị bỏ qua.</small></span></label>`,
     onConfirm: (dlg) => act('export', { profileIds: ps.map((p) => p.id), measure: $('#f-measure', dlg).checked }),
   });
@@ -705,11 +705,11 @@ function deleteDialog(ids, { store = false } = {}) {
     .join('');
   const modeChoice = store
     ? `<input type="radio" name="f-mode" value="retire" checked hidden>
-       <div class="note">Trước khi xóa, công cụ <strong>lưu lại dữ liệu</strong> của profile: cookie, UA, proxy, <strong>đo fingerprint</strong> (mở ẩn một lần, khoảng 15 giây) và sao lưu thư mục dữ liệu trình duyệt vào <code>data/</code>. Sau đó profile vào thùng rác AdsPower (30 ngày, không chiếm chỗ). Dữ liệu đã lưu là <strong>bản gốc</strong> để khôi phục và đối chiếu.</div>
+       <div class="note">Trước khi xóa, công cụ lưu cookie, UA, proxy, fingerprint (mở ẩn một lần, khoảng 15 giây) và dữ liệu trình duyệt. Profile vào thùng rác 30 ngày, không chiếm chỗ.</div>
        <label class="check" id="f-measure-row" hidden><input type="checkbox" id="f-measure" checked disabled><span>Đo fingerprint</span></label>`
     : `<div class="radio-group">
-        <label class="check"><input type="radio" name="f-mode" value="retire" checked><span>Xuất bundle và sao lưu dữ liệu trình duyệt, rồi xóa (khuyên dùng)<small>Ghi cookie, UA, proxy và thư mục dữ liệu trình duyệt vào data/ trước khi xóa, để khôi phục được về sau.</small></span></label>
-        <label class="check"><input type="radio" name="f-mode" value="delete"><span>Chỉ xóa<small>Không lưu gì thêm. Chỉ khôi phục được từ thùng rác AdsPower trong 30 ngày.</small></span></label>
+        <label class="check"><input type="radio" name="f-mode" value="retire" checked><span>Xuất bundle và sao lưu dữ liệu trình duyệt, rồi xóa (khuyên dùng)<small>Lưu cookie, UA, proxy và dữ liệu trình duyệt trước khi xóa, để khôi phục được về sau.</small></span></label>
+        <label class="check"><input type="radio" name="f-mode" value="delete"><span>Chỉ xóa<small>Không lưu gì. Chỉ khôi phục được từ thùng rác trong 30 ngày.</small></span></label>
       </div>
       <label class="check" id="f-measure-row"><input type="checkbox" id="f-measure" checked><span>Đo fingerprint trước khi xóa<small>Mở profile ẩn một lần (khoảng 15 giây mỗi profile). Không đo thì về sau không đối chiếu được fingerprint.</small></span></label>`;
   openDialog({
@@ -848,7 +848,7 @@ function vaultProxyCell(x, v) {
 function mailboxLine(a) {
   const m = a.mailbox;
   if (!m) return '';
-  if (!m.found) return '<div class="cell-sub err-text">Không có hộp thư này trong hệ thống email: tự đăng nhập sẽ không đọc được thư</div>';
+  if (!m.found) return '<div class="cell-sub err-text">Không có trong hệ thống email</div>';
   if (m.suspended) return '<div class="cell-sub err-text">Hộp thư đang bị khóa (suspended)</div>';
   if (!m.expiresAt) return `<div class="cell-sub">Hộp thư OK${m.tag ? ` · ${esc(m.tag)}` : ''}</div>`;
   const days = Math.floor((m.expiresAt - Date.now()) / 86_400_000);
@@ -882,7 +882,7 @@ function accountActions(a, v) {
   const lock = busy || a.profile?.open ? 'disabled' : '';
   switch (a.status) {
     case 'none':
-      return `<button class="btn btn-sm btn-primary" type="button" data-vault="create" data-ref="${ref}" ${v.canCreate ? noSlot : 'disabled title="Tạm khóa (luật 7): chờ hàm chọn bản nhân theo tỉ lệ của phiên AdsPower API"'}>Tạo profile</button>
+      return `<button class="btn btn-sm btn-primary" type="button" data-vault="create" data-ref="${ref}" ${v.canCreate ? noSlot : 'disabled'}>Tạo profile</button>
         <button class="btn btn-sm" type="button" data-vault="link" data-ref="${ref}">Gắn profile có sẵn…</button>
         <button class="link-btn" type="button" data-vault="remove" data-ref="${ref}">Xóa khỏi kho</button>`;
     case 'active': {
@@ -963,7 +963,7 @@ function renderVault() {
     </div>
     ${v.mail.configured ? (v.mail.error ? `<div class="note bad">Hệ thống email lỗi: ${esc(v.mail.error)}</div>` : '') : '<div class="note warn">Chưa có API key hệ thống email: bấm Cài đặt để nhập. Không có key thì không tự đăng nhập lại được.</div>'}
     <div class="vault-row">
-      ${S.vaultSel.size ? `<span class="row-actions"><span class="bulk-count">Đã chọn ${S.vaultSel.size}</span>${selNone.length ? `<button class="btn btn-sm btn-primary" type="button" data-vault="create-selected" ${!v.canCreate ? 'disabled title="Tạm khóa (luật 7)"' : free < selNone.length ? `disabled title="Chỉ còn ${Math.max(0, free)} chỗ"` : ''}>Tạo profile cho ${selNone.length} email</button>` : ''}${selActive.length ? `<button class="btn btn-sm btn-primary" type="button" data-vault="login-selected">Kiểm & đăng nhập ${selActive.length}</button>` : ''}<button class="btn btn-sm btn-ghost" type="button" data-vault="clear-sel">Bỏ chọn</button></span>` : '<span class="small muted">Tích chọn nhiều email để tạo profile hoặc kiểm đăng nhập cùng lúc</span>'}
+      ${S.vaultSel.size ? `<span class="row-actions"><span class="bulk-count">Đã chọn ${S.vaultSel.size}</span>${selNone.length ? `<button class="btn btn-sm btn-primary" type="button" data-vault="create-selected" ${!v.canCreate ? 'disabled' : free < selNone.length ? `disabled title="Chỉ còn ${Math.max(0, free)} chỗ"` : ''}>Tạo profile cho ${selNone.length} email</button>` : ''}${selActive.length ? `<button class="btn btn-sm btn-primary" type="button" data-vault="login-selected">Kiểm & đăng nhập ${selActive.length}</button>` : ''}<button class="btn btn-sm btn-ghost" type="button" data-vault="clear-sel">Bỏ chọn</button></span>` : '<span class="small muted">Tích chọn nhiều email để tạo profile hoặc kiểm đăng nhập cùng lúc</span>'}
       <label class="check small"><input type="checkbox" id="vault-test" ${S.vaultShowTest ? 'checked' : ''}><span>Hiện TEST</span></label>
     </div>`;
 
@@ -1032,7 +1032,7 @@ async function showReport(id) {
   const [text, tone] = VERDICT[report.verdict] ?? [report.verdict, 'neutral'];
   const headline = {
     match: `Khớp ${s.ok}/${s.total - s.skip} trường với bản gốc.`,
-    'known-diff': `Khớp ${s.ok}/${s.total - s.skip}. ${s.known} trường khác vì profile được tạo lại (API không chép được các giá trị này).`,
+    'known-diff': `Khớp ${s.ok}/${s.total - s.skip}. ${s.known} trường khác vì profile được tạo lại.`,
     partial: `Khớp ${s.ok}/${s.total - s.skip}; ${s.skip} mục không có bản gốc để so.`,
     mismatch: `LỆCH ${s.diff} trường so với bản gốc. Xem các dòng đỏ trước khi dùng tài khoản này.`,
   }[report.verdict];
@@ -1063,7 +1063,7 @@ async function showReport(id) {
     wide: true,
     body: `
       <div class="note ${tone === 'good' ? '' : tone}"><span class="pill ${tone}"><span class="dot"></span>${esc(text)}</span> ${esc(headline)}</div>
-      <div class="cell-sub">Profile ${esc(report.profileId)}${report.recreated ? ` (tạo lại từ ${esc(report.sourceId)})` : ''} · bản gốc ${esc(report.bundleFile)}, lưu ${esc(fullTime(Date.parse(report.exportedAt)))} · đối chiếu ${esc(fullTime(report.at))} · đo ${report.mode === 'visible' ? 'hiện cửa sổ' : 'chế độ ẩn'} · ${esc(report.seconds)} giây</div>
+      <div class="cell-sub">Profile ${esc(report.profileId)}${report.recreated ? ` (tạo lại từ ${esc(report.sourceId)})` : ''} · lưu ${esc(fullTime(Date.parse(report.exportedAt)))} · đối chiếu ${esc(fullTime(report.at))}</div>
       <label class="check small"><input type="checkbox" id="f-only-diff" ${s.diff || s.known ? 'checked' : ''}><span>Chỉ hiện chỗ không khớp</span></label>
       <div class="table-wrap"><table class="mini report"><thead><tr><th>Trường</th><th>Bản gốc</th><th>Bây giờ</th><th>Kết quả</th></tr></thead>${sections}</table></div>`,
   });
@@ -1089,10 +1089,8 @@ function recreateDialog(x) {
     confirm: 'Tạo lại profile từ dữ liệu đã lưu',
     danger: true,
     body: `
-      <div class="note warn">Profile cũ đã hết hạn trong thùng rác AdsPower nên khôi phục sẽ <strong>tạo một profile mới</strong> từ dữ liệu đã lưu lúc ${esc(fullTime(Date.parse(x.bundle.exportedAt)))}.</div>
-      <div class="note">Chép lại được: cookie, User-Agent, proxy${x.bundle.measured ? ', WebGL vendor/renderer, CPU, RAM' : ''}${x.bundle.cache ? ', localStorage/IndexedDB và dữ liệu trình duyệt' : ''}.<br>
-      <strong>Sẽ khác bản gốc</strong> (API không ghi được): nhiễu canvas, nhiễu ảnh WebGL, nhiễu audio, danh sách giọng đọc, platformVersion. Trang nào kiểm các giá trị này sẽ thấy như máy khác.</div>
-      <div class="note">Xong sẽ tự đối chiếu và ghi rõ từng trường khớp hay khác.${x.email ? ` Email ${esc(x.email)} sẽ gắn sang profile mới.` : ''}</div>
+      <div class="note warn">Profile cũ đã hết hạn trong thùng rác nên khôi phục sẽ <strong>tạo profile mới</strong> từ dữ liệu đã lưu lúc ${esc(fullTime(Date.parse(x.bundle.exportedAt)))}.</div>
+      <div class="note"><strong>Sẽ khác bản gốc:</strong> nhiễu canvas, ảnh WebGL, audio, giọng đọc, platformVersion. Cookie, UA, proxy${x.bundle.cache ? ' và dữ liệu trình duyệt' : ''} giữ nguyên. Xong sẽ tự đối chiếu.</div>
       `,
     onConfirm: () => act('restore', { files: [x.bundle.file], allowRecreate: true, verify: true }),
   });
@@ -1103,8 +1101,7 @@ function renewDialog(items) {
     title: `Gia hạn ${items.length} tài khoản`,
     confirm: 'Gia hạn',
     body: `
-      <div class="note">Với từng tài khoản: lấy profile ra khỏi thùng rác rồi xóa lại ngay, không mở. Profile vẫn là profile cũ (ID và fingerprint giữ nguyên), hạn 30 ngày tính lại từ bây giờ. Cần 1 chỗ trống trong vài giây mỗi tài khoản.</div>
-      <div class="cell-sub">Đã đo 2026-11-15 trên profile TEST #70: khôi phục rồi xóa lại giữ nguyên profile ID, thời điểm xóa trong thùng rác chuyển sang lần xóa mới.</div>
+      <div class="note">Lấy profile khỏi thùng rác rồi xóa lại ngay, không mở: vẫn đúng profile cũ, hạn 30 ngày tính lại từ bây giờ. Cần 1 chỗ trống trong vài giây.</div>
       <ul class="plain">${items.map((x) => `<li>#${esc(x.profile.no)} ${esc(x.email ?? x.profile.name)} · còn ${esc(x.daysLeft)} ngày</li>`).join('')}</ul>`,
     onConfirm: () => act('renew', { profileIds: items.map((x) => x.profile.id) }),
   });
@@ -1118,10 +1115,10 @@ function settingsDialog() {
     body: `
       <label class="field"><span>Mỗi proxy dùng cho tối đa bao nhiêu tài khoản</span>
         <input class="input" id="f-limit" type="number" min="1" max="50" step="1" value="${esc(v.proxyLimit)}"></label>
-      <div class="cell-sub">Tính cả tài khoản đang trong thùng rác: tài khoản giữ proxy của nó mãi, khôi phục vẫn đúng proxy cũ. Tài khoản TEST chỉ dùng proxy thử.</div>
+      <div class="cell-sub">Tính cả tài khoản đang trong thùng rác.</div>
       <label class="field"><span>API key hệ thống email</span>
         <input class="input" id="f-mailkey" type="password" autocomplete="off" spellcheck="false" placeholder="${v.mail.configured ? 'Đã có key: nhập để thay' : 'Chưa có key'}"></label>
-      <div class="cell-sub">Key được thử với hệ thống email trước khi lưu, rồi ghi vào <code>.env</code> (<code>EMAIL_API_KEY</code>). Dashboard không bao giờ hiện lại key. ${v.mail.configured ? `Hiện đọc được ${esc(v.mail.mailboxes ?? '?')} hộp thư.` : ''}</div>`,
+      <div class="cell-sub">Key được kiểm tra trước khi lưu và không hiện lại.${v.mail.configured ? ` Đang đọc được ${esc(v.mail.mailboxes ?? '?')} hộp thư.` : ''}</div>`,
     validate: (dlg) => {
       const n = Number($('#f-limit', dlg).value);
       return Number.isInteger(n) && n >= 1 && n <= 50;
@@ -1148,7 +1145,7 @@ function addEmailsDialog() {
     confirm: 'Thêm vào kho',
     wide: true,
     body: `
-      <div class="note">Mỗi email là một tài khoản, gắn với tối đa 1 profile. Email trùng tên một profile (hoặc profile trong thùng rác) sẽ tự gắn với profile đó. Còn lại ở trạng thái "Chưa có profile" tới khi bạn bấm Tạo profile.</div>
+      <div class="cell-sub">Email trùng tên một profile sẽ tự gắn với profile đó.</div>
       <div class="field"><span>Chọn từ hệ thống email</span>
         <input class="input" id="f-mb-q" type="search" placeholder="Lọc theo email, tag, category…" autocomplete="off">
       </div>
@@ -1216,6 +1213,7 @@ function loginAfterBox() {
 
 function linkPreview(profile, email) {
   if (!profile || !email) return '';
+  if (/^test/i.test(email)) email = `TEST${email.slice(4)}`; // same rule as profileNameFor (accounts.js)
   const same = profile.name === email;
   return same
     ? `<div class="note">Tên profile đã là ${esc(email)}: chỉ gắn, không đổi tên.</div>`
@@ -1275,10 +1273,10 @@ function createDialog(emails) {
     title: `Tạo profile cho ${emails.length} email`,
     confirm: 'Tạo profile',
     body: `
-      <div class="note">Mỗi email được một profile mới: <strong>tên = email</strong>, fingerprint ngẫu nhiên do AdsPower tạo, proxy tự gán (proxy đang ít tài khoản nhất, tối đa ${esc(v.proxyLimit)} tài khoản/proxy). Còn ${esc(Math.max(0, v.limit - v.used))} chỗ trống.</div>
+      <div class="note">Mỗi email một profile mới, tên = email. Bản Chrome theo tỉ lệ, proxy tự gán (tối đa ${esc(v.proxyLimit)} tài khoản/proxy). Còn ${esc(Math.max(0, v.limit - v.used))} chỗ trống.</div>
       <label class="field"><span>Nhóm</span><select class="input" id="f-group"><option value="0">Chưa nhóm</option>${(S.snap?.groups ?? []).map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}</select></label>
       <ul class="plain">${emails.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>
-      <div class="cell-sub">Profile mới chưa đăng nhập: chạy "Chạy login" ở tab Profile sau khi tạo.</div>`,
+      <div class="cell-sub">Tạo xong, bấm "Kiểm & đăng nhập" để đăng nhập.</div>`,
     onConfirm: (dlg) => act('create', { emails, groupId: $('#f-group', dlg).value }).then(() => {
       S.vaultSel.clear();
       setTimeout(loadVault, 3000);
@@ -1286,27 +1284,26 @@ function createDialog(emails) {
   });
 }
 
-// ---- Chrome kernels (rule 7) --------------------------------------------------------------
-// The ratio is read and saved by src/adspower/ (AdsPower API session); this dialog only shows it,
-// edits it and forwards it. New profiles follow it; recreating from a bundle always keeps the
-// source profile's own version, so no version can be picked for that path here.
+// ---- Chrome kernels --------------------------------------------------------------------
+// The server reads, validates and saves the ratio (src/adspower/). New profiles follow it; restoring a
+// profile always keeps its own version, so no version can be picked on that path here.
+// Counts cover only profiles linked to the vault's (non-TEST) email accounts.
 
 function kernelRows(k, rows) {
   const total = rows.reduce((n, r) => n + (Number(r.weight) || 0), 0);
-  const profiles = k.profiles.length;
+  const n = k.profiles.length;
   return rows
     .map((r, i) => {
       const info = k.kernels.find((x) => x.version === r.version);
-      const actual = k.spread[r.version]?.ua ?? 0;
+      const actual = k.spread[r.version] ?? 0;
       const target = total ? Math.round(((Number(r.weight) || 0) / total) * 100) : 0;
-      const share = profiles ? Math.round((actual / profiles) * 100) : 0;
       return `<tr>
-        <td><strong>Chrome ${esc(r.version)}</strong>${r.isNew ? ' <span class="pill info">mới thêm</span>' : ''}</td>
-        <td>${info ? (info.downloaded ? '<span class="pill good">đã tải</span>' : '<span class="pill bad">chưa tải</span>') : '<span class="pill bad">không có trong AdsPower</span>'}</td>
-        <td><input class="input weight" type="number" min="1" max="100" step="1" data-k-weight="${i}" value="${esc(r.weight ?? '')}" placeholder="bắt buộc" ${k.api.save ? '' : 'disabled'} aria-label="Tỉ lệ cho Chrome ${esc(r.version)}"></td>
-        <td class="num">${target}%</td>
-        <td class="num">${actual} profile (${share}%)</td>
-        <td>${k.api.save ? `<button class="icon-btn" type="button" data-k-remove="${i}" aria-label="Bỏ Chrome ${esc(r.version)} khỏi danh sách">×</button>` : ''}</td>
+        <td><strong>Chrome ${esc(r.version)}</strong>${r.isNew ? ' <span class="pill info">mới</span>' : ''}</td>
+        <td>${info?.downloaded ? '<span class="pill good">đã tải</span>' : '<span class="pill bad">chưa tải</span>'}</td>
+        <td><input class="input weight" type="number" min="0" max="100" step="1" data-k-weight="${i}" value="${esc(r.weight ?? '')}" placeholder="bắt buộc" aria-label="Tỉ lệ cho Chrome ${esc(r.version)}"></td>
+        <td class="num" data-k-target="${i}">${target}%</td>
+        <td class="num">${n ? `${actual} (${Math.round((actual / n) * 100)}%)` : '—'}</td>
+        <td><button class="icon-btn" type="button" data-k-remove="${i}" aria-label="Bỏ Chrome ${esc(r.version)}">×</button></td>
       </tr>`;
     })
     .join('');
@@ -1320,36 +1317,36 @@ async function kernelsDialog() {
     toast(err.message, 'bad');
     return;
   }
-  const rows = k.settings.versions.map((v) => ({ version: String(v.version), weight: v.weight }));
-  const others = Object.entries(k.spread).filter(([ver]) => !rows.some((r) => r.version === ver));
-  const body = () => `
-    <div class="note">Luật 7: profile <strong>tạo mới</strong> lấy bản Chrome theo tỉ lệ này, User-Agent và nhân cùng một bản. Tỉ lệ là hạn mức đếm được: ví dụ 5 : 3 : 2 nghĩa là cứ 10 profile tạo mới thì đúng 5 cái bản đầu, 3 cái bản thứ hai, 2 cái bản thứ ba. <strong>Khôi phục / tạo lại từ dữ liệu đã lưu luôn dùng đúng bản của profile gốc</strong>, không theo tỉ lệ.</div>
-    ${k.api.save ? '' : `<div class="note warn">Chưa sửa được: phiên AdsPower API đang viết hàm lưu tỉ lệ (${esc(k.api.names.save)}). Bảng dưới đang hiện <strong>tỉ lệ mặc định của luật 7</strong>.</div>`}
-    ${k.settingsError ? `<div class="note bad">Đọc tỉ lệ lỗi: ${esc(k.settingsError)}</div>` : ''}
-    <div class="table-wrap"><table class="mini"><thead><tr><th>Bản</th><th>Trên máy</th><th>Tỉ lệ</th><th>Mục tiêu</th><th>Thực tế (UA)</th><th></th></tr></thead>
-      <tbody id="k-rows">${kernelRows(k, rows)}</tbody></table></div>
-    ${k.api.save ? `<div class="row-actions"><select class="input" id="k-add">${k.kernels.filter((x) => !rows.some((r) => r.version === x.version)).map((x) => `<option value="${esc(x.version)}">Chrome ${esc(x.version)} ${x.downloaded ? '(đã tải)' : '(chưa tải)'}</option>`).join('')}</select><button class="btn btn-sm" type="button" id="k-add-btn">Thêm bản</button></div>
-      <div class="cell-sub">Thêm bản mới thì phải nhập tỉ lệ cho nó trước khi lưu. Bản chưa tải về máy thì AdsPower không mở được profile dùng bản đó.</div>` : ''}
-    <h3 class="sub-head">Phân bố hiện tại (${k.profiles.length} profile)</h3>
-    <div class="cell-sub">Đếm theo bản Chrome trong User-Agent của từng profile. "Nhân đã chạy" đọc từ thư mục dữ liệu; ${esc(k.neverOpened)} profile chưa mở lần nào nên chưa biết.</div>
-    ${others.length ? `<div class="note">Bản đang có profile nhưng không nằm trong tỉ lệ: ${others.map(([ver, c]) => `Chrome ${esc(ver)}: ${c.ua} profile`).join(', ')}</div>` : ''}
-    ${k.mismatched.length ? `<div class="note bad"><strong>${k.mismatched.length} profile có UA khác nhân đã chạy</strong> (trái luật 7): ${k.mismatched.map((p) => `#${esc(p.no)} UA ${esc(p.ua)} / nhân ${esc(p.engine)}`).join(', ')}</div>` : '<div class="cell-sub">Không có profile nào UA khác nhân đã chạy.</div>'}`;
+  const rows = k.settings.versions.map((v) => ({ version: v.version, weight: v.weight }));
+  const others = () => Object.entries(k.spread).filter(([ver]) => ver !== '?' && !rows.some((r) => r.version === ver));
+  const addOptions = () =>
+    k.kernels
+      .filter((x) => !rows.some((r) => r.version === x.version))
+      .map((x) => `<option value="${esc(x.version)}">Chrome ${esc(x.version)}${x.downloaded ? '' : ' (chưa tải)'}</option>`)
+      .join('');
   openDialog({
     title: 'Bản nhân Chrome và tỉ lệ',
-    confirm: k.api.save ? 'Lưu tỉ lệ' : 'Đóng',
-    viewOnly: !k.api.save,
+    confirm: 'Lưu tỉ lệ',
     wide: true,
-    body: body(),
+    body: `
+      <div class="cell-sub">Mỗi profile mới lấy ngẫu nhiên một bản trong các bản còn thiếu so với tỉ lệ, nên tổng số luôn bám tỉ lệ (0 = không dùng cho profile mới). Khôi phục giữ bản cũ.${k.chances?.length ? ` Lần tạo tới: ${k.chances.map((c) => `Chrome ${esc(c.version)} ${esc(c.pct)}%`).join(' · ')}.` : ''}</div>
+      <div class="table-wrap"><table class="mini"><thead><tr><th>Bản</th><th>Trên máy</th><th>Tỉ lệ</th><th>Mục tiêu</th><th>Thực tế</th><th></th></tr></thead>
+        <tbody id="k-rows">${kernelRows(k, rows)}</tbody></table></div>
+      <div class="row-actions"><select class="input" id="k-add" aria-label="Bản Chrome để thêm">${addOptions()}</select><button class="btn btn-sm" type="button" id="k-add-btn">Thêm bản</button></div>
+      <h3 class="sub-head">Phân bố hiện tại (${k.profiles.length} profile)</h3>
+      ${k.profiles.length ? '' : '<div class="cell-sub">Chưa có profile nào gắn với email trong kho.</div>'}
+      <div id="k-others"></div>
+      ${k.mismatched.length ? `<div class="note bad"><strong>${k.mismatched.length} profile lệch UA và nhân:</strong> ${k.mismatched.map((p) => `#${esc(p.no)} (UA ${esc(p.ua)}, nhân ${esc(p.engine)})`).join(', ')}</div>` : ''}`,
     validate: (dlg) => {
-      if (!k.api.save) return true;
-      $('[data-k-weight]', dlg).forEach((i) => (rows[Number(i.dataset.kWeight)].weight = i.value === '' ? '' : Number(i.value)));
-      return rows.length > 0 && rows.every((r) => Number.isInteger(r.weight) && r.weight >= 1);
+      $$('[data-k-weight]', dlg).forEach((i) => (rows[Number(i.dataset.kWeight)].weight = i.value === '' ? '' : Number(i.value)));
+      const total = rows.reduce((n, r) => n + (Number(r.weight) || 0), 0);
+      $$('[data-k-target]', dlg).forEach((c) => (c.textContent = `${total ? Math.round(((Number(rows[Number(c.dataset.kTarget)].weight) || 0) / total) * 100) : 0}%`));
+      return rows.length > 0 && rows.every((r) => Number.isInteger(r.weight) && r.weight >= 0) && rows.some((r) => r.weight > 0);
     },
     onConfirm: async () => {
-      if (!k.api.save) return;
       try {
         await api('/api/kernels', { versions: rows.map((r) => ({ version: r.version, weight: r.weight })) });
-        toast('Đã lưu tỉ lệ bản nhân');
+        toast('Đã lưu tỉ lệ');
       } catch (err) {
         toast(err.message, 'bad');
         throw err;
@@ -1359,8 +1356,13 @@ async function kernelsDialog() {
   const dlg = $('#dlg');
   const redraw = () => {
     $('#k-rows', dlg).innerHTML = kernelRows(k, rows);
+    $('#k-add', dlg).innerHTML = addOptions();
+    $('#k-add-btn', dlg).disabled = !$('#k-add', dlg).options.length;
+    const o = others();
+    $('#k-others', dlg).innerHTML = o.length ? `<div class="cell-sub">Ngoài tỉ lệ: ${o.map(([ver, c]) => `Chrome ${esc(ver)}: ${c}`).join(', ')}</div>` : '';
     dlg.dispatchEvent(new Event('change'));
   };
+  redraw();
   dlg.addEventListener('click', (e) => {
     const rm = e.target.closest('[data-k-remove]');
     if (rm) {
@@ -1368,10 +1370,9 @@ async function kernelsDialog() {
       redraw();
     }
     if (e.target.id === 'k-add-btn') {
-      const ver = $('#k-add', dlg)?.value;
+      const ver = $('#k-add', dlg).value;
       if (ver && !rows.some((r) => r.version === ver)) {
         rows.push({ version: ver, weight: '', isNew: true });
-        $(`#k-add option[value="${CSS.escape(ver)}"]`, dlg)?.remove();
         redraw();
         $(`[data-k-weight="${rows.length - 1}"]`, dlg)?.focus();
       }

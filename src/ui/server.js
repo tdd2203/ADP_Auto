@@ -22,7 +22,7 @@ import { listBundles } from './bundles.js';
 import { buildVault, PLAN_LIMIT, WARN_DAYS } from './vault.js';
 import { createAccountStore } from './accounts.js';
 import { setEmailApiKey, mailboxes, settingsView } from './settings.js';
-import { kernelOverview, kernelApi, KERNEL_API, clearKernelCache } from './kernels.js';
+import { kernelOverview, saveKernels } from './kernels.js';
 import { knownSites, mailStatus } from './login-runner.js';
 import { loadState, createPersister } from './state.js';
 
@@ -154,21 +154,14 @@ async function api(req, res, url) {
     return sendJson(res, 200, { mailboxes: list.map((m) => ({ ...m, inVault: inVault.has(m.email) })) });
   }
   if (method === 'GET' && pathname === '/api/kernels') {
-    return sendJson(res, 200, { kernels: await kernelOverview(ads, monitor, { fresh: url.searchParams.has('fresh') }) });
+    return sendJson(res, 200, { kernels: await kernelOverview(ads, monitor, store, { fresh: url.searchParams.has('fresh') }) });
   }
   if (method === 'POST' && pathname === '/api/kernels') {
-    // Saving belongs to src/adspower/ (rule 7, AdsPower API session); the dashboard only forwards.
-    const { save } = kernelApi(ads);
-    if (!save) throw new HttpError(503, `Chưa có hàm lưu tỉ lệ (${KERNEL_API.save}): phiên AdsPower API đang viết`);
+    // Validation and saving are src/adspower/'s (saveKernelSettings); errors come back in Vietnamese.
     const body = await readJson(req);
-    const versions = Array.isArray(body.versions) ? body.versions.map((v) => ({ version: String(v.version), weight: Number(v.weight) })) : [];
-    try {
-      await save({ versions });
-    } catch (err) {
-      throw new HttpError(400, err.message);
-    }
-    clearKernelCache();
-    return sendJson(res, 200, { kernels: await kernelOverview(ads, monitor, { fresh: true }) });
+    const versions = Array.isArray(body.versions) ? body.versions.map((x) => ({ version: String(x.version), weight: Number(x.weight) })) : [];
+    await saveKernels(ads, versions);
+    return sendJson(res, 200, { kernels: await kernelOverview(ads, monitor, store, { fresh: true }) });
   }
   if (method === 'POST' && pathname === '/api/accounts/add') return sendJson(res, 200, await actions.addEmails(await readJson(req)));
   if (method === 'POST' && pathname === '/api/accounts/remove') return sendJson(res, 200, actions.removeEmail(await readJson(req)));

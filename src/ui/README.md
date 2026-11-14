@@ -83,6 +83,23 @@ Kết luận của phiếu: **Khớp hết**, **Khác phần đã biết** (tạ
 
 **Chưa thử**: khôi phục một tài khoản đã hết hạn thùng rác ngay trong tab Kho (không giả lập được việc hết 30 ngày; cùng đường code với lần tạo lại #72 ở trên), và mọi thao tác trên email hay profile thật.
 
+## Bản nhân Chrome và tỉ lệ (luật 7)
+
+Nút **Bản nhân Chrome** ở tab Kho mở bảng gồm: các bản đang dùng, đã tải về máy chưa, tỉ lệ, phần trăm mục tiêu, số profile thực tế ở mỗi bản, xác suất của lần tạo tới, và danh sách profile có UA khác bản nhân đã chạy.
+
+- **Chỉ đếm profile gắn với email trong kho** (bỏ tài khoản TEST và profile chưa gắn email), theo góp ý của chủ dự án ngày 2026-11-15. Ghép profile với tài khoản theo liên kết đã gắn, không đoán theo tên.
+- **Đọc, kiểm tra, lưu tỉ lệ và chọn bản cho profile mới thuộc `src/adspower/`** (phiên AdsPower API): `getKernelSettings`, `saveKernelSettings`, `chromeKernels`. `createProfile` không được nêu bản thì tự chọn. Theo chủ dự án (2026-11-15), mỗi profile mới **bốc ngẫu nhiên nhưng bám theo tỉ lệ**: một bản chỉ được bốc khi nó còn thiếu so với phần của nó, nên tổng số không lệch xa 50/30/20. Vì vậy không có "bản tiếp theo" cố định; hộp chỉ hiện xác suất của lần tạo tới (`kernelQuotaStatus().chances`). Dashboard chỉ gọi các hàm đó và đổi lỗi của chúng (`KernelVersionError`) thành câu tiếng Việt ngắn.
+- Tỉ lệ là số nguyên từ 0 trở lên, tổng phải lớn hơn 0. Tỉ lệ 0 nghĩa là bản vẫn nằm trong danh sách (khôi phục dữ liệu đã lưu dùng bản đó vẫn được) nhưng không cấp cho profile mới. Bản chưa tải về máy chỉ đặt được tỉ lệ 0. Thêm bản mới thì phải nhập tỉ lệ trước khi lưu.
+- **Khôi phục / tạo lại từ dữ liệu đã lưu không theo tỉ lệ**, mà dùng đúng bản của profile gốc (`importBundle` trong `src/session/`). Dashboard không cho chọn bản ở luồng này.
+- **Tên profile của tài khoản TEST có tiền tố `TEST` viết hoa** (`profileNameFor` trong `accounts.js`). Lý do: `createProfile` nhận ra profile TEST bằng `startsWith('TEST')` phân biệt hoa thường. Nếu tên là `test-…` viết thường, profile thử sẽ bị đếm như profile thật.
+
+Đã thử 2026-11-15:
+- Lưu Chrome 150 (chưa tải) với tỉ lệ 1 bị từ chối, báo "chưa tải về máy", không ghi gì.
+- Sửa tỉ lệ thì phần trăm mục tiêu tính lại ngay.
+- `get-kernel-list` liệt kê Chrome 152 hai lần; bảng gộp còn một dòng.
+- Tạo profile từ kho cho một email TEST: profile #80 tên `TEST-auto-xoa-duoc-k7@…`, UA Chrome 157, proxy thử #12; sổ đếm (`kernel-ledger.jsonl`) không ghi dòng nào (đúng: TEST không bị đếm); profile đã xóa sau khi thử.
+- **Chưa thử** tạo profile cho email thật (sẽ được đếm). Lần thử trên chạy với bộ chọn theo khối 10 cũ; bộ chọn ngẫu nhiên mới chưa thử từ dashboard.
+
 ## Chạy login: phải có người trực
 
 Theo phiên login (2026-11-15), claude.ai có thể đưa ra captcha hình ảnh mà chỉ người mới giải được. Vì vậy "Chạy login" **luôn mở cửa sổ hiện**. Khi gặp captcha, dòng của profile chuyển sang **Chờ giải captcha**, đầu trang hiện thông báo, và tiêu đề tab đổi thành "⚠ Cần giải captcha". Bạn có 180 giây để giải trong cửa sổ AdsPower của profile đó. Lúc đợi email xác minh, dòng hiện **Chờ email xác minh**.
@@ -111,6 +128,7 @@ Theo phiên login (2026-11-15), claude.ai có thể đưa ra captcha hình ảnh
 | `vault.js` | kho tài khoản: email ↔ profile, thùng rác, bundle, giới hạn gói |
 | `accounts.js` | danh sách email (`data/ui/accounts.json`), gán proxy theo giới hạn |
 | `settings.js` | API key email vào `.env`, danh sách hộp thư |
+| `kernels.js` | bảng bản nhân Chrome: gọi hàm của `src/adspower/`, đếm profile của kho |
 | `fidelity.js` | phiếu đối chiếu bản gốc với profile hiện tại |
 | `bundles.js` | tóm tắt `data/bundles/*.json` (không có giá trị cookie) |
 | `state.js` | đọc/ghi `data/ui/state.json` |

@@ -30,8 +30,11 @@ export function readKernelSettings(file) {
 
 /**
  * Check a kernel list. Throws KernelVersionError with `code` (and `version`) the dashboard can show:
- *   EMPTY, BAD_VERSION, DUPLICATE, BAD_WEIGHT, NOT_LISTED (not in get-kernel-list),
- *   NOT_DOWNLOADED (listed but not downloaded in AdsPower).
+ *   EMPTY, BAD_VERSION, DUPLICATE, BAD_WEIGHT (missing, negative or not a whole number),
+ *   ZERO_TOTAL (every weight is 0), NOT_LISTED (not in get-kernel-list),
+ *   NOT_DOWNLOADED (weight > 0 but not downloaded in AdsPower).
+ * Weight 0 = kept in the list (a bundle with that version can still be recreated) but never
+ * given to a new profile.
  * @param {{version:string|number, weight:number}[]} versions
  * @param {object[]} kernelList get-kernel-list (Chrome)
  * @returns {{version:string, weight:number}[]} normalised copy
@@ -41,23 +44,27 @@ export function validateKernelVersions(versions, kernelList) {
     throw new KernelVersionError('the kernel list is empty: keep at least one version', { code: 'EMPTY' });
   }
   const seen = new Set();
-  return versions.map((entry) => {
+  const clean = versions.map((entry) => {
     const version = String(entry?.version ?? '').trim();
     if (!/^\d+$/.test(version)) throw new KernelVersionError(`"${version}" is not a Chrome major version (e.g. 157)`, { code: 'BAD_VERSION', version });
     if (seen.has(version)) throw new KernelVersionError(`Chrome ${version} is listed twice`, { code: 'DUPLICATE', version });
     seen.add(version);
     const weight = entry?.weight;
-    if (!Number.isInteger(weight) || weight <= 0) {
-      throw new KernelVersionError(`Chrome ${version}: the weight must be a whole number above 0 (got ${JSON.stringify(weight)})`, { code: 'BAD_WEIGHT', version });
+    if (!Number.isInteger(weight) || weight < 0) {
+      throw new KernelVersionError(`Chrome ${version}: set a weight, a whole number 0 or more (got ${JSON.stringify(weight)})`, { code: 'BAD_WEIGHT', version });
     }
     if (!kernelList.some((k) => String(k.kernel_type).toLowerCase() === 'chrome' && String(k.kernel) === version)) {
       throw new KernelVersionError(`Chrome ${version} is not a kernel AdsPower offers (get-kernel-list)`, { code: 'NOT_LISTED', version });
     }
-    if (!isChromeDownloaded(kernelList, version)) {
-      throw new KernelVersionError(`Chrome ${version} is not downloaded in AdsPower: download it there first`, { code: 'NOT_DOWNLOADED', version });
+    if (weight > 0 && !isChromeDownloaded(kernelList, version)) {
+      throw new KernelVersionError(`Chrome ${version} is not downloaded in AdsPower: download it there first, or set its weight to 0`, { code: 'NOT_DOWNLOADED', version });
     }
     return { version, weight };
   });
+  if (!clean.some((v) => v.weight > 0)) {
+    throw new KernelVersionError('every weight is 0: at least one version needs a weight above 0 for new profiles', { code: 'ZERO_TOTAL' });
+  }
+  return clean;
 }
 
 /**

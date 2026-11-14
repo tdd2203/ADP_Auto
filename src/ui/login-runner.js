@@ -101,7 +101,7 @@ export async function checkProfile({ ads, monitor }, ctx, profile, opts) {
       ctx.checkCancel();
       const mail = getMailClient();
       if (!mail) {
-        result = { status: 'logged-out', detail: `Mất đăng nhập; không đăng nhập lại được vì thiếu hộp thư API (${mailError})`, href };
+        result = { status: 'logged-out', detail: 'Mất đăng nhập; chưa có API key hệ thống email nên không đăng nhập lại được', href };
       } else {
         ctx.update(key, 'logging-in', opts.email);
         log(`Mất đăng nhập → tự đăng nhập bằng ${opts.email}`);

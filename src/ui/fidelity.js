@@ -155,7 +155,7 @@ async function checkFingerprint(ads, profileId, bundle, recreated) {
   if (!base) {
     return {
       mode: null,
-      rows: rowsFrom('fingerprint', [{ field: 'all', label: 'Fingerprint', expected: '', actual: '', skip: true, note: 'Bundle này không đo fingerprint lúc cất (xuất không bật đo): không có bản gốc để so' }]),
+      rows: rowsFrom('fingerprint', [{ field: 'all', label: 'Fingerprint', expected: '', actual: '', skip: true, note: 'Dữ liệu đã lưu không có fingerprint để so' }]),
     };
   }
   if ((await ads.getActive(profileId)).active) throw new Error('Profile đang mở: đóng nó rồi đối chiếu lại (cần mở đúng chế độ như lúc cất)');
@@ -174,7 +174,7 @@ async function checkFingerprint(ads, profileId, bundle, recreated) {
         expected: a[f] ?? '(không có)',
         actual: b[f] ?? '(không có)',
         known: recreated && NOT_COPYABLE.has(f),
-        note: recreated && NOT_COPYABLE.has(f) ? 'Đã biết: API không chép được giá trị này sang profile mới' : '',
+        note: recreated && NOT_COPYABLE.has(f) ? 'Không chép được sang profile mới (đã biết)' : '',
       })),
     ),
   };
@@ -201,11 +201,11 @@ function folderSummary(dir) {
 
 function checkFolder(profileId, bundle) {
   if (!bundle.cache) {
-    return rowsFrom('storage', [{ field: 'all', label: 'Dữ liệu trình duyệt', expected: '', actual: '', skip: true, note: 'Bundle không có bản sao lưu thư mục dữ liệu (chỉ "Xuất rồi xóa" mới sao lưu): localStorage/IndexedDB không lấy lại được' }]);
+    return rowsFrom('storage', [{ field: 'all', label: 'Dữ liệu trình duyệt', expected: '', actual: '', skip: true, note: 'Dữ liệu đã lưu không có bản sao lưu trình duyệt: localStorage/IndexedDB không lấy lại được' }]);
   }
   const backup = path.resolve(PROJECT_ROOT, bundle.cache.backup_dir);
   if (!fs.existsSync(backup)) {
-    return rowsFrom('storage', [{ field: 'all', label: 'Dữ liệu trình duyệt', expected: bundle.cache.backup_dir, actual: '(mất)', note: 'Không thấy thư mục sao lưu trong data/cache-backups' }]);
+    return rowsFrom('storage', [{ field: 'all', label: 'Dữ liệu trình duyệt', expected: bundle.cache.backup_dir, actual: '(mất)', note: 'Mất bản sao lưu dữ liệu trình duyệt' }]);
   }
   const live = findCacheDir(profileId);
   if (!live) {

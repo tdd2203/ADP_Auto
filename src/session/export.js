@@ -44,9 +44,8 @@ export function uaChromeVersion(ua) {
  * @param {string|null} ua
  * @param {string|null} engineVersion  "Last Version" of the source, null when it was never opened
  * @param {object} [options]
- * @param {string[]} [options.allowed] versions allowed by the settings (ads.cfg.kernelVersions,
- *   ADS_KERNEL_VERSIONS); omitted = not checked here. Whether the kernel is downloaded needs the API:
- *   see kernelDownloaded().
+ * @param {string[]} [options.allowed] versions in the kernel settings (allowedKernels(ads));
+ *   omitted = not checked here. Whether the kernel is downloaded needs the API: see kernelDownloaded().
  * @returns {{uaVersion:string|null, engineVersion:string|null, version:string|null, problem:string|null}}
  *   version: kernel major to create with; problem: why the profile must not be recreated automatically.
  */
@@ -64,10 +63,19 @@ export function kernelCheck(ua, engineVersion, { allowed } = {}) {
   }
   const version = engineMajor ?? uaMajor;
   if (allowed && !allowed.includes(version)) {
-    return result(version, `Chrome ${version} is not in the kernel settings (ADS_KERNEL_VERSIONS=${allowed.join(',')}). ` +
+    return result(version, `Chrome ${version} is not in the kernel settings (${allowed.join(', ')}). ` +
       'Ask the owner; do not switch versions (an older kernel loses localStorage/IndexedDB)');
   }
   return result(version, null);
+}
+
+/**
+ * Chrome versions in the kernel settings (the weighted list the API session keeps; the weights only
+ * matter for NEW profiles, a recreated profile keeps its source's version). Reads a file, no API call.
+ * @returns {string[]} e.g. ['157', '156', '155']
+ */
+export function allowedKernels(ads) {
+  return ads.getKernelSettings().versions.map((v) => String(v.version));
 }
 
 /**
@@ -129,7 +137,7 @@ export async function exportProfile(ads, profileId, options = {}) {
   const cookies = parseExportedCookies(await ads.getCookies(profileId));
   const source = Object.fromEntries(SOURCE_FIELDS.map((k) => [k, profile[k] ?? '']));
   const engineVersion = engineVersionOf(profileId);
-  const allowed = ads.cfg.kernelVersions;
+  const allowed = allowedKernels(ads);
   const kernel = kernelCheck(ua, engineVersion, { allowed });
   if (!kernel.problem) kernel.problem = await kernelDownloaded(ads, kernel.version);
   return newBundle({

@@ -6,7 +6,7 @@
 import { loadConfig } from './config.js';
 import { runCli, AdsCliError } from './runner.js';
 import { createLimiter } from './limiter.js';
-import { requestedChromeVersion, pinChromeVersion, pickByQuota, isChromeDownloaded, KernelVersionError } from './kernel.js';
+import { requestedChromeVersion, pinChromeVersion, pickByShare, shareStatus, isChromeDownloaded, KernelVersionError } from './kernel.js';
 import {
   readKernelSettings, writeKernelSettings, validateKernelVersions, readLedgerVersions, appendLedger, withFileLock,
 } from './kernel-settings.js';
@@ -116,10 +116,11 @@ export class AdsPower {
    *     fingerprint_config.random_ua.ua_version: ['156']
    *   It must be in the kernel list and downloaded; otherwise this throws (rule 7: stop and ask).
    *   Not counted in the quota.
-   * - Nothing named (new profile): the version comes from the counted quota of the kernel list
-   *   (default 157:156:155 = 5:3:2 per 10). The created profile is recorded in the ledger, under a
-   *   lock shared by every process, so the quota holds across callers. TEST* profiles get the
-   *   version the quota would pick next but are not counted.
+   * - Nothing named (new profile): the version is drawn at random following the shares of the
+   *   kernel list (default 157:156:155 = 5:3:2 = 50/30/20 %), never more than about 1.5 profiles
+   *   off its share (see shareStatus in kernel.js). The created profile is recorded in the ledger,
+   *   under a lock shared by every process, so the shares hold across callers. TEST* profiles get
+   *   a draw too but are not counted.
    * Disagreement, "latest", a version not in the list, or a kernel not downloaded -> throws
    * (KernelVersionError, with .code) before anything is created.
    * Note: when fingerprint_config.random_ua.ua_system_version is missing, the CLI fills it
@@ -150,16 +151,20 @@ export class AdsPower {
       const created = await create(requested.version, requested.source);
       return { ...created, chrome_version: requested.version, kernel_pick: 'named' };
     }
+    const draw = () => {
+      const settings = readKernelSettings(this.cfg.kernelSettingsFile);
+      return pickByShare(settings.versions, readLedgerVersions(this.cfg.kernelLedgerFile, settings.updated_at));
+    };
     if (isTest) {
-      const { next } = this.kernelQuotaStatus();
-      const created = await create(next, 'quota (TEST, not counted)');
-      return { ...created, chrome_version: next, kernel_pick: 'quota-test' };
+      const version = draw();
+      const created = await create(version, 'share draw (TEST, not counted)');
+      return { ...created, chrome_version: version, kernel_pick: 'quota-test' };
     }
     return withFileLock(`${this.cfg.kernelLedgerFile}.lock`, async () => {
-      const { next } = this.kernelQuotaStatus(); // read inside the lock: another process may just have created one
-      const created = await create(next, 'quota');
-      appendLedger(this.cfg.kernelLedgerFile, { profile_id: created?.profile_id, version: next });
-      return { ...created, chrome_version: next, kernel_pick: 'quota' };
+      const version = draw(); // inside the lock: another process may just have created one
+      const created = await create(version, 'share draw');
+      appendLedger(this.cfg.kernelLedgerFile, { profile_id: created?.profile_id, version });
+      return { ...created, chrome_version: version, kernel_pick: 'quota' };
     });
   }
 
@@ -186,16 +191,17 @@ export class AdsPower {
   }
 
   /**
-   * Where the quota stands (read-only, no API call).
-   * @returns {{next:string, cycleSize:number, position:number, used:Record<string,number>,
-   *            versions:{version:string, weight:number}[], counted:number}}
-   *   next = version the next new profile gets; used = per version, in the current block of cycleSize;
-   *   counted = new profiles recorded since the list was last saved
+   * Where the shares stand (read-only, no API call). The next version is a random draw, so there
+   * is no "next"; `chances` says what the next draw can give.
+   * @returns {{versions:{version:string, weight:number}[], counted:number, used:Record<string,number>,
+   *            share:Record<string,number>, chances:Record<string,number>}}
+   *   counted = new profiles recorded since the list was last saved; used = per version among them;
+   *   share = weight / total (0..1); chances = probability per version for the next draw (0..1)
    */
   kernelQuotaStatus() {
     const settings = readKernelSettings(this.cfg.kernelSettingsFile);
     const history = readLedgerVersions(this.cfg.kernelLedgerFile, settings.updated_at);
-    return { ...pickByQuota(settings.versions, history), versions: settings.versions, counted: history.length };
+    return { versions: settings.versions, ...shareStatus(settings.versions, history) };
   }
 
   /**
@@ -214,7 +220,10 @@ export class AdsPower {
   async assertChromeKernelDownloaded(version) {
     if (isChromeDownloaded(await this.chromeKernels(), version)) return;
     if (isChromeDownloaded(await this.chromeKernels({ refresh: true }), version)) return;
-    throw new KernelVersionError(`Chrome kernel ${version} is not downloaded in AdsPower (get-kernel-list). Download it in AdsPower first; this tool does not download kernels.`);
+    throw new KernelVersionError(
+      `Chrome kernel ${version} is not downloaded in AdsPower (get-kernel-list). Download it in AdsPower first; this tool does not download kernels.`,
+      { code: 'NOT_DOWNLOADED', version },
+    );
   }
 
   /**

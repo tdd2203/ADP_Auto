@@ -1,4 +1,4 @@
-export { exportProfile, pickProxyConfig, fingerprintFromUA, kernelCheck, kernelDownloaded, uaChromeVersion, engineVersionOf } from './export.js';
+export { exportProfile, pickProxyConfig, fingerprintFromUA, kernelCheck, kernelDownloaded, allowedKernels, uaChromeVersion, engineVersionOf } from './export.js';
 export { importBundle, checkStoredCookies } from './import.js';
 export { retireProfile, restoreProfile } from './lifecycle.js';
 export { findInRecycleBin, restoreFromRecycleBin, RECYCLE_DAYS } from './recycle.js';
