@@ -1,0 +1,123 @@
+# src/ui — dashboard theo dõi và quản lý profile
+
+Trang web chạy trên máy (Node 24, không cần cài thêm gói) để xem các profile AdsPower và trạng thái đăng nhập của chúng, chạy login trên nhiều profile và xem tiến độ trực tiếp. Cũng làm được: mở, đóng, xuất bundle, nạp hoặc khôi phục bundle, xóa profile.
+
+## Chạy
+
+```bash
+node src/ui/server.js            # mặc định cổng 8790; đổi bằng --port 9000 hoặc UI_PORT
+```
+
+Mở `http://127.0.0.1:8790/`. Cổng và key AdsPower đọc từ `.env` (`ADS_PORT`, `ADS_API_KEY`), như mọi công cụ khác trong dự án. Bước đăng nhập lại cần thêm `EMAIL_API_KEY` (hộp thư API do `src/refresh/email-client.js` dùng).
+
+## Màn hình
+
+- **Đầu trang**: AdsPower API có trả lời không, cổng nào, cập nhật lúc nào.
+- **Ô số**: tổng profile, số đang mở, số còn đăng nhập (theo lần kiểm gần nhất), số cần chú ý (mất đăng nhập, đăng nhập lỗi), số chưa kiểm, số việc đang chạy hoặc chờ. Bấm dòng chữ dưới số để lọc bảng.
+- **Tab Profile**: tìm kiếm, lọc theo nhóm và trạng thái, chọn nhiều profile để làm hàng loạt (Chạy login, Kiểm đăng nhập, Mở, Đóng, Xuất bundle, Xóa). Nút ⋯ ở mỗi hàng có thêm Mở ẩn.
+- **Tab Kho tài khoản**: danh sách email, mỗi email gắn 1 profile; trạng thái profile (đang dùng, trong thùng rác còn bao nhiêu ngày, hết hạn); proxy và mức dùng của nó; dữ liệu đã lưu; kết quả đối chiếu lần cuối. Bên dưới là các profile chưa gắn email. Xem mục "Kho tài khoản".
+- **Tab Bundle đã xuất**: các file trong `data/bundles/` (số cookie, domain, có sao lưu cache không, profile nguồn còn hay đã xóa). Có nút Khôi phục (thử thùng rác trước) và Nạp thành profile mới.
+- **Tab Lịch sử chạy**: mọi việc đã chạy cùng kết quả. Bấm một dòng để xem từng profile và log của việc đó ở cột phải.
+- **Cột Hoạt động và Log**: việc đang chạy, tiến độ từng profile, hàng chờ, nút Hủy, log trực tiếp. Tiêu đề tab trình duyệt hiện tiến độ, ví dụ `(2/5) Chạy login …`, nên xem được cả khi đang ở tab khác.
+
+## Chạy login
+
+Mỗi profile đi lần lượt các bước: mở (ẩn, hoặc hiện cửa sổ nếu chọn), vào trang để kiểm còn đăng nhập không, rồi:
+
+- còn đăng nhập: ghi **Còn đăng nhập**;
+- mất đăng nhập và có email: `loginSite()` (`src/session/login.js`) gõ email, đọc email xác minh qua hộp thư API rồi mở link trong profile. Kết quả là **Đã đăng nhập lại** hoặc **Đăng nhập lỗi**;
+- mất đăng nhập mà không có email, hoặc trang chưa có bước tự đăng nhập: ghi **Mất đăng nhập** hoặc **Chưa hỗ trợ**.
+
+Cuối cùng profile luôn được đóng (`closeAndConfirm`). "Kiểm đăng nhập" là cùng luồng này nhưng không đăng nhập lại.
+
+Email mặc định là email đã dùng lần trước cho profile đó; nếu chưa có thì lấy tên profile khi tên có dạng email. Email sửa được trong hộp thoại trước khi chạy và được nhớ cho lần sau.
+
+## Kho tài khoản: email, profile, proxy
+
+Mỗi **email là một tài khoản**, gắn với tối đa **1 profile** tại một thời điểm. Danh sách lưu trong `data/ui/accounts.json` (git bỏ qua).
+
+- **Thêm email**: chọn từ hệ thống email (đọc danh sách hộp thư bằng API key) hoặc dán danh sách. Email trùng tên một profile, một profile trong thùng rác hay một bundle sẽ tự gắn với nó. Email không có hộp thư trong hệ thống email sẽ được báo, vì tự đăng nhập không đọc được thư của nó.
+- **Tạo profile**: tạo profile mới tên đúng bằng email. Proxy được tự gán: chọn proxy đã lưu trong AdsPower đang có ít tài khoản nhất, dưới giới hạn.
+- **Gắn profile có sẵn** (hoặc "Gắn email…" từ phía profile): gắn rồi **đổi tên profile thành email** (`update-browser`). Hộp thoại hiện tên cũ → tên mới trước khi bạn xác nhận. Proxy mà profile đang dùng được ghi lại cho tài khoản; nếu proxy đó đã vượt giới hạn thì báo, nhưng vẫn gắn.
+- **Kiểm đăng nhập sau khi gắn** (ô tích trong hộp thoại Gắn, mặc định bật): gắn xong, công cụ mở profile và kiểm đăng nhập. Profile **đã đăng nhập sẵn thì chỉ ghi "Còn đăng nhập", không đăng nhập lại**; chỉ khi mất đăng nhập mới chạy login (cửa sổ hiện, có thể cần giải captcha). Đã thử bằng một trang giả coi như đã đăng nhập, có bước login cài sẵn để báo lỗi nếu bị gọi: kết quả "Còn đăng nhập" và bước login không bị gọi.
+- Mỗi tài khoản đang có profile hiện **trạng thái đăng nhập lần kiểm gần nhất** và nút **Kiểm & đăng nhập**. Tích chọn nhiều email để tạo profile hoặc kiểm đăng nhập cùng lúc. Kho bắt đầu trống, chỉ có email bạn thêm vào; mục "Profile chưa gắn email" được thu gọn ở cuối tab.
+- **Giới hạn proxy** (Cài đặt): mỗi proxy dùng cho tối đa N tài khoản. **Tính cả tài khoản đang nằm trong thùng rác**: tài khoản giữ proxy của nó mãi, khôi phục vẫn đúng proxy cũ. Tài khoản có email bắt đầu bằng `test` chỉ dùng proxy thử (`ADS_TEST_PROXY_IDS`); tài khoản thật không bao giờ dùng proxy thử.
+- **API key hệ thống email** (Cài đặt): key được thử gọi một lần trước khi lưu vào `.env` (`EMAIL_API_KEY`), và không bao giờ hiện lại trên trang. Key sai bị từ chối, `.env` không bị đổi (đã thử: lỗi 401, hash file giữ nguyên).
+
+### Xóa, khôi phục, gia hạn
+
+Đo trên máy này ngày 2026-11-15, bằng profile TEST và proxy thử:
+
+- **Gói cho tối đa 22 profile.** Lần tạo thứ 23 bị từ chối: "exceeds the limit of 22". Nếu gói thay đổi thì đổi số này bằng biến `UI_PROFILE_LIMIT`.
+- **Profile trong thùng rác không chiếm chỗ.** Ở 22/22, xóa 1 profile thì tạo được 1 profile mới ngay.
+- **Đã đầy 22/22 thì không khôi phục được** ("after restoration the number of profiles exceeds the package limit").
+- **Gia hạn có tác dụng.** Khôi phục rồi xóa lại ngay (không mở) giữ nguyên profile ID, và thời điểm xóa chuyển sang lần xóa mới, nên lại còn 30 ngày.
+
+| Nút | Làm gì |
+|---|---|
+| **Xóa** | Lưu dữ liệu trước (`retireProfile`): cookie, UA, proxy, **đo fingerprint** (bắt buộc), sao lưu thư mục dữ liệu trình duyệt. Rồi mới xóa profile; profile vào thùng rác 30 ngày và không chiếm chỗ. Dữ liệu đã lưu là **bản gốc**. Profile thật phải gõ lại tên. |
+| **Khôi phục** | Còn trong thùng rác: lấy đúng profile cũ ra (fingerprint giống hệt) và chép lại thư mục dữ liệu. **Hết hạn thùng rác**: tạo profile mới từ dữ liệu đã lưu, sau một hộp xác nhận nêu rõ 5 trường fingerprint sẽ khác; email tự gắn sang profile mới. Cả hai cách đều **tự đối chiếu** ngay sau đó. |
+| **Gia hạn** | Khôi phục rồi xóa lại ngay, không mở, để hạn 30 ngày tính lại từ đầu. Khi có tài khoản còn ≤ 5 ngày, đầu tab hiện nút gia hạn cho tất cả cùng lúc. |
+| **Đối chiếu** | So profile đang có với bản gốc. Có ý nghĩa nhất ngay sau khi khôi phục: sau khi dùng, cookie thay đổi là chuyện bình thường. |
+
+### Phiếu đối chiếu
+
+So từng trường giữa bản gốc và bây giờ:
+
+1. **Cài đặt profile**: ID, tên, nhóm, ghi chú, UA, proxy (user/mật khẩu proxy chỉ báo khớp hay khác).
+2. **Cookie**, đọc trước khi mở profile: số lượng, thiếu, thừa, khác giá trị (không hiện giá trị), khác cờ. Không so hạn cookie, vì AdsPower luôn trả +365 ngày.
+3. **Fingerprint**: 21 trường của bộ đo, đo lại ở cùng chế độ ẩn/hiện như lúc lưu. `uaData` và WebGL được tách thành từng trường con.
+4. **Dữ liệu trình duyệt**, xem sau khi đóng lại: origin IndexedDB, localStorage, extension, file mật khẩu đã lưu, bản Chrome đã chạy profile.
+
+Kết luận của phiếu: **Khớp hết**, **Khác phần đã biết** (tạo lại: các trường API không chép được), **Khớp, thiếu bản gốc**, hoặc **Lệch** (có trường khác mà không giải thích được: đừng dùng tài khoản trước khi xem).
+
+Đo trên profile TEST:
+
+| Lần | Thời gian | Kết quả |
+|---|---|---|
+| Xóa (#71, có localStorage và IndexedDB) | 23 s (có đo fingerprint, cache 2 MB) | |
+| Khôi phục từ thùng rác | 28 s (gồm đối chiếu) | **Khớp 54/54**: cả canvas, audio, ảnh WebGL, giọng đọc, `platformVersion`; IndexedDB và localStorage quay về |
+| Xóa → Gia hạn → Khôi phục | 22 s + 8 s + 31 s | **Khớp 54/54** |
+| Tạo lại từ cùng dữ liệu đã lưu (profile mới #72) | khoảng 30 s | Khớp 48/54. **Khác 6**: Profile ID, ghi chú, `platformVersion` 15.0.0 → 10.0.0, canvas, ảnh WebGL, giọng đọc (audio lần này vẫn khớp) |
+| Kho email: thêm 2 email → tạo profile (#73, proxy thử #12) → gắn #74 kèm đổi tên → xóa #73 → khôi phục | | Gán đúng proxy theo giới hạn 1; email thứ hai báo "Hết proxy". Tên mới đã kiểm lại trong AdsPower. Email vẫn gắn đúng profile qua cả vòng, **khớp 54/54** |
+
+**Chưa thử**: khôi phục một tài khoản đã hết hạn thùng rác ngay trong tab Kho (không giả lập được việc hết 30 ngày; cùng đường code với lần tạo lại #72 ở trên), và mọi thao tác trên email hay profile thật.
+
+## Chạy login: phải có người trực
+
+Theo phiên login (2026-11-15), claude.ai có thể đưa ra captcha hình ảnh mà chỉ người mới giải được. Vì vậy "Chạy login" **luôn mở cửa sổ hiện**. Khi gặp captcha, dòng của profile chuyển sang **Chờ giải captcha**, đầu trang hiện thông báo, và tiêu đề tab đổi thành "⚠ Cần giải captcha". Bạn có 180 giây để giải trong cửa sổ AdsPower của profile đó. Lúc đợi email xác minh, dòng hiện **Chờ email xác minh**.
+
+## An toàn
+
+- **Chỉ nghe 127.0.0.1.** Mỗi lần chạy server tạo một token mới và ghi vào trang. Mọi `/api` đều cần token đó; request có `Host` lạ bị từ chối (chặn trang web khác và DNS rebinding điều khiển AdsPower qua trình duyệt). Trang chạy với CSP chặt, không tải gì từ ngoài.
+- **Không có bí mật nào ra trang**: `get-browser-list` trả cả mật khẩu tài khoản, `fakey` và mật khẩu proxy, nhưng server chỉ gửi các trường đã liệt kê sẵn (`publicProfile` trong `monitor.js`). Không có giá trị cookie nào lên trang. URL trong kết quả kiểm chỉ giữ origin và path (bỏ query, vì query có thể chứa token một lần).
+- **Xóa profile thật phải gõ lại đúng tên**, và tên được kiểm lại với AdsPower ngay trước khi xóa. Chỉ profile có tên bắt đầu bằng `TEST-auto-xoa-duoc` mới xóa được không cần gõ tên. Profile đang mở thì không xóa. Mặc định là **Xuất rồi xóa** (`retireProfile`: lưu bundle và sao lưu thư mục dữ liệu trình duyệt trước khi xóa).
+- **Không đụng vào trình duyệt đang dùng**: chạy login hay kiểm đăng nhập sẽ bỏ qua profile đang mở. Mỗi việc giữ chỗ các profile của nó, nên việc khác (kể cả nút Mở/Đóng) không dùng được những profile đó tới khi việc đầu xong.
+- **Giới hạn tốc độ**: mọi lệnh đi qua một `AdsPower` duy nhất (một hàng đợi): list, nhóm, cookies 1 request/giây, các lệnh khác 5/giây. Server chỉ hỏi AdsPower khi có trang đang mở: `get-opened-browser` mỗi 8 giây, danh sách profile mỗi 60 giây hoặc khi bấm Làm mới. Script chạy song song ở terminal có hàng đợi riêng, nên tổng số request có thể vượt giới hạn.
+
+## Lưu ở đâu
+
+`data/ui/state.json` (đã nằm trong `.gitignore` qua `data/`): kết quả kiểm gần nhất của từng profile theo trang, email dùng để đăng nhập lại, phiếu đối chiếu gần nhất của từng profile, và 100 việc gần nhất kèm log. Bản gốc của mỗi tài khoản là bundle trong `data/bundles/` cùng bản sao lưu trong `data/cache-backups/`; **sao lưu thư mục `data/` ra chỗ khác**, vì mất nó là mất bản gốc. Không chứa cookie, mật khẩu hay link xác minh. Việc đang chạy dở khi tắt server được ghi là **Bị ngắt**.
+
+## File
+
+| File | Việc |
+|---|---|
+| `server.js` | HTTP + SSE, token, kiểm Host, định tuyến `/api` |
+| `monitor.js` | hỏi AdsPower, lọc trường profile công khai |
+| `jobs.js` | hàng việc (nhanh: mở/đóng; dài: lần lượt từng việc), giữ chỗ profile, hủy |
+| `actions.js` | từng nút làm gì, gồm các chốt khi xóa |
+| `login-runner.js` | kiểm và đăng nhập lại một profile |
+| `vault.js` | kho tài khoản: email ↔ profile, thùng rác, bundle, giới hạn gói |
+| `accounts.js` | danh sách email (`data/ui/accounts.json`), gán proxy theo giới hạn |
+| `settings.js` | API key email vào `.env`, danh sách hộp thư |
+| `fidelity.js` | phiếu đối chiếu bản gốc với profile hiện tại |
+| `bundles.js` | tóm tắt `data/bundles/*.json` (không có giá trị cookie) |
+| `state.js` | đọc/ghi `data/ui/state.json` |
+| `public/` | trang: `index.html`, `app.js`, `style.css` |
+
+## Đã thử (2026-11-15, profile TEST tự tạo, proxy thử)
+
+Mở ẩn → `get-opened-browser` báo đang mở → Đóng (1,4 s). Chạy login 2 profile trên một trang giả có bước "đăng nhập" giả (không gửi email thật): một profile **Đã đăng nhập lại**, một profile **Mất đăng nhập; chưa nhập email** (19 s). Xóa profile không có tiền tố `TEST-auto-xoa-duoc`: nút khóa tới khi gõ đúng tên. Xuất rồi xóa (14 s, bundle + cache 3 MB) → Khôi phục từ thùng rác (7 s, giữ nguyên profile) → Chỉ xóa (6 s). Lịch sử còn lại sau khi khởi động lại server.
+
+**Chưa thử**: đăng nhập lại thật trên claude.ai qua hộp thư API (cần một profile thật bị mất đăng nhập), Nạp thành profile mới, và Xuất bundle có đo fingerprint.

@@ -1,0 +1,566 @@
+// What each dashboard button does. Every action validates its input, then becomes a job.
+//
+// Delete safety (CLAUDE.md rule 1): a profile whose name starts with TEST_PREFIX can be deleted
+// directly. Any other profile is deleted only when the request carries its exact current name,
+// typed by the owner in the confirmation dialog, and the name is checked again against AdsPower
+// right before the delete.
+import path from 'node:path';
+import { TEST_PREFIX } from '../adspower/index.js';
+import {
+  exportProfile, importBundle, retireProfile, restoreProfile, saveBundle, loadBundle,
+  findInRecycleBin, restoreFromRecycleBin,
+} from '../session/index.js';
+import { HttpError, CancelledError } from './jobs.js';
+import { checkProfile } from './login-runner.js';
+import { bundlePath } from './bundles.js';
+import { fidelityReport } from './fidelity.js';
+import { PLAN_LIMIT, baselineBundles, recycleBin } from './vault.js';
+import { savedProxies, proxyUsage, pickProxy, proxyIdOf, proxyKey, isTestEmail } from './accounts.js';
+import { mailboxes } from './settings.js';
+import { kernelApi, KERNEL_API, clearKernelCache } from './kernels.js';
+
+const FID_STEPS = {
+  settings: 'cài đặt profile',
+  cookies: 'cookie',
+  fingerprint: 'mở ẩn để đo fingerprint',
+  storage: 'dữ liệu trình duyệt',
+};
+
+/** [item status, one-line detail] for a fidelity report. */
+export function verdictLine(r) {
+  const s = r.summary;
+  const compared = s.total - s.skip;
+  const skipped = s.skip ? `; ${s.skip} mục không so được` : '';
+  if (r.verdict === 'match') return ['match', `Khớp ${s.ok}/${compared} trường${skipped}`];
+  if (r.verdict === 'partial') return ['partial', `Khớp ${s.ok}/${compared} trường${skipped}`];
+  if (r.verdict === 'known-diff') return ['known-diff', `Khớp ${s.ok}/${compared}; khác ${s.known} trường không chép được khi tạo lại${skipped}`];
+  const diffs = r.rows.filter((x) => x.status === 'diff').map((x) => x.label);
+  return ['mismatch', `LỆCH ${s.diff} trường: ${diffs.slice(0, 4).join(', ')}${diffs.length > 4 ? '…' : ''}`];
+}
+
+const SITE_RE = /^[a-z0-9.-]+\.[a-z]{2,}$/i;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function createActions({ ads, jobs, monitor, state, persist, store }) {
+  function pickProfiles(ids) {
+    if (!Array.isArray(ids) || !ids.length) throw new HttpError(400, 'Chưa chọn profile nào');
+    return [...new Set(ids.map(String))].map((id) => {
+      const p = monitor.profile(id);
+      if (!p) throw new HttpError(404, `Không thấy profile ${id} (bấm Làm mới?)`);
+      return p;
+    });
+  }
+
+  const label = (p) => `#${p.no} ${p.name}`;
+  const items = (profiles) => profiles.map((p) => ({ key: p.id, label: label(p) }));
+  const count = (n, what) => `${n} ${what}`;
+
+  /** Run fn for each key; one failure marks that row and moves on; cancel stops the loop. */
+  async function each(ctx, keys, fn) {
+    let failed = 0;
+    for (const key of keys) {
+      ctx.checkCancel();
+      try {
+        await fn(key);
+      } catch (err) {
+        if (err instanceof CancelledError) throw err;
+        failed++;
+        ctx.update(key, 'error', err.message);
+        ctx.log(err.message, { key, level: 'error' });
+      }
+    }
+    return { failed };
+  }
+
+  /** Run the fidelity check on `profileId` against a bundle; store the report; return [status, detail]. */
+  async function runFidelity(ctx, key, profileId, file) {
+    const bundle = loadBundle(bundlePath(file));
+    const report = await fidelityReport(ads, profileId, bundle, {
+      bundleFile: file,
+      step: (s) => {
+        ctx.update(key, 'checking', `Đối chiếu: ${FID_STEPS[s] ?? s}`);
+        ctx.log(`Đối chiếu ${FID_STEPS[s] ?? s}`, { key });
+      },
+    });
+    state.fidelity[profileId] = report;
+    persist();
+    for (const r of report.rows.filter((x) => x.status === 'diff')) ctx.log(`Lệch: ${r.label}`, { key, level: 'warn' });
+    return verdictLine(report);
+  }
+
+  function requireSlots(n) {
+    const free = PLAN_LIMIT - monitor.profiles.length;
+    if (n > free) {
+      throw new HttpError(409, `Không đủ chỗ: còn ${Math.max(0, free)}/${PLAN_LIMIT} chỗ trống, cần ${n}. Cất bớt tài khoản trước (AdsPower từ chối khôi phục khi đã đầy ${PLAN_LIMIT}).`);
+    }
+  }
+
+  function rememberLogin(id, site, r) {
+    state.login[id] ??= {};
+    state.login[id][site] = { status: r.status, at: Date.now(), href: r.href ?? '', detail: r.detail ?? '' };
+    persist();
+  }
+
+  const api = {
+    open({ profileIds, show = true }) {
+      const profiles = pickProfiles(profileIds);
+      return jobs.create({
+        kind: 'open',
+        lane: 'quick',
+        title: `Mở ${profiles.length === 1 ? label(profiles[0]) : count(profiles.length, 'profile')}`,
+        items: items(profiles),
+        claims: profiles.map((p) => p.id),
+        run: (ctx) =>
+          each(ctx, profiles.map((p) => p.id), async (id) => {
+            if ((await ads.getActive(id)).active) {
+              monitor.markOpen(id, true);
+              return ctx.update(id, 'skipped', 'Đã mở sẵn');
+            }
+            ctx.update(id, 'opening');
+            await ads.openProfile(id, { headless: show ? '0' : '1' });
+            monitor.markOpen(id, true);
+            ctx.update(id, 'done', show ? 'Đã mở (hiện cửa sổ)' : 'Đã mở (ẩn)');
+          }),
+      });
+    },
+
+    close({ profileIds }) {
+      const profiles = pickProfiles(profileIds);
+      return jobs.create({
+        kind: 'close',
+        lane: 'quick',
+        title: `Đóng ${profiles.length === 1 ? label(profiles[0]) : count(profiles.length, 'profile')}`,
+        items: items(profiles),
+        claims: profiles.map((p) => p.id),
+        run: (ctx) =>
+          each(ctx, profiles.map((p) => p.id), async (id) => {
+            ctx.update(id, 'closing');
+            const r = await ads.closeAndConfirm(id);
+            monitor.markOpen(id, false);
+            ctx.update(id, 'done', r.alreadyClosed ? 'Đã đóng từ trước' : `Đã đóng (${(r.waitedMs / 1000).toFixed(1)} s)`);
+          }),
+      });
+    },
+
+    /** Check login on a site; with login=true, log logged-out profiles back in. */
+    check({ profileIds, site = 'claude.ai', login = false, emails = {}, show = false }) {
+      const profiles = pickProfiles(profileIds);
+      // Login may stop on an hCaptcha that only a person can solve, in the visible window
+      // (login session, 2026-11-15): never log in hidden.
+      if (login) show = true;
+      site = String(site).trim().toLowerCase();
+      if (!SITE_RE.test(site)) throw new HttpError(400, `Trang không hợp lệ: ${site}`);
+      const emailOf = {};
+      for (const p of profiles) {
+        const e = String(emails?.[p.id] ?? monitor.emailFor(p) ?? '').trim();
+        if (e && !EMAIL_RE.test(e)) throw new HttpError(400, `Email không hợp lệ cho ${label(p)}: ${e}`);
+        emailOf[p.id] = e;
+        if (login && e && e !== monitor.emailFor(p)) state.emails[p.id] = e;
+      }
+      if (login) persist();
+      const what = login ? 'Chạy login' : 'Kiểm đăng nhập';
+      return jobs.create({
+        kind: login ? 'login' : 'verify',
+        title: `${what} ${site} · ${profiles.length === 1 ? label(profiles[0]) : count(profiles.length, 'profile')}`,
+        items: items(profiles),
+        claims: profiles.map((p) => p.id),
+        run: async (ctx) => {
+          const tally = {};
+          await each(ctx, profiles.map((p) => p.id), async (id) => {
+            const p = profiles.find((x) => x.id === id);
+            const r = await checkProfile({ ads, monitor }, ctx, p, { site, login, email: emailOf[id], show });
+            ctx.update(id, r.status, r.detail);
+            ctx.log(`Kết quả: ${r.detail}`, { key: id, level: ['ok', 'logged-in'].includes(r.status) ? 'info' : 'warn' });
+            tally[r.status] = (tally[r.status] ?? 0) + 1;
+            if (r.status !== 'skipped') rememberLogin(id, site, r);
+          });
+          monitor.publish();
+          return { site, tally };
+        },
+      });
+    },
+
+    export({ profileIds, measure = false }) {
+      const profiles = pickProfiles(profileIds);
+      return jobs.create({
+        kind: 'export',
+        title: `Xuất bundle · ${profiles.length === 1 ? label(profiles[0]) : count(profiles.length, 'profile')}`,
+        items: items(profiles),
+        claims: profiles.map((p) => p.id),
+        run: (ctx) =>
+          each(ctx, profiles.map((p) => p.id), async (id) => {
+            ctx.update(id, 'working', measure ? 'đo fingerprint (mở rồi đóng profile)' : 'đọc cookie, UA, proxy');
+            const bundle = await exportProfile(ads, id, { measure });
+            const file = saveBundle(bundle);
+            const gaps = bundle.fingerprint?.gaps?.length ? ` · ${bundle.fingerprint.gaps.length} ghi chú fingerprint` : '';
+            ctx.update(id, 'done', `${bundle.cookies.length} cookie → ${path.basename(file)}${gaps}`);
+          }),
+      });
+    },
+
+    import({ files, test = false, name, groupId }) {
+      const list = [...new Set([].concat(files ?? []))];
+      if (!list.length) throw new HttpError(400, 'Chưa chọn bundle');
+      const bundles = list.map((f) => ({ file: f, path: bundlePath(f) }));
+      requireSlots(bundles.length);
+      return jobs.create({
+        kind: 'import',
+        title: `Nạp ${count(bundles.length, 'bundle')} thành profile mới${test ? ' (TEST)' : ''}`,
+        items: bundles.map((b) => ({ key: b.file, label: b.file })),
+        claims: bundles.map((b) => `bundle:${b.file}`),
+        run: async (ctx) => {
+          const r = await each(ctx, bundles.map((b) => b.file), async (f) => {
+            ctx.update(f, 'working', 'tạo profile');
+            const b = bundles.find((x) => x.file === f);
+            const res = await importBundle(ads, loadBundle(b.path), { test, name: name || undefined, groupId: groupId || undefined });
+            const cc = res.cookieCheck;
+            ctx.update(f, cc.ok ? 'done' : 'warn', `#${res.profile_no} ${res.name} · cookie ${cc.stored}/${cc.sent}${cc.ok ? '' : ` · thiếu ${cc.missing.length}, khác ${cc.valueDiff.length}`}`);
+          });
+          monitor.tick({ full: true });
+          return r;
+        },
+      });
+    },
+
+    /**
+     * Bring stored accounts back. Default: recycle bin only (same profile, identical fingerprint).
+     * A recreate from the bundle (new profile, NOT_COPYABLE fingerprint values change) needs
+     * recreate or allowRecreate, which the dashboard sends only after an explicit confirmation.
+     * verify (default on): run the fidelity check right after, against the same bundle.
+     */
+    restore({ files, recreate = false, allowRecreate = false, test = false, groupId, name, cache = true, verify = true }) {
+      const list = [...new Set([].concat(files ?? []))];
+      if (!list.length) throw new HttpError(400, 'Chưa chọn bundle');
+      const bundles = list.map((f) => {
+        const p = bundlePath(f);
+        const b = loadBundle(p);
+        return { file: f, path: p, sourceId: b.source.profile_id, label: `#${b.source.profile_no} ${b.source.name}` };
+      });
+      requireSlots(bundles.filter((b) => !monitor.profile(b.sourceId)).length);
+      return jobs.create({
+        kind: 'restore',
+        title: `Khôi phục${recreate ? ' (tạo mới)' : ''} ${bundles.length === 1 ? bundles[0].label : count(bundles.length, 'tài khoản')}`,
+        items: bundles.map((b) => ({ key: b.file, label: b.label })),
+        claims: bundles.flatMap((b) => [`bundle:${b.file}`, b.sourceId]),
+        run: async (ctx) => {
+          const r = await each(ctx, bundles.map((b) => b.file), async (f) => {
+            ctx.update(f, 'working', recreate ? 'tạo profile mới' : 'tìm trong thùng rác');
+            const b = bundles.find((x) => x.file === f);
+            let res;
+            try {
+              res = await restoreProfile(ads, loadBundle(b.path), {
+                recreate, allowRecreate: recreate || allowRecreate, test, cache,
+                groupId: groupId || undefined, name: name || undefined,
+              });
+            } catch (err) {
+              if (/not in the recycle bin/i.test(err.message)) {
+                throw new Error('Không còn trong thùng rác (quá 30 ngày?). Làm mới tab Kho tài khoản rồi bấm Khôi phục: sẽ tạo profile mới từ dữ liệu đã lưu (khác 5 trường fingerprint).');
+              }
+              throw err;
+            }
+            const how = { 'already-exists': 'Profile vẫn còn, không làm gì', 'recycle-bin': 'Lấy từ thùng rác', recreated: 'Tạo lại từ dữ liệu đã lưu' }[res.method] ?? res.method;
+            ctx.log(`${how}: #${res.profile_no ?? '?'} ${res.name ?? ''}`, { key: f });
+            // A recreate gives a new profile id: move the email's link to it.
+            const acc = store.byProfile(b.sourceId);
+            if (acc && res.profile_id && res.profile_id !== b.sourceId) {
+              store.link(acc.email, res.profile_id);
+              ctx.log(`${acc.email} giờ gắn với profile mới ${res.profile_id}`, { key: f });
+            }
+            monitor.tick({ full: true });
+            if (verify && res.method !== 'already-exists') {
+              const [st, detail] = await runFidelity(ctx, f, res.profile_id, f);
+              ctx.update(f, st, `${how} · ${detail}`);
+            } else {
+              const cc = res.cookieCheck;
+              ctx.update(f, cc && !cc.ok ? 'warn' : 'done', `${how} · #${res.profile_no ?? '?'} ${res.name ?? ''}${cc ? ` · cookie ${cc.stored}/${cc.sent}` : ''}`);
+            }
+          });
+          monitor.tick({ full: true });
+          return r;
+        },
+      });
+    },
+
+    /** Fidelity check of existing profiles against their baseline bundle. */
+    fidelity({ profileIds }) {
+      const profiles = pickProfiles(profileIds);
+      const base = baselineBundles();
+      const pairs = profiles.map((p) => {
+        const file = base.get(p.id)?.file ?? state.fidelity[p.id]?.bundleFile;
+        if (!file) throw new HttpError(400, `${label(p)} chưa có bản gốc: tài khoản này chưa được cất lần nào`);
+        if (monitor.openIds.has(p.id)) throw new HttpError(400, `${label(p)} đang mở. Đóng nó trước (đối chiếu cần mở lại ở chế độ như lúc cất).`);
+        return { p, file };
+      });
+      return jobs.create({
+        kind: 'fidelity',
+        title: `Đối chiếu · ${profiles.length === 1 ? label(profiles[0]) : count(profiles.length, 'profile')}`,
+        items: items(profiles),
+        claims: profiles.map((p) => p.id),
+        run: (ctx) =>
+          each(ctx, profiles.map((p) => p.id), async (id) => {
+            const { file } = pairs.find((x) => x.p.id === id);
+            const [st, detail] = await runFidelity(ctx, id, id, file);
+            ctx.update(id, st, detail);
+          }),
+      });
+    },
+
+    /**
+     * Restart the recycle-bin clock of stored accounts: restore (same profile) and delete again at once,
+     * without opening it. Needs one free slot for a few seconds per account.
+     */
+    // Measured 2026-11-15 (TEST #70): restore + delete kept the profile id and moved delete_time to
+    // the second delete, i.e. 30 days left again. deleteAgain=false only restores (accounts deleted
+    // outside this tool, which have no bundle to restore from).
+    renew({ profileIds, deleteAgain = true }) {
+      const ids = [...new Set([].concat(profileIds ?? []).map(String))];
+      if (!ids.length) throw new HttpError(400, 'Chưa chọn tài khoản');
+      for (const id of ids) if (monitor.profile(id)) throw new HttpError(400, `${id} đang có profile, không cần ${deleteAgain ? 'gia hạn' : 'khôi phục'}`);
+      requireSlots(deleteAgain ? 1 : ids.length);
+      if (!deleteAgain) {
+        return jobs.create({
+          kind: 'restore',
+          title: `Khôi phục từ thùng rác (không có dữ liệu đã lưu) · ${count(ids.length, 'tài khoản')}`,
+          items: ids.map((id) => ({ key: id, label: id })),
+          claims: ids,
+          run: async (ctx) => {
+            const r = await each(ctx, ids, async (id) => {
+              const hit = await findInRecycleBin(ads, id);
+              if (!hit) throw new Error('Không còn trong thùng rác');
+              const groupId = monitor.groups.find((g) => g.name === hit.group_name)?.id ?? '0';
+              const back = await restoreFromRecycleBin(ads, id, groupId);
+              ctx.update(id, 'done', `#${back.profile_no} ${back.name} · không có bản gốc nên không đối chiếu; localStorage/IndexedDB đã mất khi xóa`);
+            });
+            monitor.tick({ full: true });
+            return r;
+          },
+        });
+      }
+      return jobs.create({
+        kind: 'renew',
+        title: `Gia hạn thùng rác · ${count(ids.length, 'tài khoản')}`,
+        items: ids.map((id) => ({ key: id, label: id })),
+        claims: ids,
+        run: (ctx) =>
+          each(ctx, ids, async (id) => {
+            ctx.update(id, 'working', 'tìm trong thùng rác');
+            const hit = await findInRecycleBin(ads, id);
+            if (!hit) throw new Error('Không còn trong thùng rác');
+            const groupId = monitor.groups.find((g) => g.name === hit.group_name)?.id ?? '0';
+            ctx.update(id, 'working', `khôi phục #${hit.profile_no} (còn ${hit.daysLeft} ngày)`);
+            const back = await restoreFromRecycleBin(ads, id, groupId);
+            ctx.update(id, 'working', 'xóa lại ngay (không mở)');
+            await ads.deleteProfiles([id]);
+            const again = await findInRecycleBin(ads, id);
+            if (!again) throw new Error(`Đã khôi phục nhưng không thấy lại trong thùng rác sau khi xóa: kiểm profile #${back.profile_no}`);
+            ctx.update(id, 'done', `#${back.profile_no} ${back.name} · còn ${again.daysLeft} ngày (trước: ${hit.daysLeft})`);
+          }),
+      });
+    },
+
+    // ---- email accounts --------------------------------------------------------------------
+
+    /**
+     * Add emails to the account list. An email whose name matches an existing profile, a recycle-bin
+     * entry or a bundle source (case-insensitive) is linked to it at once (no rename needed).
+     * Reports emails that have no mailbox in the mail system (auto-login could not read their inbox).
+     */
+    async addEmails({ emails }) {
+      const list = [...new Set([].concat(emails ?? []).map((e) => String(e).trim()).filter(Boolean))];
+      if (!list.length) throw new HttpError(400, 'Chưa có email nào');
+      if (list.length > 500) throw new HttpError(400, 'Tối đa 500 email mỗi lần');
+      let boxes = null;
+      try {
+        boxes = await mailboxes();
+      } catch {
+        boxes = null;
+      }
+      const boxByEmail = new Map((boxes ?? []).map((m) => [m.email, m]));
+      const meta = Object.fromEntries((boxes ?? []).map((m) => [m.email, { expiresAt: m.expiresAt, tag: m.tag, category: m.category }]));
+      const { added, existing, invalid } = store.add(list, meta);
+
+      const proxies = await savedProxies(ads);
+      const bin = await recycleBin(ads);
+      const bundles = baselineBundles();
+      const linked = [];
+      for (const acc of added) {
+        const p = monitor.profiles.find((x) => x.name.toLowerCase() === acc.email && !store.byProfile(x.id));
+        if (p) {
+          store.link(acc.email, p.id, proxyIdOf(proxies, p));
+          linked.push(`${acc.email} → #${p.no}`);
+          continue;
+        }
+        const x = bin.find((y) => String(y.name ?? '').toLowerCase() === acc.email && !store.byProfile(String(y.profile_id)));
+        const b = [...bundles.values()].find((y) => y.source.name.toLowerCase() === acc.email && !store.byProfile(y.source.id));
+        const id = x ? String(x.profile_id) : b?.source.id;
+        if (id) {
+          const host = b?.proxy?.host;
+          const pid = host ? proxies.find((q) => proxyKey(q.host, q.port).startsWith(`${host.toLowerCase()}:`))?.id : null;
+          store.link(acc.email, id, pid ?? null);
+          linked.push(`${acc.email} → ${x ? 'thùng rác' : 'bundle'} #${x?.profile_no ?? b.source.no}`);
+        }
+      }
+      monitor.publish();
+      return {
+        added: added.length,
+        existing,
+        invalid,
+        linked,
+        notInMail: boxes ? added.map((a) => a.email).filter((e) => !boxByEmail.has(e)) : null,
+      };
+    },
+
+    removeEmail({ email }) {
+      store.remove(email);
+      return { ok: true };
+    },
+
+    unlinkEmail({ email }) {
+      const acc = store.find(email);
+      if (acc?.profileId && jobs.claims.has(acc.profileId)) throw new HttpError(409, 'Profile đang bận với một việc: chờ việc đó xong');
+      store.unlink(email);
+      monitor.publish();
+      return { ok: true };
+    },
+
+    /**
+     * Link an email to an existing profile and rename the profile to the email (owner's rule,
+     * 2026-11-15). The proxy the profile already uses is recorded for the account.
+     */
+    // thenLogin (owner, 2026-11-15): right after linking, open the profile and check the login; a
+    // profile that is already logged in is only marked so, login runs only when it is logged out.
+    link({ email, profileId, thenLogin = false, site = 'claude.ai' }) {
+      const acc = store.find(email);
+      if (!acc) throw new HttpError(404, `Không có ${email} trong kho`);
+      const p = monitor.profile(String(profileId));
+      if (!p) throw new HttpError(404, 'Chỉ gắn được profile đang có trong AdsPower (khôi phục khỏi thùng rác trước)');
+      const other = store.byProfile(p.id);
+      if (other && other.email !== acc.email) throw new HttpError(409, `${label(p)} đã gắn với ${other.email}`);
+      if (acc.profileId && acc.profileId !== p.id) throw new HttpError(409, `${acc.email} đang gắn profile khác (${acc.profileId}): bỏ gắn trước`);
+      return jobs.create({
+        kind: 'link',
+        lane: 'quick',
+        title: `Gắn ${acc.email} ↔ ${label(p)}`,
+        items: [{ key: p.id, label: label(p) }],
+        claims: [p.id],
+        run: async (ctx) => {
+          const proxies = await savedProxies(ads);
+          const proxyId = proxyIdOf(proxies, p);
+          if (p.name !== acc.email) {
+            ctx.update(p.id, 'working', `đổi tên "${p.name}" → "${acc.email}"`);
+            await ads.updateProfile(p.id, { name: acc.email });
+            ctx.log(`Đổi tên profile #${p.no}: "${p.name}" → "${acc.email}"`, { key: p.id });
+          }
+          store.link(acc.email, p.id, proxyId ?? acc.proxyId);
+          const u = proxyId ? proxyUsage(proxies, store.all(), monitor.profiles).get(proxyId) : null;
+          const over = u && u.count > store.settings.proxyLimit;
+          ctx.update(p.id, over ? 'warn' : 'done', `Đã gắn ${acc.email}${proxyId ? ` · proxy #${proxyId} (${u.count}/${store.settings.proxyLimit}${over ? ': VƯỢT giới hạn' : ''})` : ' · proxy không nằm trong danh sách proxy đã lưu'}`);
+          if (thenLogin) ctx.log(`Tiếp theo: kiểm đăng nhập ${site}; chỉ đăng nhập nếu đang mất đăng nhập`, { key: p.id });
+          monitor.tick({ full: true });
+        },
+        // Refresh the list first so the follow-up job shows the new name.
+        after: thenLogin
+          ? (job) =>
+              monitor
+                .tick({ full: true })
+                .then(() => api.check({ profileIds: [p.id], site, login: true, emails: { [p.id]: acc.email } }))
+                .catch((err) => jobs.addLog(job, `Không bắt đầu được bước kiểm đăng nhập: ${err.message}`, { level: 'error' }))
+          : undefined,
+      });
+    },
+
+    /** Create a new profile for each email that has none: name = email, proxy picked within the limit. */
+    createFor({ emails, groupId }) {
+      const accs = [...new Set([].concat(emails ?? []).map(String))].map((e) => {
+        const acc = store.find(e);
+        if (!acc) throw new HttpError(404, `Không có ${e} trong kho`);
+        if (acc.profileId) throw new HttpError(400, `${acc.email} đã gắn profile ${acc.profileId}`);
+        return acc;
+      });
+      if (!accs.length) throw new HttpError(400, 'Chưa chọn email');
+      // Rule 7: a new profile gets an explicit kernel = UA version, picked by the ratio in src/adspower/.
+      const pick = kernelApi(ads).pick;
+      if (!pick) {
+        throw new HttpError(503, `Tạo profile đang tạm khóa (luật 7): chưa có hàm chọn bản nhân theo tỉ lệ (${KERNEL_API.pick}, phiên AdsPower API đang viết). Không tạo để CLI khỏi tự điền nhân "latest".`);
+      }
+      requireSlots(accs.length);
+      return jobs.create({
+        kind: 'create',
+        title: `Tạo profile · ${accs.length === 1 ? accs[0].email : count(accs.length, 'email')}`,
+        items: accs.map((a) => ({ key: a.email, label: a.email })),
+        claims: accs.map((a) => `email:${a.email}`),
+        run: async (ctx) => {
+          const r = await each(ctx, accs.map((a) => a.email), async (email) => {
+            const acc = store.find(email);
+            if (acc.profileId) throw new Error(`đã gắn profile ${acc.profileId}`);
+            const proxies = await savedProxies(ads);
+            const usage = proxyUsage(proxies, store.all(), monitor.profiles);
+            const limit = store.settings.proxyLimit;
+            const test = isTestEmail(email);
+            const proxy = acc.proxyId ? proxies.find((p) => p.id === acc.proxyId) : pickProxy(proxies, usage, limit, { test });
+            if (!proxy) {
+              throw new Error(`Hết proxy: mọi proxy ${test ? 'thử ' : ''}đã dùng đủ ${limit} tài khoản. Tăng giới hạn trong Cài đặt hoặc thêm proxy trong AdsPower.`);
+            }
+            const kernel = await pick(ads);
+            if (!kernel?.fingerprint_config) throw new Error(`${KERNEL_API.pick} không trả fingerprint_config`);
+            ctx.update(email, 'working', `tạo profile, Chrome ${kernel.version}, proxy #${proxy.id}`);
+            const newOnProxy = acc.proxyId !== proxy.id; // read before link() sets it
+            const created = await ads.createProfile({
+              name: email, group_id: String(groupId || '0'), proxyid: proxy.id, remark: 'Tạo từ kho tài khoản (dashboard)',
+              fingerprint_config: kernel.fingerprint_config,
+            });
+            store.link(email, created.profile_id, proxy.id);
+            const n = (usage.get(proxy.id)?.count ?? 0) + (newOnProxy ? 1 : 0);
+            ctx.update(email, 'done', `#${created.profile_no} · Chrome ${kernel.version} · proxy #${proxy.id} (${n}/${limit})`);
+          });
+          clearKernelCache();
+          monitor.tick({ full: true });
+          return r;
+        },
+      });
+    },
+
+    /**
+     * mode "retire": export + back up the browser data folder + delete (recommended).
+     * mode "delete": delete only (the profile still sits in the AdsPower recycle bin for 30 days).
+     */
+    delete({ profileIds, mode = 'retire', confirm = {}, measure = true, cache = true }) {
+      const profiles = pickProfiles(profileIds);
+      if (!['retire', 'delete'].includes(mode)) throw new HttpError(400, `Kiểu xóa không hợp lệ: ${mode}`);
+      for (const p of profiles) {
+        if (monitor.openIds.has(p.id)) throw new HttpError(400, `${label(p)} đang mở. Đóng nó trước khi xóa.`);
+        if (!p.isTest && confirm?.[p.id] !== p.name) {
+          throw new HttpError(400, `${label(p)} là profile thật: gõ đúng tên của nó để xác nhận xóa.`);
+        }
+      }
+      return jobs.create({
+        kind: mode,
+        title: `${mode === 'retire' ? 'Xuất rồi xóa' : 'Xóa'} · ${profiles.length === 1 ? label(profiles[0]) : count(profiles.length, 'profile')}`,
+        items: items(profiles),
+        claims: profiles.map((p) => p.id),
+        run: async (ctx) => {
+          const r = await each(ctx, profiles.map((p) => p.id), async (id) => {
+            const fresh = await ads.getProfile(id);
+            if (!fresh) throw new Error('Không còn trong danh sách AdsPower');
+            const isTest = String(fresh.name ?? '').startsWith(TEST_PREFIX);
+            if (!isTest && fresh.name !== confirm?.[id]) throw new Error('Tên profile đã đổi so với lúc xác nhận: không xóa');
+            if ((await ads.getActive(id)).active) throw new Error('Profile đang mở: không xóa');
+            if (mode === 'retire') {
+              ctx.update(id, 'working', 'xuất bundle, sao lưu dữ liệu trình duyệt, rồi xóa');
+              const { file, bundle } = await retireProfile(ads, id, { measure, cache });
+              ctx.update(id, 'done', `Đã xóa · bundle ${path.basename(file)} (${bundle.cookies.length} cookie${bundle.cache ? `, cache ${Math.round(bundle.cache.bytes / 1e6)} MB` : ''})`);
+            } else {
+              ctx.update(id, 'working', 'xóa');
+              await ads.deleteProfiles([id]);
+              ctx.update(id, 'done', 'Đã xóa (vào thùng rác AdsPower 30 ngày)');
+            }
+            ctx.log(`Đã xóa profile ${id}`, { key: id, level: 'warn' });
+          });
+          monitor.tick({ full: true });
+          return r;
+        },
+      });
+    },
+  };
+  return api;
+}

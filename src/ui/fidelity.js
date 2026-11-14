@@ -1,0 +1,262 @@
+// Fidelity check ("phiếu đối chiếu"): compare a profile with the baseline saved in its bundle when
+// it was retired, field by field:
+//   1. profile settings (API): id, name, group, remark, UA, proxy (credentials compared, never shown)
+//   2. cookies stored by AdsPower: missing / extra / different value / different flags
+//      (expiry is not compared: AdsPower reports every cookie as now + 365 days)
+//   3. the in-browser fingerprint: the same probe as at retire, in the same window mode
+//   4. the browser data folder after the first open: IndexedDB origins, Local Storage, extensions,
+//      saved passwords, Chrome version that last ran it (an older kernel silently drops newer data)
+// Order matters: cookies are read before the profile is opened (opening lets sites refresh them),
+// the data folder after it is closed (that is when a wrong kernel would have discarded it).
+// The report holds no cookie values, proxy credentials or account passwords.
+import fs from 'node:fs';
+import path from 'node:path';
+import { PROJECT_ROOT } from '../adspower/index.js';
+import { probeFingerprint, findCacheDir, pickProxyConfig } from '../session/index.js';
+
+/**
+ * Fingerprint values the Local API cannot copy into a NEW profile (measured, see
+ * src/session/fingerprint.js). A recycle-bin restore keeps them; a recreate changes them.
+ */
+export const NOT_COPYABLE = new Set(['canvas', 'webglImage', 'audio', 'voices', 'uaData.platformVersion']);
+
+const FP_LABELS = {
+  userAgent: 'User-Agent',
+  'uaData.platform': 'Hệ điều hành (uaData)',
+  'uaData.platformVersion': 'Phiên bản hệ điều hành (platformVersion)',
+  'uaData.architecture': 'Kiến trúc CPU',
+  'uaData.bitness': 'Bitness',
+  'uaData.model': 'Model thiết bị',
+  'uaData.mobile': 'Mobile',
+  'uaData.brands': 'Brands',
+  'uaData.fullVersionList': 'Bản Chrome đầy đủ',
+  platform: 'navigator.platform',
+  languages: 'Ngôn ngữ',
+  secureContext: 'Secure context',
+  hardwareConcurrency: 'Số nhân CPU',
+  deviceMemory: 'RAM (GB)',
+  maxTouchPoints: 'Điểm chạm',
+  doNotTrack: 'Do Not Track',
+  webdriver: 'webdriver',
+  screen: 'Màn hình',
+  window: 'Cửa sổ trình duyệt',
+  plugins: 'Số plugin',
+  timezone: 'Múi giờ',
+  tzOffsetMin: 'Lệch giờ (phút)',
+  canvas: 'Canvas (hash)',
+  'webgl.vendor': 'WebGL vendor',
+  'webgl.renderer': 'WebGL renderer',
+  'webgl.params': 'WebGL tham số (hash)',
+  webglImage: 'Ảnh WebGL (hash)',
+  audio: 'Audio',
+  fonts: 'Font',
+  clientRects: 'ClientRects (hash)',
+  mediaDevices: 'Thiết bị media',
+  voices: 'Giọng đọc',
+};
+
+const PROXY_SHOWN = ['proxy_soft', 'proxy_type', 'proxy_host', 'proxy_port'];
+const PROXY_SECRET = ['proxy_user', 'proxy_password', 'proxy_url'];
+
+const str = (v) => (v === undefined ? '' : v === null ? 'null' : typeof v === 'object' ? JSON.stringify(v) : String(v));
+
+/** probe result -> { field: string }; uaData and webgl are split into their parts. */
+export function flattenFingerprint(fp) {
+  const out = {};
+  for (const [k, v] of Object.entries(fp ?? {})) {
+    if (k === 'url' || k === 'mode') continue;
+    if (k === 'uaData' || k === 'webgl') {
+      let obj = null;
+      try {
+        obj = typeof v === 'string' ? JSON.parse(v) : v;
+      } catch {
+        // not JSON: compare as a whole
+      }
+      if (obj && typeof obj === 'object') {
+        for (const [sk, sv] of Object.entries(obj)) out[`${k}.${sk}`] = str(sv);
+        continue;
+      }
+    }
+    out[k] = str(v);
+  }
+  return out;
+}
+
+// status: ok | diff | known (differs, expected after a recreate) | skip (no baseline to compare)
+//         | info (a note about something that can never be compared; not counted)
+function rowsFrom(section, pairs) {
+  return pairs.map(({ field, label, expected, actual, secret = false, note = '', known = false, skip = false, info = false }) => ({
+    section,
+    field,
+    label,
+    status: info ? 'info' : skip ? 'skip' : expected === actual ? 'ok' : known ? 'known' : 'diff',
+    expected: secret ? null : expected,
+    actual: secret ? null : actual,
+    secret,
+    note,
+  }));
+}
+
+// ---- 1. profile settings ------------------------------------------------------------------
+
+async function checkSettings(ads, profileId, bundle, recreated) {
+  const profile = await ads.getProfile(profileId);
+  if (!profile) throw new Error(`Không thấy profile ${profileId} trong AdsPower`);
+  const ua = await ads.getUAString(profileId);
+  const src = bundle.source;
+  const now = pickProxyConfig(profile.user_proxy_config);
+  const was = bundle.config.user_proxy_config ?? { proxy_soft: 'no_proxy' };
+  const recreatedNote = recreated ? 'Tạo lại: profile mới' : '';
+  return rowsFrom('settings', [
+    { field: 'profile_id', label: 'Profile ID', expected: src.profile_id, actual: profileId, known: recreated, note: recreatedNote },
+    { field: 'name', label: 'Tên', expected: src.name, actual: str(profile.name) },
+    { field: 'group', label: 'Nhóm', expected: `${src.group_name || 'Chưa nhóm'} (${src.group_id})`, actual: `${profile.group_name || 'Chưa nhóm'} (${profile.group_id})` },
+    { field: 'remark', label: 'Ghi chú', expected: str(src.remark), actual: str(profile.remark), known: recreated, note: recreated ? 'Tạo lại ghi nguồn vào ghi chú' : '' },
+    { field: 'ua', label: 'User-Agent (API)', expected: str(bundle.config.ua), actual: str(ua) },
+    ...PROXY_SHOWN.map((k) => ({ field: `proxy.${k}`, label: `Proxy ${k.replace('proxy_', '')}`, expected: str(was[k]), actual: str(now[k]) })),
+    ...PROXY_SECRET.map((k) => ({ field: `proxy.${k}`, label: `Proxy ${k.replace('proxy_', '')} (không hiện)`, expected: str(was[k]), actual: str(now[k]), secret: true })),
+  ]);
+}
+
+// ---- 2. cookies ---------------------------------------------------------------------------
+
+const cookieKey = (c) => `${c.domain}|${c.path || '/'}|${c.name}`;
+const shortKey = (k) => k.split('|').filter((_, i) => i !== 1).join(' · ');
+const listNote = (keys) => (keys.length ? keys.slice(0, 12).map(shortKey).join(', ') + (keys.length > 12 ? ` … (+${keys.length - 12})` : '') : '');
+
+async function checkCookies(ads, profileId, bundle) {
+  const stored = await ads.getCookies(profileId);
+  const before = new Map(bundle.cookies.map((c) => [cookieKey(c), c]));
+  const after = new Map(stored.map((c) => [cookieKey(c), c]));
+  const missing = [...before.keys()].filter((k) => !after.has(k));
+  const extra = [...after.keys()].filter((k) => !before.has(k));
+  const valueDiff = [];
+  const flagDiff = [];
+  for (const [k, c] of before) {
+    const n = after.get(k);
+    if (!n) continue;
+    if (String(n.value ?? '') !== String(c.value ?? '')) valueDiff.push(k);
+    if (Boolean(n.httpOnly) !== Boolean(c.httpOnly) || Boolean(n.secure) !== Boolean(c.secure) || String(n.sameSite ?? '') !== String(c.sameSite ?? '')) flagDiff.push(k);
+  }
+  return rowsFrom('cookies', [
+    { field: 'count', label: 'Số cookie', expected: String(before.size), actual: String(after.size) },
+    { field: 'missing', label: 'Cookie bị thiếu', expected: '0', actual: String(missing.length), note: listNote(missing) },
+    { field: 'extra', label: 'Cookie thừa', expected: '0', actual: String(extra.length), note: listNote(extra) },
+    { field: 'value', label: 'Cookie khác giá trị (không hiện giá trị)', expected: '0', actual: String(valueDiff.length), note: listNote(valueDiff) },
+    { field: 'flags', label: 'Cookie khác httpOnly / secure / sameSite', expected: '0', actual: String(flagDiff.length), note: listNote(flagDiff) },
+    { field: 'expires', label: 'Hạn cookie', expected: '', actual: '', info: true, note: 'Không bao giờ so được: AdsPower trả mọi cookie với hạn bây giờ + 365 ngày' },
+  ]);
+}
+
+// ---- 3. fingerprint -----------------------------------------------------------------------
+
+async function checkFingerprint(ads, profileId, bundle, recreated) {
+  const base = bundle.fingerprint?.measured;
+  if (!base) {
+    return {
+      mode: null,
+      rows: rowsFrom('fingerprint', [{ field: 'all', label: 'Fingerprint', expected: '', actual: '', skip: true, note: 'Bundle này không đo fingerprint lúc cất (xuất không bật đo): không có bản gốc để so' }]),
+    };
+  }
+  if ((await ads.getActive(profileId)).active) throw new Error('Profile đang mở: đóng nó rồi đối chiếu lại (cần mở đúng chế độ như lúc cất)');
+  const mode = base.mode === 'visible' ? 'visible' : 'hidden';
+  const now = await ads.withProfile(profileId, ({ ws }) => probeFingerprint(ws), { headless: mode === 'visible' ? '0' : '1' });
+  const a = flattenFingerprint(base);
+  const b = flattenFingerprint(now);
+  const fields = [...new Set([...Object.keys(a), ...Object.keys(b)])];
+  return {
+    mode,
+    rows: rowsFrom(
+      'fingerprint',
+      fields.map((f) => ({
+        field: f,
+        label: FP_LABELS[f] ?? f,
+        expected: a[f] ?? '(không có)',
+        actual: b[f] ?? '(không có)',
+        known: recreated && NOT_COPYABLE.has(f),
+        note: recreated && NOT_COPYABLE.has(f) ? 'Đã biết: API không chép được giá trị này sang profile mới' : '',
+      })),
+    ),
+  };
+}
+
+// ---- 4. browser data folder ---------------------------------------------------------------
+
+function folderSummary(dir) {
+  const d = path.join(dir, 'Default');
+  const list = (p) => (fs.existsSync(p) ? fs.readdirSync(p) : []);
+  const origins = [...new Set(list(path.join(d, 'IndexedDB')).map((n) => n.replace(/\.indexeddb\.(leveldb|blob)$/, '')))].sort();
+  const lsDir = path.join(d, 'Local Storage', 'leveldb');
+  const lsFiles = list(lsDir).filter((n) => /\.(ldb|log)$/.test(n));
+  const lsBytes = lsFiles.reduce((s, n) => s + fs.statSync(path.join(lsDir, n)).size, 0);
+  const versionFile = path.join(dir, 'Last Version');
+  return {
+    indexedDb: origins.join(', ') || '(trống)',
+    localStorage: lsBytes > 0 ? 'có dữ liệu' : 'trống',
+    extensions: list(path.join(d, 'Extensions')).sort().join(', ') || '(không có)',
+    passwords: fs.existsSync(path.join(d, 'Login Data')) ? 'có' : 'không',
+    engine: fs.existsSync(versionFile) ? fs.readFileSync(versionFile, 'utf8').trim() : '(không có)',
+  };
+}
+
+function checkFolder(profileId, bundle) {
+  if (!bundle.cache) {
+    return rowsFrom('storage', [{ field: 'all', label: 'Dữ liệu trình duyệt', expected: '', actual: '', skip: true, note: 'Bundle không có bản sao lưu thư mục dữ liệu (chỉ "Xuất rồi xóa" mới sao lưu): localStorage/IndexedDB không lấy lại được' }]);
+  }
+  const backup = path.resolve(PROJECT_ROOT, bundle.cache.backup_dir);
+  if (!fs.existsSync(backup)) {
+    return rowsFrom('storage', [{ field: 'all', label: 'Dữ liệu trình duyệt', expected: bundle.cache.backup_dir, actual: '(mất)', note: 'Không thấy thư mục sao lưu trong data/cache-backups' }]);
+  }
+  const live = findCacheDir(profileId);
+  if (!live) {
+    return rowsFrom('storage', [{ field: 'all', label: 'Thư mục dữ liệu của profile', expected: 'có', actual: 'không có', note: 'AdsPower chưa tạo thư mục dữ liệu (profile chưa mở lần nào?)' }]);
+  }
+  const a = folderSummary(backup);
+  const b = folderSummary(live);
+  return rowsFrom('storage', [
+    { field: 'indexedDb', label: 'IndexedDB (theo trang)', expected: a.indexedDb, actual: b.indexedDb },
+    { field: 'localStorage', label: 'localStorage', expected: a.localStorage, actual: b.localStorage },
+    { field: 'extensions', label: 'Extension', expected: a.extensions, actual: b.extensions },
+    { field: 'passwords', label: 'Mật khẩu đã lưu (file Login Data)', expected: a.passwords, actual: b.passwords },
+    { field: 'engine', label: 'Bản Chrome đã chạy profile', expected: a.engine, actual: b.engine, note: 'Chrome cũ hơn bản đã ghi dữ liệu sẽ bỏ qua localStorage/IndexedDB' },
+  ]);
+}
+
+// ---- report -------------------------------------------------------------------------------
+
+/**
+ * @param {import('../adspower/index.js').AdsPower} ads
+ * @param {string} profileId profile to check (the restored or recreated one)
+ * @param {object} bundle baseline (loadBundle)
+ * @param {{bundleFile?:string, step?:(name:string)=>void}} [opts]
+ */
+export async function fidelityReport(ads, profileId, bundle, { bundleFile = '', step = () => {} } = {}) {
+  const recreated = profileId !== bundle.source.profile_id;
+  const started = Date.now();
+  step('settings');
+  const settings = await checkSettings(ads, profileId, bundle, recreated);
+  step('cookies');
+  const cookies = await checkCookies(ads, profileId, bundle);
+  step('fingerprint');
+  const fp = await checkFingerprint(ads, profileId, bundle, recreated);
+  step('storage');
+  const storage = checkFolder(profileId, bundle);
+  const rows = [...settings, ...cookies, ...fp.rows, ...storage];
+  const count = (s) => rows.filter((r) => r.status === s).length;
+  const summary = { total: rows.length - count('info'), ok: count('ok'), diff: count('diff'), known: count('known'), skip: count('skip') };
+  const verdict = summary.diff ? 'mismatch' : summary.known ? 'known-diff' : summary.skip ? 'partial' : 'match';
+  return {
+    profileId,
+    sourceId: bundle.source.profile_id,
+    name: bundle.source.name,
+    bundleFile,
+    exportedAt: bundle.exported_at,
+    recreated,
+    mode: fp.mode,
+    at: Date.now(),
+    seconds: Math.round((Date.now() - started) / 1000),
+    verdict,
+    summary,
+    rows,
+  };
+}

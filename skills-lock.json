@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "skills": {
+    "adspower-browser": {
+      "source": "AdsPower/adspower-browser",
+      "sourceType": "github",
+      "skillPath": "skills/adspower-browser/SKILL.md",
+      "computedHash": "0100664e51141cf6e43dc54d2c7fccbdbbd181c8b1bc929d79bbbd611ab0b22d"
+    }
+  }
+}

@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="ui-token" content="__UI_TOKEN__">
+  <meta name="color-scheme" content="light dark">
+  <title>AdsPower Dashboard</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232f5bea'/%3E%3Cpath d='M9 22l7-12 7 12' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div>
+        <h1>AdsPower Dashboard</h1>
+        <p class="brand-sub">Theo dõi và quản lý profile</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <div id="api-status" class="api-status" role="status"></div>
+      <button id="btn-refresh" class="btn" type="button">Làm mới</button>
+    </div>
+  </header>
+
+  <div id="alerts" class="alerts" hidden role="alert"></div>
+
+  <section id="stats" class="stats" aria-label="Tổng quan"></section>
+
+  <main class="layout">
+    <section class="main-col">
+      <nav class="tabs" role="tablist">
+        <button class="tab" role="tab" data-tab="profiles" aria-selected="true">Profile</button>
+        <button class="tab" role="tab" data-tab="vault" aria-selected="false">Kho tài khoản</button>
+        <button class="tab" role="tab" data-tab="bundles" aria-selected="false">Bundle đã xuất</button>
+        <button class="tab" role="tab" data-tab="history" aria-selected="false">Lịch sử chạy</button>
+      </nav>
+
+      <div id="tab-profiles" class="tab-panel">
+        <div class="toolbar">
+          <input id="q" class="input search" type="search" placeholder="Tìm tên, số, email, IP…" autocomplete="off" aria-label="Tìm profile">
+          <select id="group" class="input" aria-label="Lọc theo nhóm"></select>
+          <div class="segmented" role="group" aria-label="Lọc theo trạng thái">
+            <button type="button" data-filter="all" aria-pressed="true">Tất cả</button>
+            <button type="button" data-filter="open" aria-pressed="false">Đang mở</button>
+            <button type="button" data-filter="attention" aria-pressed="false">Cần chú ý</button>
+            <button type="button" data-filter="unchecked" aria-pressed="false">Chưa kiểm</button>
+          </div>
+        </div>
+        <div id="bulk" class="bulk" hidden></div>
+        <div class="table-wrap">
+          <table class="grid" id="profiles-table">
+            <thead>
+              <tr>
+                <th class="col-check"><input type="checkbox" id="check-all" aria-label="Chọn tất cả"></th>
+                <th class="col-no">#</th>
+                <th>Profile</th>
+                <th>Proxy / IP</th>
+                <th>Trạng thái</th>
+                <th>Đăng nhập</th>
+                <th>Mở lần cuối</th>
+                <th class="col-actions"><span class="sr-only">Thao tác</span></th>
+              </tr>
+            </thead>
+            <tbody id="profiles"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="tab-vault" class="tab-panel" hidden>
+        <div id="vault-head" class="vault-head"></div>
+        <div class="table-wrap">
+          <table class="grid">
+            <thead>
+              <tr><th class="col-check"><span class="sr-only">Chọn</span></th><th>Email</th><th>Profile</th><th>Proxy</th><th>Dữ liệu đã lưu</th><th>Đối chiếu lần cuối</th><th class="col-actions"><span class="sr-only">Thao tác</span></th></tr>
+            </thead>
+            <tbody id="vault"></tbody>
+          </table>
+        </div>
+        <details class="unlinked">
+        <summary class="sub-head">Profile chưa gắn email (<span id="vault-unlinked-count">0</span>): bấm để mở</summary>
+        <div class="table-wrap">
+          <table class="grid">
+            <thead><tr><th>Profile</th><th>Trạng thái</th><th>Dữ liệu đã lưu</th><th class="col-actions"><span class="sr-only">Thao tác</span></th></tr></thead>
+            <tbody id="vault-unlinked"></tbody>
+          </table>
+        </div>
+        </details>
+        <p class="hint vault-hint"><strong>Xóa</strong>: lưu dữ liệu profile (cookie, UA, proxy, fingerprint đo trong trình duyệt, thư mục dữ liệu trình duyệt) rồi xóa profile để lấy chỗ; profile vào thùng rác AdsPower 30 ngày và không chiếm chỗ. <strong>Khôi phục</strong>: lấy đúng profile cũ ra khỏi thùng rác (fingerprint giống hệt); nếu đã hết hạn thùng rác thì tạo profile mới từ dữ liệu đã lưu (khác nhiễu canvas, ảnh WebGL, audio, giọng đọc và platformVersion). <strong>Gia hạn</strong> trước khi hết 30 ngày để luôn khôi phục được đúng profile cũ.</p>
+      </div>
+
+      <div id="tab-bundles" class="tab-panel" hidden>
+        <p class="hint">Bundle nằm trong <code>data/bundles/</code>: cookie, UA, proxy của profile đã xuất (và bản sao lưu dữ liệu trình duyệt nếu xuất bằng "Xuất rồi xóa").</p>
+        <div class="table-wrap">
+          <table class="grid">
+            <thead>
+              <tr><th>Nguồn</th><th>Xuất lúc</th><th>Cookie</th><th>Dữ liệu</th><th>Profile nguồn</th><th class="col-actions"><span class="sr-only">Thao tác</span></th></tr>
+            </thead>
+            <tbody id="bundles"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="tab-history" class="tab-panel" hidden>
+        <div class="table-wrap">
+          <table class="grid">
+            <thead><tr><th>Bắt đầu</th><th>Việc</th><th>Kết quả</th><th>Thời lượng</th><th>Trạng thái</th></tr></thead>
+            <tbody id="history"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <aside class="side-col" aria-label="Hoạt động">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Hoạt động</h2>
+          <button id="btn-follow" class="link-btn" type="button"></button>
+        </div>
+        <div id="activity"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Log</h2>
+          <span id="log-scope" class="muted small"></span>
+        </div>
+        <div id="log" class="log" role="log" aria-live="off"></div>
+      </div>
+    </aside>
+  </main>
+
+  <div id="menu" class="menu" role="menu" hidden></div>
+  <dialog id="dlg" class="dialog"></dialog>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

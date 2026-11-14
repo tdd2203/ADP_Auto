@@ -1,0 +1,24 @@
+{
+  "name": "adspower-auto",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "AdsPower automation: profile management through the ads CLI, browser automation over CDP.",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    "./adspower": "./src/adspower/index.js",
+    "./adspower/cdp": "./src/adspower/cdp.js",
+    "./adspower/fingerprint-probe": "./src/adspower/fingerprint-probe.js"
+  },
+  "scripts": {
+    "ads:inventory": "node scripts/adspower-inventory.mjs",
+    "ads:smoke": "node scripts/adspower-smoke.mjs",
+    "ads:fields": "node scripts/adspower-readable-fields.mjs",
+    "ads:e2e": "node scripts/adspower-e2e-transfer.mjs",
+    "ads:proxies": "node scripts/adspower-free-proxies.mjs",
+    "ads:refresh": "node scripts/cookie-refresh.mjs",
+    "ui": "node src/ui/server.js"
+  }
+}

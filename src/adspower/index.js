@@ -1,0 +1,412 @@
+// Thin wrapper around the `ads` CLI (adspower-browser). Node 24, ESM, no dependencies.
+// Usage:
+//   import { AdsPower } from './src/adspower/index.js';
+//   const ads = new AdsPower();            // reads ADS_PORT / ADS_API_KEY from .env
+//   const { ws } = await ads.openProfile(id);
+import { loadConfig } from './config.js';
+import { runCli, AdsCliError } from './runner.js';
+import { createLimiter } from './limiter.js';
+import { requestedChromeVersion, pinChromeVersion, pickByQuota, isChromeDownloaded, KernelVersionError } from './kernel.js';
+import {
+  readKernelSettings, writeKernelSettings, validateKernelVersions, readLedgerVersions, appendLedger, withFileLock,
+} from './kernel-settings.js';
+
+export { AdsCliError, KernelVersionError };
+export { PROJECT_ROOT } from './config.js';
+export { chromeMajorOfUA, requestedChromeVersion } from './kernel.js';
+export { DEFAULT_KERNEL_VERSIONS } from './kernel-settings.js';
+
+/** Every profile created by our own tests starts with this name. Scripts refuse to delete anything else. */
+export const TEST_PREFIX = 'TEST-auto-xoa-duoc';
+
+// Endpoints AdsPower limits to 1 request/second regardless of plan.
+const SLOW_COMMANDS = new Set(['get-browser-list', 'get-group-list', 'get-profile-cookies', 'download-kernel']);
+const RATE_LIMIT_MSG = /too many request|rate limit|频繁/i;
+const KERNEL_LIST_TTL_MS = 10 * 60_000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export class AdsPower {
+  /** @param {Partial<ReturnType<typeof loadConfig>>} [options] */
+  constructor(options = {}) {
+    this.cfg = loadConfig(options);
+    this.schedule = createLimiter(this.cfg);
+  }
+
+  /** Run any `ads` command through the rate-limited queue. Returns parsed JSON (or text). */
+  async call(command, params) {
+    if (!this.cfg.apiKey && command !== 'check-status') {
+      throw new Error('ADS_API_KEY is empty. Copy .env.example to .env and fill in the AdsPower API key.');
+    }
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.schedule(SLOW_COMMANDS.has(command), () => runCli(this.cfg, command, params));
+      } catch (err) {
+        if (attempt < 2 && err instanceof AdsCliError && RATE_LIMIT_MSG.test(err.apiMessage)) {
+          await sleep(1500 * (attempt + 1));
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
+  // ---- status ---------------------------------------------------------------
+
+  /** @returns {Promise<boolean>} true when the Local API answers code 0; false when unreachable */
+  async status() {
+    try {
+      const res = await this.call('check-status');
+      return res?.code === 0;
+    } catch (err) {
+      if (err instanceof AdsCliError) return false;
+      throw err;
+    }
+  }
+
+  // ---- listing --------------------------------------------------------------
+
+  /**
+   * All profiles matching the filters, across every page (200 per page).
+   * @param {object} [filters] group_id, name, name_filter, tag_ids, profile_id[], profile_no[], sort_type, sort_order
+   */
+  async listProfiles(filters = {}) {
+    const limit = 200;
+    const all = [];
+    for (let page = 1; ; page++) {
+      const data = await this.call('get-browser-list', { ...filters, page, limit });
+      const list = data?.list ?? [];
+      all.push(...list);
+      const totalPages = Number(data?.total_pages ?? 0);
+      if (list.length < limit || (totalPages && page >= totalPages)) break;
+    }
+    return all;
+  }
+
+  /** All groups, across every page (100 per page). */
+  async listGroups(filters = {}) {
+    const pageSize = 100;
+    const all = [];
+    for (let page = 1; ; page++) {
+      const data = await this.call('get-group-list', { ...filters, page, page_size: pageSize });
+      const list = data?.list ?? [];
+      all.push(...list);
+      if (list.length < pageSize) break;
+    }
+    return all;
+  }
+
+  /** One profile by id, or null. */
+  async getProfile(profileId) {
+    const list = await this.listProfiles({ profile_id: [profileId] });
+    return list.find((p) => p.profile_id === profileId) ?? null;
+  }
+
+  // ---- create / delete ------------------------------------------------------
+
+  /**
+   * Create a profile. Default group_id "0" (Ungrouped). There is NO proxy default: pass `proxyid`
+   * or `user_proxy_config`. A profile without a proxy browses from this machine's real IP, so
+   * `{ proxy_soft: 'no_proxy' }` must be asked for explicitly, and is refused for TEST profiles
+   * (use `...ads.testProxy()`).
+   *
+   * Chrome version (rule 7): UA version and kernel version are made equal, see kernel.js.
+   * - Version named (recreate from a bundle, tests): by ONE of these, several only if they agree:
+   *     fingerprint_config.browser_kernel_config.version: '156'
+   *     fingerprint_config.ua: full UA string ("Chrome/<n>" decides the version)
+   *     fingerprint_config.random_ua.ua_version: ['156']
+   *   It must be in the kernel list and downloaded; otherwise this throws (rule 7: stop and ask).
+   *   Not counted in the quota.
+   * - Nothing named (new profile): the version comes from the counted quota of the kernel list
+   *   (default 157:156:155 = 5:3:2 per 10). The created profile is recorded in the ledger, under a
+   *   lock shared by every process, so the quota holds across callers. TEST* profiles get the
+   *   version the quota would pick next but are not counted.
+   * Disagreement, "latest", a version not in the list, or a kernel not downloaded -> throws
+   * (KernelVersionError, with .code) before anything is created.
+   * Note: when fingerprint_config.random_ua.ua_system_version is missing, the CLI fills it
+   * with this computer's OS (e.g. "Windows 11") before calling the API.
+   * @returns {Promise<{profile_id:string, profile_no:string, chrome_version:string, kernel_pick:'named'|'quota'|'quota-test'}>}
+   */
+  async createProfile(params = {}) {
+    const body = { group_id: '0', ...params };
+    if (!body.proxyid && !body.user_proxy_config) {
+      throw new Error('createProfile: pass proxyid or user_proxy_config (no default: without a proxy the profile uses the real IP)');
+    }
+    const noProxy = !body.proxyid && (!body.user_proxy_config.proxy_soft || body.user_proxy_config.proxy_soft === 'no_proxy');
+    const isTest = String(body.name ?? '').startsWith('TEST');
+    if (noProxy && isTest) {
+      throw new Error(`createProfile: TEST profile "${body.name}" without a proxy refused. Use a test proxy: { ...ads.testProxy() }`);
+    }
+    const fp = body.fingerprint_config ?? {};
+    const requested = requestedChromeVersion(fp);
+
+    const create = async (version, source) => {
+      const settings = readKernelSettings(this.cfg.kernelSettingsFile);
+      body.fingerprint_config = pinChromeVersion(fp, version, settings.versions.map((v) => v.version), source);
+      await this.assertChromeKernelDownloaded(version);
+      return this.call('create-browser', body);
+    };
+
+    if (requested.version) {
+      const created = await create(requested.version, requested.source);
+      return { ...created, chrome_version: requested.version, kernel_pick: 'named' };
+    }
+    if (isTest) {
+      const { next } = this.kernelQuotaStatus();
+      const created = await create(next, 'quota (TEST, not counted)');
+      return { ...created, chrome_version: next, kernel_pick: 'quota-test' };
+    }
+    return withFileLock(`${this.cfg.kernelLedgerFile}.lock`, async () => {
+      const { next } = this.kernelQuotaStatus(); // read inside the lock: another process may just have created one
+      const created = await create(next, 'quota');
+      appendLedger(this.cfg.kernelLedgerFile, { profile_id: created?.profile_id, version: next });
+      return { ...created, chrome_version: next, kernel_pick: 'quota' };
+    });
+  }
+
+  // ---- kernel list (rule 7) -------------------------------------------------
+
+  /**
+   * The kernel list with weights. Defaults (157:5, 156:3, 155:2) until saved once.
+   * @returns {{versions:{version:string, weight:number}[], updated_at:string|null, is_default:boolean}}
+   */
+  getKernelSettings() {
+    return readKernelSettings(this.cfg.kernelSettingsFile);
+  }
+
+  /**
+   * Save the kernel list. Every version must be offered by get-kernel-list AND downloaded, with a
+   * whole-number weight above 0; a version without a weight is not allowed, leave it out instead.
+   * Saving a different list restarts the quota count.
+   * @param {{versions:{version:string, weight:number}[]}} settings
+   * @throws {KernelVersionError} .code EMPTY | BAD_VERSION | DUPLICATE | BAD_WEIGHT | NOT_LISTED | NOT_DOWNLOADED, .version
+   */
+  async saveKernelSettings({ versions } = {}) {
+    const clean = validateKernelVersions(versions, await this.chromeKernels({ refresh: true }));
+    return writeKernelSettings(this.cfg.kernelSettingsFile, clean);
+  }
+
+  /**
+   * Where the quota stands (read-only, no API call).
+   * @returns {{next:string, cycleSize:number, position:number, used:Record<string,number>,
+   *            versions:{version:string, weight:number}[], counted:number}}
+   *   next = version the next new profile gets; used = per version, in the current block of cycleSize;
+   *   counted = new profiles recorded since the list was last saved
+   */
+  kernelQuotaStatus() {
+    const settings = readKernelSettings(this.cfg.kernelSettingsFile);
+    const history = readLedgerVersions(this.cfg.kernelLedgerFile, settings.updated_at);
+    return { ...pickByQuota(settings.versions, history), versions: settings.versions, counted: history.length };
+  }
+
+  /**
+   * get-kernel-list for Chrome, cached for 10 minutes.
+   * @returns {Promise<{kernel_type:string, kernel:string, is_downloaded:boolean}[]>}
+   */
+  async chromeKernels({ refresh = false } = {}) {
+    if (refresh || !this.kernelCache || Date.now() - this.kernelCache.at > KERNEL_LIST_TTL_MS) {
+      const data = await this.call('get-kernel-list', { kernel_type: 'Chrome' });
+      this.kernelCache = { at: Date.now(), list: data?.list ?? [] };
+    }
+    return this.kernelCache.list;
+  }
+
+  /** Throws when AdsPower has not downloaded Chrome `version`. Never downloads it. */
+  async assertChromeKernelDownloaded(version) {
+    if (isChromeDownloaded(await this.chromeKernels(), version)) return;
+    if (isChromeDownloaded(await this.chromeKernels({ refresh: true }), version)) return;
+    throw new KernelVersionError(`Chrome kernel ${version} is not downloaded in AdsPower (get-kernel-list). Download it in AdsPower first; this tool does not download kernels.`);
+  }
+
+  /**
+   * Proxy params for a TEST profile: `{ proxyid }` from ADS_TEST_PROXY_IDS (saved proxies not used
+   * by any profile). Throws when none is configured, so tests never fall back to the real IP.
+   * @param {number} [index] which configured id (default 0)
+   */
+  testProxy(index = 0) {
+    const ids = this.cfg.testProxyIds;
+    if (!ids.length) {
+      throw new Error('ADS_TEST_PROXY_IDS is empty: set 1-2 free saved proxy ids in .env (see scripts/adspower-free-proxies.mjs). Browser tests do not run without a proxy.');
+    }
+    return { proxyid: ids[index % ids.length] };
+  }
+
+  /**
+   * Update fields of a profile (profile_id required).
+   * With fingerprint_config, the CLI would set browser_kernel_config to "latest" when it is missing,
+   * changing the kernel of an existing profile. So UA and kernel are matched here as in
+   * createProfile, without a default version: when the update names no version (no ua, no
+   * random_ua, no kernel version), the profile's current UA is read and kept, and the kernel follows it.
+   */
+  async updateProfile(profileId, fields = {}) {
+    const body = { ...fields, profile_id: profileId };
+    if (fields.fingerprint_config) {
+      let fp = fields.fingerprint_config;
+      if (!fp.ua && !fp.random_ua) {
+        const current = await this.getUAString(profileId);
+        if (!current) throw new KernelVersionError(`updateProfile: cannot read the current UA of ${profileId} to keep the kernel matched`);
+        fp = { ...fp, ua: current };
+      }
+      const { version, source } = requestedChromeVersion(fp);
+      if (!version) throw new KernelVersionError('updateProfile: no Chrome version in fingerprint_config', { code: 'NO_VERSION' });
+      const allowed = this.getKernelSettings().versions.map((v) => v.version);
+      body.fingerprint_config = pinChromeVersion(fp, version, allowed, source);
+      await this.assertChromeKernelDownloaded(version);
+    }
+    return this.call('update-browser', body);
+  }
+
+  /** Delete profiles (they go to the recycle bin for 30 days). No safety check: see deleteTestProfiles. */
+  async deleteProfiles(profileIds) {
+    const ids = [].concat(profileIds);
+    return this.call('delete-browser', { profile_id: ids });
+  }
+
+  /** Delete only profiles whose current name starts with TEST_PREFIX. Throws before deleting anything otherwise. */
+  async deleteTestProfiles(profileIds) {
+    const ids = [].concat(profileIds);
+    const found = await this.listProfiles({ profile_id: ids });
+    const bad = ids.filter((id) => !found.some((p) => p.profile_id === id && String(p.name).startsWith(TEST_PREFIX)));
+    if (bad.length) throw new Error(`Refusing to delete: not test profiles (or not found): ${bad.join(', ')}`);
+    return this.deleteProfiles(ids);
+  }
+
+  // ---- open / close ---------------------------------------------------------
+
+  /**
+   * Open a profile's browser.
+   * @param {string} profileId
+   * @param {object} [options] headless, launch_args, ip_tab, proxy_detection, last_opened_tabs, cdp_mask, delete_cache, ...
+   * @returns {Promise<{ws:string, selenium:string, debugPort:string, webdriver:string, raw:object}>}
+   *          ws = CDP websocket for Puppeteer (connect) / Playwright (connectOverCDP)
+   */
+  async openProfile(profileId, options = {}) {
+    // headless defaults to this.cfg.headless ("1" = hidden, from ADS_HEADLESS); options.headless wins.
+    const data = await this.call('open-browser', { headless: this.cfg.headless, ...options, profile_id: profileId });
+    return {
+      ws: data?.ws?.puppeteer,
+      selenium: data?.ws?.selenium,
+      debugPort: data?.debug_port,
+      webdriver: data?.webdriver,
+      raw: data,
+    };
+  }
+
+  async closeProfile(profileId) {
+    return this.call('close-browser', { profile_id: profileId });
+  }
+
+  /** @returns {Promise<{active:boolean, raw:object}>} */
+  async getActive(profileId) {
+    const data = await this.call('get-browser-active', { profile_id: profileId });
+    return { active: data?.status === 'Active', raw: data };
+  }
+
+  /**
+   * Close a profile and check with get-browser-active that it really is Inactive
+   * (polls every 1 s up to `timeoutMs`). A close error is ignored only when the profile
+   * turns out to be Inactive anyway (e.g. "Profile is not open").
+   * Measured 2026-11-14: close-browser often returns while the profile is still Active for
+   * several more seconds (up to ~6 s), so do not read cookies or reopen right after closeProfile().
+   * @returns {Promise<{alreadyClosed:boolean, waitedMs:number}>} waitedMs = time from close-browser returning to Inactive
+   * @throws when the profile is still Active
+   */
+  async closeAndConfirm(profileId, { timeoutMs = 15_000 } = {}) {
+    let closeError = null;
+    try {
+      await this.closeProfile(profileId);
+    } catch (err) {
+      closeError = err;
+    }
+    const closedAt = Date.now();
+    const deadline = closedAt + timeoutMs;
+    for (;;) {
+      const { active } = await this.getActive(profileId);
+      if (!active) return { alreadyClosed: Boolean(closeError), waitedMs: Date.now() - closedAt };
+      if (Date.now() >= deadline) {
+        const why = closeError ? `close-browser failed (${closeError.message})` : `still Active ${timeoutMs} ms after close-browser`;
+        const err = new Error(`Profile ${profileId} is still open: ${why}`);
+        err.profileId = profileId;
+        err.cause = closeError ?? undefined;
+        throw err;
+      }
+      await sleep(1000);
+    }
+  }
+
+  /**
+   * Open, run fn(session), always close and confirm it closed.
+   * - fn throws: that error is rethrown unchanged; a close failure is logged (console.warn,
+   *   with the profile id) and attached as err.closeError.
+   * - fn succeeds but the profile cannot be closed: the close error is thrown.
+   */
+  async withProfile(profileId, fn, options = {}) {
+    const session = await this.openProfile(profileId, options);
+    let result;
+    let fnError = null;
+    try {
+      result = await fn(session);
+    } catch (err) {
+      fnError = err;
+    }
+    let closeError = null;
+    try {
+      await this.closeAndConfirm(profileId);
+    } catch (err) {
+      closeError = err;
+    }
+    if (fnError) {
+      if (closeError) {
+        console.warn(`[adspower] withProfile: ${closeError.message}`);
+        if (fnError && typeof fnError === 'object') fnError.closeError = closeError;
+      }
+      throw fnError;
+    }
+    if (closeError) throw closeError;
+    return result;
+  }
+
+  // ---- cookies / UA / config ------------------------------------------------
+
+  /**
+   * Cookies stored for a profile (read from AdsPower, the browser does not need to be open).
+   * Measured 2026-11-14: the API returns { cookies: "<JSON string>" }; items have
+   * domain, expires, httpOnly, name, path, sameSite, secure, session, value.
+   * @returns {Promise<object[]>}
+   */
+  async getCookies(profileId) {
+    const data = await this.call('get-profile-cookies', { profile_id: profileId });
+    let cookies = data?.cookies ?? data?.list ?? data;
+    if (typeof cookies === 'string') cookies = cookies.trim() ? JSON.parse(cookies) : [];
+    if (!Array.isArray(cookies)) throw new Error(`Unexpected get-profile-cookies shape: ${typeof cookies}`);
+    return cookies;
+  }
+
+  /** Raw get-profile-ua response for up to 10 profiles. */
+  async getUA(profileIds) {
+    return this.call('get-profile-ua', { profile_id: [].concat(profileIds) });
+  }
+
+  /** User-Agent string for one profile, or null. */
+  async getUAString(profileId) {
+    const data = await this.getUA(profileId);
+    const items = Array.isArray(data) ? data : (data?.list ?? []);
+    const hit = items.find((x) => x.profile_id === profileId) ?? items[0];
+    return hit?.ua ?? null;
+  }
+
+  /**
+   * What AdsPower reports about a profile's setup.
+   * fingerprint_config / user_proxy_config are null when the list endpoint does not return them.
+   */
+  async getProfileConfig(profileId) {
+    const profile = await this.getProfile(profileId);
+    if (!profile) throw new Error(`Profile not found: ${profileId}`);
+    const ua = await this.getUAString(profileId);
+    return {
+      profile,
+      fingerprint_config: profile.fingerprint_config ?? null,
+      user_proxy_config: profile.user_proxy_config ?? null,
+      ua,
+    };
+  }
+}
