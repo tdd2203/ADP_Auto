@@ -121,78 +121,57 @@ function fillScript(selector, value) {
   })()`;
 }
 
-// ---- link extraction ------------------------------------------------------
-
-const LINK_EXTRACTORS = {
-  'claude.ai': (html) => {
-    // Claude.ai verification emails contain a link back to claude.ai
-    const match = html.match(/https:\/\/claude\.ai\/api\/[^\s"'<>]+/);
-    if (match) return match[0].replace(/&amp;/g, '&');
-    const fallback = html.match(/href=["'](https:\/\/claude\.ai\/[^\s"'<>]+)["']/);
-    if (fallback) return fallback[1].replace(/&amp;/g, '&');
-    return null;
-  },
-};
+// ---- verification email (mail API long-poll) ------------------------------
 
 /**
- * Snapshot the inbox: the set of message uids that exist right now.
- * Call this BEFORE triggering the verification email so the email that
- * arrives afterwards is correctly recognized as new (even if a captcha
- * delays us and the email lands while we are still on the captcha).
- */
-export async function snapshotInbox(mail, email) {
-  const res = await mail.getMessages(email);
-  return new Set((res.messages ?? []).map((m) => m.uid));
-}
-
-/**
- * Extract the login link from a message object: prefer the structured
- * `login_url` field (the exact link inside the message), fall back to
- * parsing the message body HTML.
- */
-async function extractLink(mail, email, msg, site) {
-  if (msg.login_url && /claude\.ai/.test(msg.login_url)) {
-    return msg.login_url.replace(/&amp;/g, '&');
-  }
-  const extractor = LINK_EXTRACTORS[site];
-  if (!extractor) return null;
-  const full = await mail.getMessage(email, msg.uid);
-  return extractor(full.body_html ?? full.body_text ?? '');
-}
-
-/**
- * Poll the email inbox for a NEW verification message and return its login link.
- * The link string is copied from the message; the caller navigates to it in the
- * AdsPower browser (never opened on the mail server's web page).
+ * Wait for Anthropic's magic-link email through the mail API's long-poll
+ * endpoint (/messages/latest) and return the magic-link URL copied from the
+ * message. The caller navigates to it in the AdsPower browser — the link is
+ * never opened on the mail server's own web page.
+ *
+ * Filters (measured by the email-API session 2026-11-15): sender_contains=anthropic
+ * + link_host=claude.ai + link_path=/magic-link. link_host alone also matches a
+ * "Standalone Claude Design" promo (claude.ai/design); link_path=/magic-link
+ * excludes it. `since` (taken just before the email is triggered) makes the server
+ * return only messages that arrive from here on, even if a captcha delayed us.
+ *
+ * Transient network / 5xx errors are retried until the deadline instead of
+ * failing the whole login on the first hiccup. The URL is never logged: the part
+ * after '#' is a one-time token.
  * @param {import('../refresh/email-client.js').EmailClient} mail
- * @param {string} email     mailbox address
- * @param {string} site      e.g. "claude.ai"
- * @param {object} opts
- * @param {Set<string>} opts.knownUids  uids that existed before the email was triggered
- * @returns {Promise<string>} the verification URL
+ * @param {string} email
+ * @param {{ since?:string, timeoutMs?:number, log?:Function }} opts
+ * @returns {Promise<string>} the magic-link URL
  */
-export async function waitForLoginLink(mail, email, site, { knownUids, timeoutMs = 120_000, log = console.log } = {}) {
-  // If no pre-submit snapshot was given, take one now (less reliable under captcha delays).
-  if (!knownUids) knownUids = await snapshotInbox(mail, email);
-  log(`  waiting for new verification email (${knownUids.size} message(s) already in inbox)`);
-
+async function waitForMagicLink(mail, email, { since, timeoutMs = 120_000, log = console.log } = {}) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    await sleep(5000);
-    const now = await mail.getMessages(email);
-    const fresh = (now.messages ?? []).filter((m) => !knownUids.has(m.uid));
-
-    for (const msg of fresh) {
-      const link = await extractLink(mail, email, msg, site);
+    const wait = Math.min(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)), 120);
+    try {
+      const res = await mail.latestMessage(email, {
+        since,
+        senderContains: 'anthropic',
+        linkHost: 'claude.ai',
+        linkPath: '/magic-link',
+        wait,
+      });
+      const msg = res?.message;
+      const link = msg && (msg.links?.[0]?.url || msg.login_url);
       if (link) {
-        log(`  found login link in new email from ${msg.sender}`);
+        log(`  found login link in email from ${msg.sender}`);
         return link;
       }
+      // found:false after the server held `wait`s — loop and poll again.
+    } catch (err) {
+      // A 4xx (bad mailbox / key / params) won't fix itself — fail fast. Only transient
+      // network errors and 5xx (no status, or >= 500) are worth retrying until the deadline.
+      if (err?.status >= 400 && err?.status < 500) throw err;
+      const left = Math.round((deadline - Date.now()) / 1000);
+      if (left > 0) log(`  verification email poll retrying (${left}s left): ${err.message}`);
+      await sleep(2000);
     }
-    const left = Math.round((deadline - Date.now()) / 1000);
-    if (left > 0) log(`  no new verification email yet (${left}s left)`);
   }
-  throw new Error(`No new verification email with a login link received within ${Math.round(timeoutMs / 1000)}s`);
+  throw new Error(`No Anthropic magic-link email received within ${Math.round(timeoutMs / 1000)}s`);
 }
 
 // ---- claude.ai handler ---------------------------------------------------
@@ -273,11 +252,6 @@ async function typeEmailReliably(tab, email, log) {
 }
 
 async function loginClaudeAi(tab, { email, mail, log }) {
-  // 0. Snapshot the inbox BEFORE triggering the email, so the verification
-  //    message is recognized as new even if a captcha delays us for minutes.
-  const knownUids = await snapshotInbox(mail, email);
-  log(`  inbox snapshot: ${knownUids.size} existing message(s)`);
-
   // 1. Type the email and verify it landed (retries on focus loss)
   log('  typing email (human-like, verified)');
   await typeEmailReliably(tab, email, log);
@@ -289,7 +263,10 @@ async function loginClaudeAi(tab, { email, mail, log }) {
     await typeEmailReliably(tab, email, log);
   }
 
-  // 3. Click "Continue with email" / "Tiếp tục bằng email" (page may be localized)
+  // 3. Mark the moment just before we trigger the email (5s of slack covers a
+  //    captcha delay and this machine's small clock skew), then click
+  //    "Continue with email" / "Tiếp tục bằng email" (page may be localized).
+  const since = new Date(Date.now() - 5000).toISOString();
   log('  clicking Continue with email');
   await tab.run(`(async () => {
     const btn = [...document.querySelectorAll('button')]
@@ -302,9 +279,10 @@ async function loginClaudeAi(tab, { email, mail, log }) {
   // 4. Handle captcha after submit (manual solve if a visual challenge appears)
   await handleCaptcha(tab, { log, label: 'login captcha' });
 
-  // 5. Wait for the NEW verification email and copy its login link
+  // 5. Wait for the verification email via the mail API long-poll. If it already
+  //    arrived while the captcha was being solved, latestMessage returns at once.
   log('  waiting for verification email from Anthropic');
-  const link = await waitForLoginLink(mail, email, 'claude.ai', { knownUids, timeoutMs: 120_000, log });
+  const link = await waitForMagicLink(mail, email, { since, timeoutMs: 120_000, log });
 
   // 6. Open the login link in a fresh tab of this same profile. A new tab avoids
   //    the login page's beforeunload ("Leave site?") dialog that hangs a same-tab
