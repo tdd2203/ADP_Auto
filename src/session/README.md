@@ -23,7 +23,7 @@ Cổng và key đọc từ `.env` (`ADS_PORT`, `ADS_API_KEY`). Mặc định m�
 | `export <profile_id>` | Lưu cookie + UA + proxy (+ fingerprint nếu `--measure`) vào `data/bundles/`. Chỉ đọc, trừ lần `--measure` mở/đóng profile một lần | `--measure` `--show` `--out <file>` |
 | `inspect <bundle.json>` | Tóm tắt một bundle, không lộ bí mật; kiểm luật 7 lại theo cài đặt nhân hiện tại | `--site <host>` |
 | `import <bundle.json>` | Luôn dựng profile **mới** từ bundle | `--test` `--name N` `--group G` |
-| `retire <profile_id> --yes` | Export + sao lưu thư mục dữ liệu, **rồi xóa** profile (vào thùng rác 30 ngày). Thiếu `--yes` thì từ chối | `--no-measure` `--no-cache` `--show` |
+| `retire <profile_id> --yes` | Export (đo fingerprint, đọc số nhiễu) + sao lưu thư mục dữ liệu, đọc lại cả hai, **rồi xóa** profile (vào thùng rác 30 ngày). Thiếu `--yes` thì từ chối; `--no-measure` / `--no-cache` bị từ chối | `--show` |
 | `restore <bundle.json>` | Đem lại: thử **thùng rác trước** (cùng profile, fingerprint y hệt), hết hạn thì dựng lại từ bundle | `--recreate` `--test` `--name N` `--group G` `--no-cache` |
 | `verify <profile_id> --site <host>` | Mở profile, kiểm còn đăng nhập không. Báo **tên** cookie và mã HTTP, không báo giá trị | `--show` `--headless` |
 
@@ -31,8 +31,15 @@ Cổng và key đọc từ `.env` (`ADS_PORT`, `ADS_API_KEY`). Mặc định m�
 
 ## retire → restore
 
-- **retire** (`lifecycle.js`): ghi hết ra đĩa **trước khi** xóa; `deleted_at` đóng dấu sau khi xóa. Từ chối nếu luật 7 không dựng lại được (xem dưới), và không xóa khi profile đang mở. Đây là xóa profile **thật** — người gọi phải có xác nhận của chủ dự án (luật 1).
-- **restore** (`lifecycle.js`): nếu profile còn trong thùng rác → `restore-recycle-bin` (giữ nguyên `profile_id`, fingerprint y hệt) rồi chép lại thư mục dữ liệu. Nếu đã hết 30 ngày (hoặc `--recreate`) → `importBundle` dựng profile mới; thiếu bản sao lưu cache thì localStorage/IndexedDB không về (đã bị `delete-browser` xóa).
+- **retire** (`lifecycle.js`) là **cửa duy nhất** xóa profile thật (luật 1, chủ dự án duyệt 2026-11-15): chạy theo lệnh, không hỏi lại từng lần, nên nó chỉ xóa khi đường quay lại đã nằm trên đĩa và đã được kiểm. Thứ tự: export có đo fingerprint và đọc bốn số nhiễu → sao lưu thư mục dữ liệu → lưu bundle → `checkRetireBundle` đọc lại từ đĩa → xóa → đóng dấu `deleted_at` và `retire_check`. `checkRetireBundle` đòi:
+  - bundle đọc lại được, đúng `profile_id`;
+  - cookie trong bundle **đúng bằng** cookie AdsPower đang giữ (so khóa và giá trị, không in giá trị);
+  - luật 7 không có `problem` và nhân đã tải; `Last Version` đã ghi;
+  - có proxy; fingerprint đã đo; đủ bốn số nhiễu (`canvas_id`, `webgl_image_id`, `audio_id`, `client_rects_id`);
+  - bản sao lưu cache đọc lại được, đủ số file và byte như bundle ghi, và **từng file** khớp nội dung với thư mục gốc (trừ các thư mục cache Chrome tự dựng); `Last Version` trong bản sao lưu bằng bản đã ghi.
+
+  Bước nào trượt thì ném `RetireRefused` (`Retire of <id> stopped, nothing was deleted: ...`) và **không xóa**; người gọi dừng và báo, không tìm đường xóa khác. Profile đang mở thì không xóa (kiểm trước khi export, trước khi sao lưu và ngay trước khi xóa). Lệnh xóa gửi kèm `{ retire: { bundleFile } }` để lớp bọc biết lệnh xóa đến từ đây.
+- **restore** (`lifecycle.js`): nếu profile còn trong thùng rác → `restore-recycle-bin` (giữ nguyên `profile_id`, fingerprint y hệt) rồi chép lại thư mục dữ liệu. Nếu đã hết 30 ngày (hoặc `--recreate`) → `importBundle` dựng profile mới (đặt chế độ audio theo gốc, ghi số nhiễu), mở mồi một lần, rồi chép thư mục dữ liệu trừ file trình khởi chạy (xem dưới). Thiếu bản sao lưu cache thì localStorage/IndexedDB không về (đã bị `delete-browser` xóa).
 
 ## Luật 7 — bản Chrome khi dựng lại (`kernelCheck` trong `export.js`)
 
@@ -40,7 +47,28 @@ Profile dựng lại dùng **đúng bản của profile gốc**: UA = nhân = b�
 
 ## Dựng lại được gì, không được gì
 
-Giống: cookie, UA, proxy, và — khi có `--measure` — WebGL vendor/renderer, `hardwareConcurrency`, `deviceMemory`. Không chép được (seed/giá trị mới sau khi dựng lại, `fingerprint.js`): seed nhiễu canvas, ảnh WebGL, audio; danh sách giọng đọc; `userAgentData.platformVersion` (không có trường API, suy từ UA). Chỉ **khôi phục từ thùng rác** mới cho fingerprint y hệt. Kết quả đo đầu-cuối đầy đủ: mục *"Kết quả chạy đầu-cuối"* trong [../adspower/README.md](../adspower/README.md).
+Giống: cookie, UA, proxy, và — khi có `--measure` — WebGL vendor/renderer, `hardwareConcurrency`, `deviceMemory`, cùng bốn số nhiễu (`bundle.noise`, đọc bằng `ads.readNoiseSeeds` khi đo, ghi bằng `ads.writeNoiseSeeds` ngay sau khi tạo). Không chép được: danh sách giọng đọc; `userAgentData.platformVersion` (không có trường API, suy từ UA). **Khôi phục từ thùng rác** cho fingerprint y hệt.
+
+**Dựng lại giữ được cả số nhiễu lẫn thư mục dữ liệu** nhờ một lần "mở mồi" (`restoreProfile` → `restoreCacheIntoNew` trong `cache.js`):
+1. tạo profile, ghi số nhiễu;
+2. mở một lần (ẩn, không tab) khi chưa có thư mục dữ liệu, để AdsPower tự dựng thư mục của profile mới;
+3. xóa những gì lần mở đó ghi, trừ file của trình khởi chạy AdsPower;
+4. chép bản sao lưu vào, **trừ** file trình khởi chạy của gốc (`isLauncherFile`): `<hex32>`, `<hex32>_Other`, `<hex32>.ico`, `sf_*.txt`, `*_updated_time`, `lockfile`, `DevToolsActivePort`, `BrowserMessage`. Theo phiên API, đây là các file StaticConfig / DynamicConfig / WebGLFP / CookiesFile / CustomIcon mà AdsPower ghi mỗi lần mở.
+
+Đo 2026-11-15 (TEST, Chrome 156, ẩn, proxy thử, nhiễu audio bật): bản dựng lại khớp gốc ở canvas, ảnh WebGL, audio, WebGL, CPU, RAM, màn hình và font; bốn số nhiễu khớp; localStorage ghi ở gốc còn nguyên; cookie đủ. Chỉ lệch `uaData` (platformVersion) và danh sách giọng đọc. Mới đo một lần, trên một bản nhân, ở chế độ ẩn.
+
+Các cách đã thử trước khi ra cách trên (mỗi dòng là một profile thử dựng lại từ cùng một gói):
+
+| Cách dựng lại | canvas | ảnh WebGL | audio* |
+|---|---|---|---|
+| ghi số nhiễu, **không** chép thư mục dữ liệu (đo 3 lần mở) | khớp | khớp | khớp |
+| ghi số nhiễu, chép thư mục trước lần mở đầu (cách cũ) | **lệch** | **lệch** | khớp |
+| ghi số nhiễu, chỉ tạo `Default/` rỗng hoặc chỉ chép `Last Version` | **lệch** | **lệch** | khớp |
+| mở một lần, giữ file riêng của AdsPower (tên dạng hex, `sf_*`, `*_updated_time`), chép phần còn lại | khớp | khớp | **lệch** |
+
+\* Profile gốc của các lần thử này **tắt nhiễu audio** (không có `audio_id`). Khi tắt, mọi profile có cùng một hash audio, nên "khớp" ở cột này không chứng minh gì. Dòng cuối "lệch" là vì profile dựng lại bị bật audio theo mặc định mới của `createProfile`; giờ `importBundle` đặt `audio: '0'` cho trường hợp này.
+
+**Chế độ nhiễu audio** (phiên API và phiên nhiễu đo 2026-11-15): profile chỉ có `audio_id` khi được tạo với `audio: '1'`, không phụ thuộc bản nhân. `createProfile` giờ mặc định `audio: '1'`. Vì vậy `importBundle` đặt `audio` theo gốc (`audioModeForSeeds`): gốc có `audio_id` thì `'1'` rồi ghi số; gốc không có thì `'0'`, nếu không bản dựng lại sẽ có nhiễu audio mà gốc không có. Chỉ audio được suy như vậy; với canvas / ảnh WebGL / ClientRects, "số null = tắt chế độ" chưa đo. `compare` ghi audio vào `weak` khi gốc tắt audio. Hash ClientRects giống nhau ở mọi profile, nên `client_rects_id` vẫn chưa chứng minh có tác dụng. Kết quả đo đầu-cuối đầy đủ: mục *"Kết quả chạy đầu-cuối"* trong [../adspower/README.md](../adspower/README.md).
 
 ## File
 
@@ -61,7 +89,7 @@ Giống: cookie, UA, proxy, và — khi có `--measure` — WebGL vendor/rendere
 
 - Bundle chứa cookie đăng nhập và mật khẩu proxy → nằm trong `data/bundles/` (đã git-ignore), **không in ra**. `inspect`/`export` chỉ in tóm tắt, không có giá trị cookie.
 - `checkStoredCookies`, `summarizeCookies`, `verify` chỉ báo **tên/khóa** cookie, không bao giờ báo giá trị.
-- `retire` xóa profile thật → cần xác nhận của chủ dự án cho đúng profile đó (luật 1). CLI bắt `--yes`.
+- `retire` là cửa duy nhất xóa profile thật (luật 1); nó tự kiểm gói và bản sao lưu trước khi xóa. CLI vẫn bắt `--yes`. Khi thử code: chỉ dùng profile `TEST-`.
 
 ## Đã thử / chưa thử (theo chú thích trong mã)
 

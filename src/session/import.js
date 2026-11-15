@@ -2,7 +2,8 @@
 import { TEST_PREFIX } from '../adspower/index.js';
 import { toImportCookies, parseExportedCookies } from './cookies.js';
 import { validateBundle } from './bundle.js';
-import { kernelCheck, allowedKernels } from './export.js';
+import { kernelCheck, allowedKernels, proxyProblem } from './export.js';
+import { canCopySeeds, writeSeeds } from './fingerprint.js';
 
 /**
  * Rule 7 (CLAUDE.md): kernel for a profile recreated from this bundle = the source's own version, or throw.
@@ -20,6 +21,19 @@ export function kernelForBundle(bundle, allowed) {
 }
 
 /**
+ * fingerprint_config.audio for a profile recreated from these seeds, or undefined (bundle without seeds).
+ * Measured by the noise / API sessions 2026-11-15: a profile has an audio_id only when it was created with
+ * audio:'1', and with audio noise off every profile has the same audio hash. createProfile now defaults
+ * audio to '1', so a source WITHOUT audio_id must be recreated with audio:'0' (else the copy gets audio
+ * noise the source never had), and one with audio_id with audio:'1' (then writeNoiseSeeds sets the value).
+ * Only audio is mapped: for canvas / webgl image / client rects "null seed = mode off" was not measured.
+ */
+export function audioModeForSeeds(seeds) {
+  if (!seeds || !('audio_id' in seeds)) return undefined;
+  return seeds.audio_id === null ? '0' : '1';
+}
+
+/**
  * @param {import('../adspower/index.js').AdsPower} ads
  * @param {import('./bundle.js').Bundle} bundle
  * @param {object} [options]
@@ -33,6 +47,13 @@ export async function importBundle(ads, bundle, options = {}) {
   validateBundle(bundle);
   // Named version: createProfile pins UA = kernel to it and does not count it in the new-profile quota.
   const kernel = kernelForBundle(bundle, allowedKernels(ads)); // throws before anything is created
+  // Proxy is mandatory (owner's rule): a real import uses the source's proxy and stops when it has none.
+  const proxy = options.test ? null : proxyProblem(bundle.config.user_proxy_config);
+  if (proxy) throw new Error(`Not creating a profile from bundle of ${bundle.source.profile_id}: ${proxy}.`);
+  const seeds = bundle.noise?.seeds ?? null;
+  if (seeds && !canCopySeeds(ads)) {
+    throw new Error('The bundle carries noise seeds but the wrapper cannot write them (writeNoiseSeeds missing). Nothing was created.');
+  }
   const cookies = toImportCookies(bundle.cookies);
   const baseName = options.name ?? bundle.source.name ?? '';
   // Add the test prefix once: a bundle exported from a TEST profile already carries it.
@@ -50,18 +71,36 @@ export async function importBundle(ads, bundle, options = {}) {
     // they get a shared test proxy (ADS_TEST_PROXY_IDS). Real imports keep the source's proxy.
     ...(options.test
       ? ads.testProxy()
-      : { user_proxy_config: bundle.config.user_proxy_config ?? { proxy_soft: 'no_proxy' } }),
+      : { user_proxy_config: bundle.config.user_proxy_config }), // checked above: never no_proxy
     // UA and kernel always passed explicitly and on the same major version (rule 7): never "latest".
-    fingerprint_config: { ...(bundle.config.fingerprint_config ?? {}), ua: bundle.config.ua, browser_kernel_config: kernel },
+    // audio: same noise mode as the source (see audioModeForSeeds); left to the wrapper default without seeds.
+    fingerprint_config: {
+      ...(bundle.config.fingerprint_config ?? {}),
+      ua: bundle.config.ua,
+      browser_kernel_config: kernel,
+      ...(audioModeForSeeds(seeds) ? { audio: audioModeForSeeds(seeds) } : {}),
+    },
   };
   if (cookies.length) params.cookie = JSON.stringify(cookies);
 
   const created = await ads.createProfile(params);
+  // Noise seeds are ignored by create: written right after it, before the profile is ever opened.
+  // A failure leaves the profile in place (it may be a real one) and is reported, not hidden.
+  let noiseSeeds = null;
+  if (seeds) {
+    try {
+      await writeSeeds(ads, created.profile_id, seeds);
+      noiseSeeds = { written: true };
+    } catch (err) {
+      noiseSeeds = { written: false, error: err.message };
+    }
+  }
   const cookieCheck = await checkStoredCookies(ads, created.profile_id, cookies);
   return {
     profile_id: created.profile_id, profile_no: created.profile_no, name,
     kernel: created.chrome_version ?? kernel.version,
     kernel_pick: created.kernel_pick ?? null, // 'named' expected: a recreate never takes the new-profile quota
+    noiseSeeds,
     cookieCount: cookies.length, cookieCheck,
   };
 }

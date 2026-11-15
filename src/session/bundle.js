@@ -22,7 +22,11 @@ export const BUNDLE_DIR = path.join(PROJECT_ROOT, 'data', 'bundles');
  *   kernel: rule-7 check at export (see kernelCheck in export.js)
  * @property {object|null} storage localStorage per origin (layer 3), null when not exported
  * @property {{measured:object, gaps:string[]}|null} [fingerprint] in-browser measurement (export --measure)
+ * @property {{seeds:object, read_at:string}|null} [noise] noise seeds of the source (canvas, webgl image,
+ *   audio, client rects), read during export --measure; written into a recreated profile by importBundle
  * @property {string} [deleted_at] ISO time the tool deleted the source profile (retire)
+ * @property {{checked_at:string, cookies:number, cache:{files:number, bytes:number}, kernel:string}} [retire_check]
+ *           what retire read back from disk before it deleted the profile (checkRetireBundle in lifecycle.js)
  * @property {{backup_dir:string, folder:string, bytes:number, files:number, backed_up_at:string}} [cache]
  *           copy of the profile's browser data folder (retire), see cache.js
  */

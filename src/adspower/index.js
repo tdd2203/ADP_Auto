@@ -3,13 +3,16 @@
 //   import { AdsPower } from './src/adspower/index.js';
 //   const ads = new AdsPower();            // reads ADS_PORT / ADS_API_KEY from .env
 //   const { ws } = await ads.openProfile(id);
-import { loadConfig } from './config.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { loadConfig, PROJECT_ROOT } from './config.js';
 import { runCli, AdsCliError } from './runner.js';
 import { createLimiter } from './limiter.js';
 import { requestedChromeVersion, pinChromeVersion, pickByShare, shareStatus, isChromeDownloaded, KernelVersionError } from './kernel.js';
 import {
   readKernelSettings, writeKernelSettings, validateKernelVersions, readLedgerVersions, appendLedger, withFileLock,
 } from './kernel-settings.js';
+import { readSeedsFromProcess, seedsForWrite } from './noise.js';
 
 export { AdsCliError, KernelVersionError };
 export { PROJECT_ROOT } from './config.js';
@@ -24,6 +27,37 @@ const SLOW_COMMANDS = new Set(['get-browser-list', 'get-group-list', 'get-profil
 const RATE_LIMIT_MSG = /too many request|rate limit|频繁/i;
 const KERNEL_LIST_TTL_MS = 10 * 60_000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function refuseDelete(why) {
+  const err = new Error(`Refusing to delete: ${why}`);
+  err.code = 'DELETE_REFUSED';
+  return err;
+}
+
+/**
+ * Retire delete: the bundle must be on disk under data/bundles/, be this profile's, not already used
+ * for a delete (no deleted_at), and have its browser-data backup folder.
+ */
+function checkRetireBundle(ids, retire) {
+  if (ids.length !== 1) throw refuseDelete(`retire deletes exactly one profile, got ${ids.length}`);
+  const [id] = ids;
+  const file = retire?.bundleFile;
+  if (typeof file !== 'string' || !file) throw refuseDelete('retire needs { bundleFile }');
+  const bundleDir = path.join(PROJECT_ROOT, 'data', 'bundles') + path.sep;
+  const abs = path.resolve(PROJECT_ROOT, file);
+  if (!abs.toLowerCase().startsWith(bundleDir.toLowerCase())) throw refuseDelete(`retire bundle is not under data/bundles/: ${file}`);
+  if (!fs.existsSync(abs)) throw refuseDelete(`retire bundle not found: ${file}`);
+  let bundle;
+  try {
+    bundle = JSON.parse(fs.readFileSync(abs, 'utf8'));
+  } catch {
+    throw refuseDelete(`retire bundle is not valid JSON: ${file}`);
+  }
+  if (bundle?.source?.profile_id !== id) throw refuseDelete(`retire bundle ${file} is for ${bundle?.source?.profile_id ?? '(none)'}, not ${id}`);
+  if (bundle.deleted_at) throw refuseDelete(`retire bundle ${file} was already used for a delete (deleted_at ${bundle.deleted_at}): retire saves a new bundle each time`);
+  const backup = bundle?.cache?.backup_dir && path.resolve(PROJECT_ROOT, bundle.cache.backup_dir);
+  if (!backup || !fs.existsSync(backup)) throw refuseDelete(`retire bundle ${file} has no browser-data backup on disk`);
+}
 
 export class AdsPower {
   /** @param {Partial<ReturnType<typeof loadConfig>>} [options] */
@@ -123,6 +157,8 @@ export class AdsPower {
    *   a draw too but are not counted.
    * Disagreement, "latest", a version not in the list, or a kernel not downloaded -> throws
    * (KernelVersionError, with .code) before anything is created.
+   * Audio noise: fingerprint_config.audio defaults to '1' (on). Pass audio: '0' to turn it off,
+   * e.g. when recreating a source whose audio_id was null.
    * Note: when fingerprint_config.random_ua.ua_system_version is missing, the CLI fills it
    * with this computer's OS (e.g. "Windows 11") before calling the API.
    * @returns {Promise<{profile_id:string, profile_no:string, chrome_version:string, kernel_pick:'named'|'quota'|'quota-test'}>}
@@ -143,6 +179,9 @@ export class AdsPower {
     const create = async (version, source) => {
       const settings = readKernelSettings(this.cfg.kernelSettingsFile);
       body.fingerprint_config = pinChromeVersion(fp, version, settings.versions.map((v) => v.version), source);
+      // Audio noise on unless the caller says otherwise (owner, 2026-11-15). Without audio: '1'
+      // AdsPower passes no audio seed and every profile has the same audio hash (measured).
+      if (body.fingerprint_config.audio === undefined) body.fingerprint_config.audio = '1';
       await this.assertChromeKernelDownloaded(version);
       return this.call('create-browser', body);
     };
@@ -240,33 +279,47 @@ export class AdsPower {
   }
 
   /**
-   * Update fields of a profile (profile_id required).
-   * With fingerprint_config, the CLI would set browser_kernel_config to "latest" when it is missing,
-   * changing the kernel of an existing profile. So UA and kernel are matched here as in
-   * createProfile, without a default version: when the update names no version (no ua, no
-   * random_ua, no kernel version), the profile's current UA is read and kept, and the kernel follows it.
+   * Update fields of a profile (profile_id required): name, remark, group, proxy, cookie, ...
+   * fingerprint_config is REFUSED. Measured 2026-11-15 (TEST profiles): through the CLI there is no
+   * way to update it and keep rule 7 for Chrome 155-157:
+   *   - without browser_kernel_config the CLI fills version "latest";
+   *   - the CLI schema rejects "155".."157" (accepts up to 144);
+   *   - "ua_auto" is rejected by the update endpoint ("browser_kernel_config->version value error"),
+   *     although create accepts it.
+   * Noise seeds: use writeNoiseSeeds. Anything else in fingerprint_config: recreate the profile.
    */
   async updateProfile(profileId, fields = {}) {
-    const body = { ...fields, profile_id: profileId };
     if (fields.fingerprint_config) {
-      let fp = fields.fingerprint_config;
-      if (!fp.ua && !fp.random_ua) {
-        const current = await this.getUAString(profileId);
-        if (!current) throw new KernelVersionError(`updateProfile: cannot read the current UA of ${profileId} to keep the kernel matched`);
-        fp = { ...fp, ua: current };
-      }
-      const { version, source } = requestedChromeVersion(fp);
-      if (!version) throw new KernelVersionError('updateProfile: no Chrome version in fingerprint_config', { code: 'NO_VERSION' });
-      const allowed = this.getKernelSettings().versions.map((v) => v.version);
-      body.fingerprint_config = pinChromeVersion(fp, version, allowed, source);
-      await this.assertChromeKernelDownloaded(version);
+      throw new KernelVersionError(
+        'updateProfile: fingerprint_config cannot be updated safely through the ads CLI (kernel would become "latest" or the API refuses ua_auto). Use writeNoiseSeeds for noise seeds; recreate the profile for other fingerprint fields.',
+        { code: 'UPDATE_FINGERPRINT_UNSUPPORTED' },
+      );
     }
-    return this.call('update-browser', body);
+    return this.call('update-browser', { ...fields, profile_id: profileId });
   }
 
-  /** Delete profiles (they go to the recycle bin for 30 days). No safety check: see deleteTestProfiles. */
-  async deleteProfiles(profileIds) {
+  /**
+   * Delete profiles (they go to the recycle bin for 30 days). Rule 1 (CLAUDE.md, 2026-11-15):
+   * - without `retire`: only profiles whose current name starts with "TEST-"; anything else, or an
+   *   id not found, refuses the whole batch before deleting.
+   * - with `retire: { bundleFile }`: the ONE way a real profile is deleted, used only by the retire
+   *   flow (src/session/lifecycle.js) after it saved and checked the bundle. Exactly one id. The
+   *   wrapper checks on its own that the bundle file is under data/, belongs to this profile, and
+   *   that its browser-data backup folder exists; otherwise it refuses.
+   * @throws {Error} err.code = 'DELETE_REFUSED'
+   */
+  async deleteProfiles(profileIds, { retire } = {}) {
     const ids = [].concat(profileIds);
+    if (!ids.length) throw refuseDelete('no profile id given');
+    if (retire) {
+      checkRetireBundle(ids, retire);
+      return this.call('delete-browser', { profile_id: ids });
+    }
+    const found = await this.listProfiles({ profile_id: ids });
+    const bad = ids.filter((id) => !found.some((p) => p.profile_id === id && String(p.name).startsWith('TEST-')));
+    if (bad.length) {
+      throw refuseDelete(`not TEST- profiles (or not found): ${bad.join(', ')}. Real profiles are deleted only through retire (rule 1).`);
+    }
     return this.call('delete-browser', { profile_id: ids });
   }
 
@@ -275,8 +328,8 @@ export class AdsPower {
     const ids = [].concat(profileIds);
     const found = await this.listProfiles({ profile_id: ids });
     const bad = ids.filter((id) => !found.some((p) => p.profile_id === id && String(p.name).startsWith(TEST_PREFIX)));
-    if (bad.length) throw new Error(`Refusing to delete: not test profiles (or not found): ${bad.join(', ')}`);
-    return this.deleteProfiles(ids);
+    if (bad.length) throw refuseDelete(`not test profiles (or not found): ${bad.join(', ')}`);
+    return this.call('delete-browser', { profile_id: ids });
   }
 
   // ---- open / close ---------------------------------------------------------
@@ -372,6 +425,68 @@ export class AdsPower {
     }
     if (closeError) throw closeError;
     return result;
+  }
+
+  // ---- noise seeds (canvas / WebGL image / audio / ClientRects) -----------------
+
+  /**
+   * The four noise seeds of a profile, read from its running browser (see noise.js). Windows only.
+   * The profile must be open on this computer; then nothing is opened or closed. If it is not open,
+   * the call throws, unless `open: true`: then it is opened (hidden by default), read and closed.
+   * @param {string} profileId
+   * @param {{open?:boolean, openOptions?:object}} [options]
+   * @returns {Promise<{canvas_id:number|null, webgl_image_id:number|null, audio_id:number|null, client_rects_id:number|null}>}
+   */
+  async readNoiseSeeds(profileId, { open = false, openOptions = {} } = {}) {
+    const { active } = await this.getActive(profileId);
+    if (active) return readSeedsFromProcess(profileId);
+    if (!open) {
+      throw new Error(`readNoiseSeeds: profile ${profileId} is not open. Open it first, or pass { open: true } to open it, read and close it.`);
+    }
+    return this.withProfile(profileId, () => readSeedsFromProcess(profileId), {
+      ip_tab: '0', proxy_detection: '0', last_opened_tabs: '0', ...openOptions,
+    });
+  }
+
+  /**
+   * Write the four noise seeds of a profile (e.g. the source's, onto the profile recreated from it).
+   * The ONLY call that bypasses the `ads` CLI (owner-approved exception, CLAUDE.md): the CLI drops
+   * these fields, and create-browser ignores them, so create first, then call this.
+   * Sends POST /api/v2/browser-profile/update with { profile_id, fingerprint_config: { <seeds> } }
+   * and nothing else (no browser_kernel_config: kernel and UA stay as they are). Goes through the
+   * same rate-limit queue. Takes effect at the next open.
+   * @param {string} profileId
+   * @param {{canvas_id?:number|string, webgl_image_id?:number|string, audio_id?:number|string, client_rects_id?:number|string}} seeds
+   *        null/undefined fields are left out
+   * @returns {Promise<object>} API data
+   */
+  async writeNoiseSeeds(profileId, seeds) {
+    if (!this.cfg.apiKey) throw new Error('ADS_API_KEY is empty. Copy .env.example to .env and fill in the AdsPower API key.');
+    const body = { profile_id: profileId, fingerprint_config: seedsForWrite(seeds) };
+    const command = 'POST /api/v2/browser-profile/update (noise seeds)';
+    for (let attempt = 0; ; attempt++) {
+      const res = await this.schedule(false, async () => {
+        const r = await fetch(`http://127.0.0.1:${this.cfg.port}/api/v2/browser-profile/update`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.cfg.apiKey}` },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(this.cfg.timeoutMs),
+        });
+        const text = await r.text();
+        try {
+          return JSON.parse(text);
+        } catch {
+          return { code: -1, msg: `HTTP ${r.status}, not JSON` };
+        }
+      });
+      if (res?.code === 0) return res.data ?? {};
+      const msg = String(res?.msg ?? 'unknown error');
+      if (attempt < 2 && RATE_LIMIT_MSG.test(msg)) {
+        await sleep(1500 * (attempt + 1));
+        continue;
+      }
+      throw new AdsCliError(command, msg);
+    }
   }
 
   // ---- cookies / UA / config ------------------------------------------------

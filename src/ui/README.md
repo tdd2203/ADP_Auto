@@ -46,7 +46,7 @@ Mỗi **email là một tài khoản**, gắn với tối đa **1 profile** tạ
 
 ### Dữ liệu đi theo email (chủ dự án, 2026-11-15)
 
-- **Gắn email là lúc bắt đầu lưu dữ liệu.** Vừa gắn email cho profile (hoặc tạo profile cho email) là công cụ lưu lần đầu: cookie, UA, proxy và đo fingerprint (mở ẩn khoảng 15 giây; profile đang mở thì lưu chưa kèm fingerprint). Profile thật **chưa gắn email thì không lưu được**: nút Xuất bị khóa, và khi xóa chỉ còn kiểu "Chỉ xóa". Profile TEST được miễn để thử công cụ.
+- **Gắn email là lúc bắt đầu lưu dữ liệu.** Vừa gắn email cho profile (hoặc tạo profile cho email) là công cụ lưu lần đầu: cookie, UA, proxy và đo fingerprint (mở ẩn khoảng 15 giây; profile đang mở thì lưu chưa kèm fingerprint). Profile thật **chưa gắn email thì không lưu được**, nên cũng **không xóa được** (xem mục An toàn): nút Xuất bị khóa, hộp Xóa báo phải gắn email trước. Profile TEST được miễn để thử công cụ.
 - **Cookie tự cập nhật** (`retention.js`): sau khi profile đóng, sau mỗi lần kiểm / đăng nhập, và mỗi 30 phút (`UI_COOKIE_SYNC_MIN`). Chỉ phần cookie trong bản đã lưu bị thay khi có khác biệt; **UA, proxy, fingerprint của bản gốc không bị ghi lại**. Câu trả lời rỗng từ AdsPower không bao giờ ghi đè cookie đã lưu.
 - **Xóa trình duyệt khác xóa email.** "Xóa trình duyệt" lưu dữ liệu rồi xóa profile; email và dữ liệu vẫn ở trong kho, khôi phục được. **"Xóa email" là bỏ hẳn tài khoản**: phải gõ lại đúng email để xác nhận, rồi công cụ lưu lần cuối, xóa profile (thùng rác AdsPower), chuyển email sang mục **Email đã xóa**. Trong **7 ngày** còn bấm **Hoàn tác** được (email về kho, profile lấy lại bằng Khôi phục). Hết 7 ngày, mọi dữ liệu đã lưu của email bị **xóa hẳn**: bundle, bản sao dữ liệu trình duyệt, file cookie của công cụ làm mới và dòng trong `sessions.txt`. Việc xóa hẳn chạy khi server đang chạy (lúc khởi động và mỗi giờ). Profile trong thùng rác AdsPower không xóa sớm được qua API: nó tự hết hạn sau 30 ngày.
 - **Proxy ghi lại email đã xóa.** Proxy từng chạy một email đã xóa được đánh dấu **cần đổi**: hiện ở đầu tab, không tính vào giới hạn, và **không được tự gán cho email mới**. Dấu này mất khi bạn đổi proxy trong AdsPower rồi bấm **Đã đổi proxy**, hoặc khi host:port của proxy đổi. Lịch sử email đã xóa vẫn giữ.
@@ -60,13 +60,13 @@ Mỗi **email là một tài khoản**, gắn với tối đa **1 profile** tạ
 - **Gói cho tối đa 22 profile.** Lần tạo thứ 23 bị từ chối: "exceeds the limit of 22". Nếu gói thay đổi thì đổi số này bằng biến `UI_PROFILE_LIMIT`.
 - **Profile trong thùng rác không chiếm chỗ.** Ở 22/22, xóa 1 profile thì tạo được 1 profile mới ngay.
 - **Đã đầy 22/22 thì không khôi phục được** ("after restoration the number of profiles exceeds the package limit").
-- **Gia hạn có tác dụng.** Khôi phục rồi xóa lại ngay (không mở) giữ nguyên profile ID, và thời điểm xóa chuyển sang lần xóa mới, nên lại còn 30 ngày.
+- **Gia hạn có tác dụng.** Khôi phục rồi xóa lại giữ nguyên profile ID, và thời điểm xóa chuyển sang lần xóa mới, nên lại còn 30 ngày (đo 2026-11-15 khi còn xóa thẳng; từ khi đổi luật 1, bước xóa lại đi qua retire).
 
 | Nút | Làm gì |
 |---|---|
 | **Xóa trình duyệt** | Lưu dữ liệu trước (`retireProfile`): cookie, UA, proxy, **đo fingerprint** (bắt buộc), sao lưu thư mục dữ liệu trình duyệt. Rồi mới xóa profile; profile vào thùng rác 30 ngày và không chiếm chỗ. Dữ liệu đã lưu là **bản gốc**. Profile thật phải gõ lại tên. |
-| **Khôi phục** | Còn trong thùng rác: lấy đúng profile cũ ra (fingerprint giống hệt) và chép lại thư mục dữ liệu. **Hết hạn thùng rác**: tạo profile mới từ dữ liệu đã lưu, sau một hộp xác nhận nêu rõ 5 trường fingerprint sẽ khác; email tự gắn sang profile mới. Cả hai cách đều **tự đối chiếu** ngay sau đó. |
-| **Gia hạn** | Khôi phục rồi xóa lại ngay, không mở, để hạn 30 ngày tính lại từ đầu. Khi có tài khoản còn ≤ 5 ngày, đầu tab hiện nút gia hạn cho tất cả cùng lúc. |
+| **Khôi phục** | Còn trong thùng rác: lấy đúng profile cũ ra (fingerprint giống hệt) và chép lại thư mục dữ liệu. **Hết hạn thùng rác**: tạo profile mới từ dữ liệu đã lưu, sau một hộp xác nhận nêu rõ trường fingerprint nào sẽ khác: luôn khác giọng đọc và platformVersion; dữ liệu không có số nhiễu thì khác thêm canvas, ảnh WebGL, audio. Có số nhiễu thì canvas, ảnh WebGL, audio phải khớp, kể cả khi chép lại dữ liệu trình duyệt (phiên cookie đo 2026-11-15, một lần, TEST Chrome 156 ẩn); lệch là báo đỏ. Trường mà khớp cũng không chứng minh gì (clientRects; audio khi gốc tắt nhiễu audio) được hiện kèm ghi chú và không tính vào số trường khớp; email tự gắn sang profile mới. Cả hai cách đều **tự đối chiếu** ngay sau đó. |
+| **Gia hạn** | Khôi phục, chép lại bản dữ liệu trình duyệt mới nhất đã lưu, rồi **lưu dữ liệu và xóa lại qua retire** (mở ẩn một lần để đo, khoảng 15 giây), để hạn 30 ngày tính lại từ đầu. Retire từ chối thì dừng cả lượt: profile đó nằm lại trong AdsPower và được báo, không xóa cách khác. Chỉ có cho tài khoản đã gắn email (và TEST); profile chưa gắn email trong thùng rác chỉ có nút Khôi phục. Khi có tài khoản còn ≤ 5 ngày, đầu tab hiện nút gia hạn cho tất cả cùng lúc. |
 | **Đối chiếu** | So profile đang có với bản gốc. Có ý nghĩa nhất ngay sau khi khôi phục: sau khi dùng, cookie thay đổi là chuyện bình thường. |
 
 ### Phiếu đối chiếu
@@ -87,7 +87,7 @@ Kết luận của phiếu: **Khớp hết**, **Khác phần đã biết** (tạ
 | Xóa (#71, có localStorage và IndexedDB) | 23 s (có đo fingerprint, cache 2 MB) | |
 | Khôi phục từ thùng rác | 28 s (gồm đối chiếu) | **Khớp 54/54**: cả canvas, audio, ảnh WebGL, giọng đọc, `platformVersion`; IndexedDB và localStorage quay về |
 | Xóa → Gia hạn → Khôi phục | 22 s + 8 s + 31 s | **Khớp 54/54** |
-| Tạo lại từ cùng dữ liệu đã lưu (profile mới #72) | khoảng 30 s | Khớp 48/54. **Khác 6**: Profile ID, ghi chú, `platformVersion` 15.0.0 → 10.0.0, canvas, ảnh WebGL, giọng đọc (audio lần này vẫn khớp) |
+| Tạo lại từ cùng dữ liệu đã lưu (profile mới #72) | khoảng 30 s | Khớp 48/54. **Khác 6**: Profile ID, ghi chú, `platformVersion` 15.0.0 → 10.0.0, canvas, ảnh WebGL, giọng đọc (audio lần này vẫn khớp). Lần đo này trước khi chép được số nhiễu. |
 | Kho email: thêm 2 email → tạo profile (#73, proxy thử #12) → gắn #74 kèm đổi tên → xóa #73 → khôi phục | | Gán đúng proxy theo giới hạn 1; email thứ hai báo "Hết proxy". Tên mới đã kiểm lại trong AdsPower. Email vẫn gắn đúng profile qua cả vòng, **khớp 54/54** |
 
 **Chưa thử**: khôi phục một tài khoản đã hết hạn thùng rác ngay trong tab Kho (không giả lập được việc hết 30 ngày; cùng đường code với lần tạo lại #72 ở trên), và mọi thao tác trên email hay profile thật.
@@ -117,7 +117,8 @@ Theo phiên login (2026-11-15), claude.ai có thể đưa ra captcha hình ảnh
 
 - **Chỉ nghe 127.0.0.1.** Mỗi lần chạy server tạo một token mới và ghi vào trang. Mọi `/api` đều cần token đó; request có `Host` lạ bị từ chối (chặn trang web khác và DNS rebinding điều khiển AdsPower qua trình duyệt). Trang chạy với CSP chặt, không tải gì từ ngoài.
 - **Không có bí mật nào ra trang**: `get-browser-list` trả cả mật khẩu tài khoản, `fakey` và mật khẩu proxy, nhưng server chỉ gửi các trường đã liệt kê sẵn (`publicProfile` trong `monitor.js`). Không có giá trị cookie nào lên trang. URL trong kết quả kiểm chỉ giữ origin và path (bỏ query, vì query có thể chứa token một lần).
-- **Xóa profile thật phải gõ lại đúng tên**, và tên được kiểm lại với AdsPower ngay trước khi xóa. Chỉ profile có tên bắt đầu bằng `TEST-auto-xoa-duoc` mới xóa được không cần gõ tên. Profile đang mở thì không xóa. Mặc định là **Xuất rồi xóa** (`retireProfile`: lưu bundle và sao lưu thư mục dữ liệu trình duyệt trước khi xóa).
+- **Profile thật chỉ bị xóa qua retire** (luật 1, chủ dự án chốt 2026-11-15): `retireProfile` lưu dữ liệu, đo fingerprint và chép thư mục dữ liệu trình duyệt, rồi mới xóa. Dashboard không gọi lệnh xóa thẳng lên profile thật ở đâu cả (Xóa trình duyệt, Xóa email, Gia hạn đều đi qua retire). Retire từ chối thì việc dừng và báo, không có đường xóa khác. "Chỉ xóa" chỉ hiện khi mọi profile được chọn là profile thử, và đi qua `deleteTestProfiles` (từ chối mọi tên không bắt đầu bằng `TEST-auto-xoa-duoc`). Profile thật chưa gắn email không lưu được nên không xóa được.
+- **Xóa profile thật vẫn phải gõ lại đúng tên**, và tên được kiểm lại với AdsPower ngay trước khi xóa. Profile thử thì không cần gõ tên. Profile đang mở thì không xóa.
 - **Không đụng vào trình duyệt đang dùng**: chạy login hay kiểm đăng nhập sẽ bỏ qua profile đang mở. Mỗi việc giữ chỗ các profile của nó, nên việc khác (kể cả nút Mở/Đóng) không dùng được những profile đó tới khi việc đầu xong.
 - **Giới hạn tốc độ**: mọi lệnh đi qua một `AdsPower` duy nhất (một hàng đợi): list, nhóm, cookies 1 request/giây, các lệnh khác 5/giây. Server chỉ hỏi AdsPower khi có trang đang mở: `get-opened-browser` mỗi 8 giây, danh sách profile mỗi 60 giây hoặc khi bấm Làm mới. Script chạy song song ở terminal có hàng đợi riêng, nên tổng số request có thể vượt giới hạn.
 
@@ -147,5 +148,7 @@ Theo phiên login (2026-11-15), claude.ai có thể đưa ra captcha hình ảnh
 ## Đã thử (2026-11-15, profile TEST tự tạo, proxy thử)
 
 Mở ẩn → `get-opened-browser` báo đang mở → Đóng (1,4 s). Chạy login 2 profile trên một trang giả có bước "đăng nhập" giả (không gửi email thật): một profile **Đã đăng nhập lại**, một profile **Mất đăng nhập; chưa nhập email** (19 s). Xóa profile không có tiền tố `TEST-auto-xoa-duoc`: nút khóa tới khi gõ đúng tên. Xuất rồi xóa (14 s, bundle + cache 3 MB) → Khôi phục từ thùng rác (7 s, giữ nguyên profile) → Chỉ xóa (6 s). Lịch sử còn lại sau khi khởi động lại server.
+
+Sau khi đổi luật 1 (2026-11-15, profile TEST #98 tự tạo, proxy thử): Xóa qua retire 27 s (1 cookie, dữ liệu trình duyệt 3 MB) → Gia hạn qua retire 31 s: lấy khỏi thùng rác, chép lại bản dữ liệu trình duyệt (bản sao lưu mới có `LOG.old` do Chrome mở lại thư mục cũ, tức là bản chép đã được dùng), lưu, xóa lại; mốc xóa trong thùng rác dời 76 s về sau, còn 30 ngày. Thử với AdsPower giả (không gửi gì tới API thật): "Chỉ xóa" profile thật bị từ chối; profile thật chưa gắn email bị từ chối; retire hỏng thì không có lệnh xóa nào; Gia hạn dừng ở tài khoản hỏng, tài khoản sau không bị lấy ra; Xóa email dừng, email vẫn trong kho. 16/16 đạt. **Chưa thử** Gia hạn và Xóa trên profile thật.
 
 **Chưa thử**: đăng nhập lại thật trên claude.ai qua hộp thư API (cần một profile thật bị mất đăng nhập), Nạp thành profile mới, và Xuất bundle có đo fingerprint.

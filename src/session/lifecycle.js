@@ -3,46 +3,130 @@
 // otherwise by recreating it from the saved bundle (cookies, UA, proxy, measured WebGL/CPU/memory).
 // With a cache backup, the browser data folder (localStorage, IndexedDB, history, saved passwords,
 // extensions) is put back in both cases.
-import { exportProfile } from './export.js';
+import { exportProfile, proxyProblem, kernelCheck, kernelDownloaded, allowedKernels } from './export.js';
 import { importBundle, checkStoredCookies } from './import.js';
-import { saveBundle, validateBundle } from './bundle.js';
+import { saveBundle, loadBundle, validateBundle } from './bundle.js';
 import { toImportCookies } from './cookies.js';
 import { findInRecycleBin, restoreFromRecycleBin } from './recycle.js';
-import { backupCache, restoreCache } from './cache.js';
+import { backupCache, restoreCache, restoreCacheIntoNew, checkCacheBackup } from './cache.js';
+import { canCopySeeds, seedsProblem } from './fingerprint.js';
 
 /**
- * Export (with an in-browser fingerprint measurement), back up the browser data folder, save the bundle,
- * then delete the profile. Everything is written to disk BEFORE the delete; deleted_at is stamped after it.
- * This deletes a real profile: callers must have the owner's confirmation for this profile.
- * @param {object} [options]
- * @param {boolean} [options.measure] default true
- * @param {boolean} [options.cache]   default true: copy C:\.ADSPOWER_GLOBAL\cache\<id>_* to data/cache-backups/
- * @param {boolean} [options.show]    measure with a visible window (default hidden, see exportProfile)
- * @returns {Promise<{file:string, bundle:object}>}
+ * retire stopped before deleting anything. Rule 1 (CLAUDE.md): the caller stops and reports; it never
+ * deletes the profile another way. The message deliberately does not start with "Not retiring" (older
+ * callers matched that prefix to fall back to a plain delete).
  */
-export async function retireProfile(ads, profileId, { measure = true, cache = true, show = false } = {}) {
-  if ((await ads.getActive(profileId)).active) {
-    throw new Error(`Profile ${profileId} is open. Close it before retiring it.`);
+export class RetireRefused extends Error {
+  constructor(profileId, problems, { file = null } = {}) {
+    const list = [].concat(problems);
+    super(`Retire of ${profileId} stopped, nothing was deleted: ${list.join('; ')}` +
+      (file ? ` (the bundle saved so far is ${file})` : ''));
+    this.name = 'RetireRefused';
+    this.profileId = profileId;
+    this.problems = list;
+    this.file = file;
   }
-  const bundle = await exportProfile(ads, profileId, { measure, show });
-  // Rule 7: do not delete a profile that could not be recreated with UA = kernel in 155-157
-  // (the recycle bin keeps it only 30 days; after that the bundle is the only way back).
-  if (bundle.config.kernel?.problem) {
-    throw new Error(`Not retiring ${profileId}: ${bundle.config.kernel.problem}. Nothing was deleted.`);
+}
+
+/**
+ * Rule 1: read back what retire saved and check it is enough to bring the profile back, before the delete.
+ * Reads the bundle from disk (not the object in memory), the cookies AdsPower holds now (the profile is
+ * closed, so they must be exactly the bundle's), and the whole cache backup (checkCacheBackup).
+ * Recreate must be possible: same kernel / proxy checks importBundle makes, measured fingerprint, all four
+ * noise seeds. Never returns cookie values or seed values.
+ * @returns {Promise<{ok:boolean, problems:string[], cookies:number, cache:{files:number, bytes:number}|null, kernel:string|null}>}
+ */
+export async function checkRetireBundle(ads, profileId, file) {
+  let saved;
+  try {
+    saved = loadBundle(file);
+  } catch (err) {
+    return { ok: false, problems: [`the saved bundle does not read back (${err.message})`], cookies: 0, cache: null, kernel: null };
   }
-  if (cache) {
-    // exportProfile's measurement closed the browser with closeAndConfirm, so the folder is not in use.
-    if ((await ads.getActive(profileId)).active) throw new Error(`Profile ${profileId} was opened during export; not copying its cache.`);
+  const problems = [];
+  if (saved.source?.profile_id !== profileId) problems.push(`the saved bundle is for ${saved.source?.profile_id}`);
+  if (saved.deleted_at) problems.push('the saved bundle is already marked deleted');
+
+  const cookies = await checkStoredCookies(ads, profileId, saved.cookies);
+  if (!cookies.ok || cookies.extra.length) {
+    problems.push(`bundle cookies differ from AdsPower's (${cookies.missing.length} not in AdsPower, ` +
+      `${cookies.valueDiff.length} changed, ${cookies.extra.length} not in the bundle)`);
+  }
+
+  const kernel = kernelCheck(saved.config.ua, saved.config.engine_version, { allowed: allowedKernels(ads) });
+  if (kernel.problem) problems.push(kernel.problem);
+  else {
+    const notDownloaded = await kernelDownloaded(ads, kernel.version);
+    if (notDownloaded) problems.push(notDownloaded);
+  }
+  if (!saved.config.engine_version) problems.push('the Chrome version that last ran the profile ("Last Version") was not recorded');
+  const proxy = proxyProblem(saved.config.user_proxy_config);
+  if (proxy) problems.push(proxy);
+
+  if (!saved.fingerprint?.measured) problems.push('the fingerprint was not measured');
+  const seeds = seedsProblem(saved.noise?.seeds);
+  if (seeds) problems.push(seeds);
+
+  let cache = null;
+  if (!saved.cache) {
+    problems.push('the bundle has no cache backup');
+  } else {
+    const c = checkCacheBackup(saved.cache, profileId);
+    problems.push(...c.problems);
+    if (saved.config.engine_version && c.lastVersion !== saved.config.engine_version) {
+      problems.push(`"Last Version" in the cache backup (${c.lastVersion ?? 'none'}) is not the recorded ${saved.config.engine_version}`);
+    }
+    cache = { files: c.files, bytes: c.bytes };
+  }
+  return { ok: problems.length === 0, problems, cookies: saved.cookies.length, cache, kernel: kernel.version };
+}
+
+/**
+ * Rule 1 (CLAUDE.md, owner 2026-11-15): the ONLY way a real profile is deleted. Runs on command without
+ * a per-profile confirmation, so it never deletes unless the way back is on disk and checked:
+ *   export with the fingerprint measured and the noise seeds read -> back up the browser data folder ->
+ *   save the bundle -> checkRetireBundle (reads both back) -> delete -> stamp deleted_at.
+ * Any failing step throws (RetireRefused or the step's own error) BEFORE the delete.
+ * Measuring and the cache backup are not optional any more.
+ * @param {object} [options]
+ * @param {boolean} [options.show] measure with a visible window (default hidden, see exportProfile)
+ * @returns {Promise<{file:string, bundle:object, check:object}>}
+ */
+export async function retireProfile(ads, profileId, options = {}) {
+  if (options.measure === false || options.cache === false) {
+    throw new RetireRefused(profileId, 'retire always measures the fingerprint and backs up the browser data folder (rule 1); measure:false / cache:false are not accepted');
+  }
+  if (!canCopySeeds(ads)) {
+    throw new RetireRefused(profileId, 'the AdsPower wrapper cannot read noise seeds yet (ads.readNoiseSeeds), so the bundle would lose the canvas / webgl image / audio fingerprint');
+  }
+  if ((await ads.getActive(profileId)).active) throw new RetireRefused(profileId, 'the profile is open; close it first');
+
+  const bundle = await exportProfile(ads, profileId, { measure: true, show: options.show });
+  // Problems the export already shows: stop before copying anything.
+  const early = [bundle.config.kernel?.problem, proxyProblem(bundle.config.user_proxy_config), seedsProblem(bundle.noise?.seeds)].filter(Boolean);
+  if (early.length) throw new RetireRefused(profileId, early);
+
+  // exportProfile's measurement closed the browser with closeAndConfirm, so the folder is not in use.
+  if ((await ads.getActive(profileId)).active) throw new RetireRefused(profileId, 'the profile was opened during export');
+  try {
     bundle.cache = backupCache(profileId);
-    bundle.layers.push('cache');
+  } catch (err) {
+    throw new RetireRefused(profileId, `backing up the browser data folder failed: ${err.message}`);
   }
+  bundle.layers.push('cache');
   const file = saveBundle(bundle);
 
-  await ads.deleteProfiles([profileId]);
+  const check = await checkRetireBundle(ads, profileId, file);
+  if (!check.ok) throw new RetireRefused(profileId, check.problems, { file });
+  if ((await ads.getActive(profileId)).active) throw new RetireRefused(profileId, 'the profile was opened after the backup', { file });
+
+  // `retire` tells the wrapper this delete comes from here, with the checked bundle (see deleteProfiles).
+  await ads.deleteProfiles([profileId], { retire: { bundleFile: file } });
   if (await ads.getProfile(profileId)) throw new Error(`delete-browser returned but ${profileId} is still listed`);
   bundle.deleted_at = new Date().toISOString();
+  bundle.retire_check = { checked_at: bundle.deleted_at, cookies: check.cookies, cache: check.cache, kernel: check.kernel };
   saveBundle(bundle, file);
-  return { file, bundle };
+  return { file, bundle, check };
 }
 
 /** Put the cache backup into a just-restored / just-created profile (before its first open). */
@@ -100,14 +184,23 @@ export async function restoreProfile(ads, bundle, options = {}) {
   }
 
   const created = await importBundle(ads, bundle, options);
-  const cacheRestored = putCacheBack(bundle, created.profile_id, options);
+  let cacheRestored = null;
+  if (bundle.cache && options.cache !== false) {
+    // Priming open (hidden, no tabs) BEFORE the backup goes in: see restoreCacheIntoNew in cache.js.
+    await ads.withProfile(created.profile_id, async () => {}, { ip_tab: '0', proxy_detection: '0', last_opened_tabs: '0' });
+    cacheRestored = restoreCacheIntoNew(bundle.cache, created.profile_id);
+  }
   return {
     method: 'recreated',
     ...created,
     cacheRestored,
     fingerprintGaps: [
       ...(bundle.fingerprint?.measured ? [] : ['fingerprint was not measured at export: WebGL/CPU/memory not copied, noise seeds new']),
+      ...(bundle.fingerprint?.measured && !bundle.noise?.seeds
+        ? ['bundle has no noise seeds (exported before they could be read): canvas / webgl image / audio noise new, audio noise mode = wrapper default (on)']
+        : []),
       ...(bundle.fingerprint?.gaps ?? []),
+      ...(created.noiseSeeds?.written === false ? [`noise seeds NOT written (${created.noiseSeeds.error}): canvas/webgl image/audio will differ`] : []),
     ],
   };
 }

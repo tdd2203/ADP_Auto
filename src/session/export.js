@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseExportedCookies } from './cookies.js';
 import { newBundle } from './bundle.js';
-import { probeFingerprint, configFromMeasurement } from './fingerprint.js';
+import { probeFingerprint, configFromMeasurement, readSeeds } from './fingerprint.js';
 import { findCacheDir } from './cache.js';
 
 // Fields create-browser accepts in user_proxy_config (adspower-browser 2.1.5 schema).
@@ -12,6 +12,19 @@ import { findCacheDir } from './cache.js';
 const PROXY_FIELDS = ['proxy_soft', 'proxy_type', 'proxy_host', 'proxy_port', 'proxy_user', 'proxy_password', 'proxy_url', 'global_config'];
 const SOURCE_FIELDS = ['profile_id', 'profile_no', 'name', 'group_id', 'group_name', 'remark'];
 
+/**
+ * Owner's rule ("điều tối kị", 2026-11-15): every profile uses a proxy, never no_proxy (the real IP).
+ * @returns {string|null} why this proxy config must not be used to create a profile, or null
+ */
+export function proxyProblem(config) {
+  if (!config || !config.proxy_soft || config.proxy_soft === 'no_proxy') {
+    return 'the source profile has no proxy; a profile is never created without one (it would use this machine\'s real IP). Ask the owner which proxy to use';
+  }
+  if (config.proxy_soft === 'other' && !config.proxy_host) return 'the source proxy has no host';
+  return null;
+}
+
+/** Proxy fields of the source as create-browser takes them; {proxy_soft:'no_proxy'} records "none" (importBundle refuses it). */
 export function pickProxyConfig(config) {
   if (!config || !config.proxy_soft) return { proxy_soft: 'no_proxy' };
   const out = {};
@@ -95,7 +108,8 @@ export async function kernelDownloaded(ads, version) {
 /**
  * The Local API cannot read a profile's fingerprint_config back, only its UA.
  * So the new profile gets the same UA and, when kernelCheck passes, a kernel pinned to the same major
- * version; noise seeds (canvas, WebGL image, audio) will be new.
+ * version. Noise seeds (canvas, WebGL image, audio, client rects) are copied separately (bundle.noise,
+ * only with measure); without them they will be new.
  */
 export function fingerprintFromUA(ua, engineVersion = null, options = {}) {
   if (!ua) return {};
@@ -117,6 +131,7 @@ export async function exportProfile(ads, profileId, options = {}) {
   const { profile, ua } = await ads.getProfileConfig(profileId);
 
   let measured = null;
+  let seeds = null;
   let measuredConfig = {};
   let gaps = [];
   if (options.measure) {
@@ -128,9 +143,13 @@ export async function exportProfile(ads, profileId, options = {}) {
     // we copy) are identical; screen (800x600 vs real), window size and clientRects differ, and those
     // are only stored for comparison, never copied. Compare measurements taken in the same mode.
     const openOptions = options.show ? { headless: '0' } : {};
-    measured = await ads.withProfile(profileId, ({ ws }) => probeFingerprint(ws), openOptions);
+    // Noise seeds can only be read while the profile is open, so they ride on the measurement run.
+    measured = await ads.withProfile(profileId, async (session) => {
+      seeds = await readSeeds(ads, profileId); // the profile is open here: nothing extra is opened
+      return probeFingerprint(session.ws);
+    }, openOptions);
     measured.mode = (openOptions.headless ?? ads.cfg.headless) === '1' ? 'hidden' : 'visible';
-    ({ config: measuredConfig, gaps } = configFromMeasurement(measured));
+    ({ config: measuredConfig, gaps } = configFromMeasurement(measured, { noiseSeeds: Boolean(seeds) }));
   }
 
   // Read cookies after the measurement run: closing the browser is what saves its latest cookies.
@@ -153,5 +172,8 @@ export async function exportProfile(ads, profileId, options = {}) {
       fingerprint_config: { ...fingerprintFromUA(ua, engineVersion, { allowed }), ...measuredConfig },
     },
     fingerprint: measured || gaps.length ? { measured, gaps } : null,
+    // canvas / webgl image / audio / client rects seeds of the source (only with measure, and only
+    // once the wrapper can copy them); importBundle writes them into the new profile.
+    noise: seeds ? { seeds, read_at: new Date().toISOString() } : null,
   });
 }

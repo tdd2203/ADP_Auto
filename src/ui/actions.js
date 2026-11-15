@@ -1,24 +1,27 @@
 // What each dashboard button does. Every action validates its input, then becomes a job.
 //
-// Delete safety (CLAUDE.md rule 1): a profile whose name starts with TEST_PREFIX can be deleted
-// directly. Any other profile is deleted only when the request carries its exact current name,
-// typed by the owner in the confirmation dialog, and the name is checked again against AdsPower
-// right before the delete.
+// Delete safety (CLAUDE.md rule 1, 2026-11-15): a real profile is deleted ONLY through
+// retireProfile (bundle + browser-data copy saved and checked, then delete). Nothing here calls the
+// delete command on a real profile; a refused retire stops and is reported, never worked around.
+// The direct delete is for TEST profiles only and goes through the wrapper's deleteTestProfiles,
+// which refuses any other name. A real profile is also retired only when the request carries its
+// exact current name, typed by the owner in the confirmation dialog, checked again against
+// AdsPower right before the delete.
 //
 // Saved data belongs to email accounts (owner, 2026-11-15): linking an email to a profile is what
 // starts it (first save right there, cookies refreshed afterwards: retention.js). A real profile
-// with no email cannot be exported or "saved then deleted", only deleted. Removing an email
-// (removeEmail) is the end of the account: its profile is deleted with it and its saved data is
-// deleted for good REMOVE_GRACE_DAYS later.
+// with no email cannot be saved, so it cannot be deleted either: link an email first. Removing an
+// email (removeEmail) is the end of the account: its profile is retired with it and its saved data
+// is deleted for good REMOVE_GRACE_DAYS later.
 import path from 'node:path';
 import { TEST_PREFIX } from '../adspower/index.js';
 import {
   exportProfile, importBundle, retireProfile, restoreProfile, saveBundle, loadBundle,
-  findInRecycleBin, restoreFromRecycleBin,
+  findInRecycleBin, restoreFromRecycleBin, restoreCache,
 } from '../session/index.js';
 import { HttpError, CancelledError } from './jobs.js';
 import { checkProfile } from './login-runner.js';
-import { bundlePath } from './bundles.js';
+import { bundlePath, listBundles } from './bundles.js';
 import { fidelityReport } from './fidelity.js';
 import { PLAN_LIMIT, baselineBundles, recycleBin } from './vault.js';
 import { savedProxies, proxyUsage, proxyHistory, pickProxy, proxyIdOf, proxyKey, isTestEmail, profileNameFor, REMOVE_GRACE_DAYS } from './accounts.js';
@@ -224,7 +227,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
       requireEmail(profiles, 'không lưu dữ liệu');
       return jobs.create({
         kind: 'export',
-        title: `Xuất bundle · ${profiles.length === 1 ? label(profiles[0]) : count(profiles.length, 'profile')}`,
+        title: `Xuất dữ liệu · ${profiles.length === 1 ? label(profiles[0]) : count(profiles.length, 'profile')}`,
         items: items(profiles),
         claims: profiles.map((p) => p.id),
         run: (ctx) =>
@@ -240,12 +243,12 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
 
     import({ files, test = false, name, groupId }) {
       const list = [...new Set([].concat(files ?? []))];
-      if (!list.length) throw new HttpError(400, 'Chưa chọn bundle');
+      if (!list.length) throw new HttpError(400, 'Chưa chọn dữ liệu đã lưu');
       const bundles = list.map((f) => ({ file: f, path: bundlePath(f) }));
       requireSlots(bundles.length);
       return jobs.create({
         kind: 'import',
-        title: `Nạp ${count(bundles.length, 'bundle')} thành profile mới${test ? ' (TEST)' : ''}`,
+        title: `Nạp ${count(bundles.length, 'bản dữ liệu')} thành profile mới${test ? ' (TEST)' : ''}`,
         items: bundles.map((b) => ({ key: b.file, label: b.file })),
         claims: bundles.map((b) => `bundle:${b.file}`),
         run: async (ctx) => {
@@ -270,7 +273,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
      */
     restore({ files, recreate = false, allowRecreate = false, test = false, groupId, name, cache = true, verify = true }) {
       const list = [...new Set([].concat(files ?? []))];
-      if (!list.length) throw new HttpError(400, 'Chưa chọn bundle');
+      if (!list.length) throw new HttpError(400, 'Chưa chọn dữ liệu đã lưu');
       const bundles = list.map((f) => {
         const p = bundlePath(f);
         const b = loadBundle(p);
@@ -294,7 +297,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
               });
             } catch (err) {
               if (/not in the recycle bin/i.test(err.message)) {
-                throw new Error('Không còn trong thùng rác (quá 30 ngày?). Làm mới tab Kho tài khoản rồi bấm Khôi phục: sẽ tạo profile mới từ dữ liệu đã lưu (khác 5 trường fingerprint).');
+                throw new Error('Không còn trong thùng rác (quá 30 ngày?). Làm mới tab Kho tài khoản rồi bấm Khôi phục: sẽ tạo profile mới từ dữ liệu đã lưu (vài trường fingerprint sẽ khác, hộp xác nhận nêu rõ).');
               }
               throw err;
             }
@@ -346,13 +349,16 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
     },
 
     /**
-     * Restart the recycle-bin clock of stored accounts: restore (same profile) and delete again at once,
-     * without opening it. Needs one free slot for a few seconds per account.
+     * Restart the recycle-bin clock of stored accounts: restore (same profile), put its newest
+     * browser-data backup back, then retire it again (rule 1: a real profile is deleted only through
+     * retire). Retire opens it hidden once to measure (about 15 s). Needs one free slot while it runs.
+     * A failure after the restore stops the job: that profile stays in AdsPower and is reported; it is
+     * never deleted another way.
      */
     // Measured 2026-11-15 (TEST #70): restore + delete kept the profile id and moved delete_time to
     // the second delete, i.e. 30 days left again. deleteAgain=false only restores (accounts deleted
     // outside this tool, which have no bundle to restore from).
-    renew({ profileIds, deleteAgain = true }) {
+    async renew({ profileIds, deleteAgain = true }) {
       const ids = [...new Set([].concat(profileIds ?? []).map(String))];
       if (!ids.length) throw new HttpError(400, 'Chưa chọn tài khoản');
       for (const id of ids) if (monitor.profile(id)) throw new HttpError(400, `${id} đang có profile, không cần ${deleteAgain ? 'gia hạn' : 'khôi phục'}`);
@@ -376,25 +382,63 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
           },
         });
       }
+      // Renewing ends in a retire, which saves data: same email rule as "Lưu dữ liệu rồi xóa".
+      const bin = new Map((await recycleBin(ads)).map((x) => [String(x.profile_id), x]));
+      for (const id of ids) {
+        const hit = bin.get(id);
+        if (!hit) throw new HttpError(404, `${id} không còn trong thùng rác`);
+        if (!store.byProfile(id) && !String(hit.name ?? '').startsWith(TEST_PREFIX)) {
+          throw new HttpError(400, `#${hit.profile_no} ${hit.name} chưa gắn email nên không gia hạn được (gia hạn phải lưu dữ liệu rồi mới xóa lại). Chỉ khôi phục được.`);
+        }
+      }
       return jobs.create({
         kind: 'renew',
         title: `Gia hạn thùng rác · ${count(ids.length, 'tài khoản')}`,
         items: ids.map((id) => ({ key: id, label: id })),
         claims: ids,
-        run: (ctx) =>
-          each(ctx, ids, async (id) => {
-            ctx.update(id, 'working', 'tìm trong thùng rác');
-            const hit = await findInRecycleBin(ads, id);
-            if (!hit) throw new Error('Không còn trong thùng rác');
-            const groupId = monitor.groups.find((g) => g.name === hit.group_name)?.id ?? '0';
-            ctx.update(id, 'working', `khôi phục #${hit.profile_no} (còn ${hit.daysLeft} ngày)`);
-            const back = await restoreFromRecycleBin(ads, id, groupId);
-            ctx.update(id, 'working', 'xóa lại ngay (không mở)');
-            await ads.deleteProfiles([id]);
-            const again = await findInRecycleBin(ads, id);
-            if (!again) throw new Error(`Đã khôi phục nhưng không thấy lại trong thùng rác sau khi xóa: kiểm profile #${back.profile_no}`);
-            ctx.update(id, 'done', `#${back.profile_no} ${back.name} · còn ${again.daysLeft} ngày (trước: ${hit.daysLeft})`);
-          }),
+        run: async (ctx) => {
+          let failed = 0;
+          for (const [i, id] of ids.entries()) {
+            ctx.checkCancel();
+            let back = null; // set once the profile is out of the recycle bin
+            try {
+              ctx.update(id, 'working', 'tìm trong thùng rác');
+              const hit = await findInRecycleBin(ads, id);
+              if (!hit) throw new Error('Không còn trong thùng rác');
+              const groupId = monitor.groups.find((g) => g.name === hit.group_name)?.id ?? '0';
+              // Newest saved copy of its browser data: the delete removed the folder, and retire
+              // must not back up an empty one over it.
+              const withCache = listBundles().find((b) => !b.error && b.source.id === id && b.cache);
+              ctx.update(id, 'working', `khôi phục #${hit.profile_no} (còn ${hit.daysLeft} ngày)`);
+              back = await restoreFromRecycleBin(ads, id, groupId);
+              if (withCache) {
+                ctx.update(id, 'working', 'chép lại dữ liệu trình duyệt đã lưu');
+                restoreCache(loadBundle(bundlePath(withCache.file)).cache, id);
+              }
+              ctx.update(id, 'working', 'lưu dữ liệu (mở ẩn đo fingerprint, khoảng 15 giây), kiểm, rồi xóa lại');
+              const { bundle } = await retireProfile(ads, id, { measure: true, cache: true });
+              back.retired = true;
+              const again = await findInRecycleBin(ads, id);
+              if (!again) throw new Error(`Đã lưu và xóa nhưng không thấy lại trong thùng rác: kiểm profile #${back.profile_no}`);
+              ctx.update(id, 'done', `#${back.profile_no} ${back.name} · còn ${again.daysLeft} ngày (trước: ${hit.daysLeft}) · lưu ${bundle.cookies.length} cookie${bundle.cache ? ' và dữ liệu trình duyệt' : ''}`);
+            } catch (err) {
+              if (err instanceof CancelledError) throw err;
+              failed++;
+              if (back && !back.retired) {
+                // Rule 1: a refused retire is reported, never worked around. The profile stays restored.
+                const msg = `Đã lấy #${back.profile_no} khỏi thùng rác nhưng không xóa lại được: ${err.message} Profile đang nằm trong AdsPower (chiếm 1 chỗ), chưa xóa gì. Dừng gia hạn.`;
+                ctx.update(id, 'error', msg);
+                ctx.log(msg, { key: id, level: 'error' });
+                for (const rest of ids.slice(i + 1)) ctx.update(rest, 'skipped', 'Chưa chạy: dừng vì tài khoản trước không xóa lại được');
+                break;
+              }
+              ctx.update(id, 'error', err.message);
+              ctx.log(err.message, { key: id, level: 'error' });
+            }
+          }
+          monitor.tick({ full: true });
+          return { failed };
+        },
       });
     },
 
@@ -439,7 +483,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
           const host = b?.proxy?.host;
           const pid = host ? proxies.find((q) => proxyKey(q.host, q.port).startsWith(`${host.toLowerCase()}:`))?.id : null;
           store.link(acc.email, id, pid ?? null);
-          linked.push(`${acc.email} → ${x ? 'thùng rác' : 'bundle'} #${x?.profile_no ?? b.source.no}`);
+          linked.push(`${acc.email} → ${x ? 'thùng rác' : 'dữ liệu đã lưu'} #${x?.profile_no ?? b.source.no}`);
         }
       }
       monitor.publish();
@@ -497,19 +541,16 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
             profileNo = String(fresh.profile_no ?? '');
             if ((await ads.getActive(id)).active) throw new Error('Profile đang mở: đóng nó trước. Chưa xóa gì.');
             ctx.update(key, 'working', `lưu dữ liệu rồi xóa profile #${profileNo}`);
+            // measure: the vault restores from the newest MEASURED bundle (baselineBundles), and this
+            // one carries the latest cookies and the browser-data backup an undo needs.
+            // Rule 1: retire is the only way; when it refuses, the removal stops (email kept, nothing deleted).
+            let bundle;
             try {
-              // measure: the vault restores from the newest MEASURED bundle (baselineBundles), and this
-              // one carries the latest cookies and the browser-data backup an undo needs.
-              const { bundle } = await retireProfile(ads, id, { measure: true, cache: true });
-              how = `đã xóa profile #${profileNo} (lưu ${bundle.cookies.length} cookie${bundle.cache ? ' và dữ liệu trình duyệt' : ''})`;
+              ({ bundle } = await retireProfile(ads, id, { measure: true, cache: true }));
             } catch (err) {
-              // These two refusals happen before anything is deleted; the account is going away
-              // anyway, so delete without the extra save. Any other error stops the removal.
-              if (!/^Not retiring|^No cache folder/.test(err.message)) throw err;
-              ctx.log(`Không lưu thêm được trước khi xóa (${err.message}): xóa profile với dữ liệu đã lưu từ trước`, { key, level: 'warn' });
-              await ads.deleteProfiles([id]);
-              how = `đã xóa profile #${profileNo} (không lưu thêm được dữ liệu)`;
+              throw new Error(`Không lưu được dữ liệu trước khi xóa: ${err.message} Chưa xóa gì, email vẫn ở trong kho.`);
             }
+            how = `đã xóa profile #${profileNo} (lưu ${bundle.cookies.length} cookie${bundle.cache ? ' và dữ liệu trình duyệt' : ''})`;
             ctx.log(`Đã xóa profile ${id} của ${acc.email}`, { key, level: 'warn' });
           } else if (id) {
             how = 'profile đã bị xóa từ trước';
@@ -651,13 +692,18 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
     },
 
     /**
-     * mode "retire": export + back up the browser data folder + delete (recommended).
-     * mode "delete": delete only (the profile still sits in the AdsPower recycle bin for 30 days).
+     * mode "retire": save bundle + browser data folder, then delete (retireProfile). The only mode
+     * for a real profile (rule 1); retire always measures and copies the folder.
+     * mode "delete": delete only, TEST profiles only (deleteTestProfiles refuses any other name).
      */
-    delete({ profileIds, mode = 'retire', confirm = {}, measure = true, cache = true }) {
+    delete({ profileIds, mode = 'retire', confirm = {} }) {
       const profiles = pickProfiles(profileIds);
       if (!['retire', 'delete'].includes(mode)) throw new HttpError(400, `Kiểu xóa không hợp lệ: ${mode}`);
-      if (mode === 'retire') requireEmail(profiles, 'không lưu dữ liệu trước khi xóa được: chọn "Chỉ xóa"');
+      const real = profiles.filter((p) => !p.isTest);
+      if (mode === 'delete' && real.length) {
+        throw new HttpError(400, `Profile thật chỉ xóa được bằng "Lưu dữ liệu rồi xóa": ${real.map(label).join(', ')}`);
+      }
+      requireEmail(profiles, 'không lưu được dữ liệu, mà profile thật chỉ xóa được sau khi đã lưu');
       for (const p of profiles) {
         if (monitor.openIds.has(p.id)) throw new HttpError(400, `${label(p)} đang mở. Đóng nó trước khi xóa.`);
         if (!p.isTest && confirm?.[p.id] !== p.name) {
@@ -666,7 +712,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
       }
       return jobs.create({
         kind: mode,
-        title: `${mode === 'retire' ? 'Xuất rồi xóa' : 'Xóa'} · ${profiles.length === 1 ? label(profiles[0]) : count(profiles.length, 'profile')}`,
+        title: `${mode === 'retire' ? 'Lưu dữ liệu rồi xóa' : 'Xóa'} · ${profiles.length === 1 ? label(profiles[0]) : count(profiles.length, 'profile')}`,
         items: items(profiles),
         claims: profiles.map((p) => p.id),
         run: async (ctx) => {
@@ -677,12 +723,13 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
             if (!isTest && fresh.name !== confirm?.[id]) throw new Error('Tên profile đã đổi so với lúc xác nhận: không xóa');
             if ((await ads.getActive(id)).active) throw new Error('Profile đang mở: không xóa');
             if (mode === 'retire') {
-              ctx.update(id, 'working', 'xuất bundle, sao lưu dữ liệu trình duyệt, rồi xóa');
-              const { file, bundle } = await retireProfile(ads, id, { measure, cache });
-              ctx.update(id, 'done', `Đã xóa · bundle ${path.basename(file)} (${bundle.cookies.length} cookie${bundle.cache ? `, cache ${Math.round(bundle.cache.bytes / 1e6)} MB` : ''})`);
+              ctx.update(id, 'working', 'lưu dữ liệu và bản chép dữ liệu trình duyệt, kiểm, rồi xóa');
+              const { file, bundle } = await retireProfile(ads, id);
+              ctx.update(id, 'done', `Đã xóa · đã lưu ${path.basename(file)} (${bundle.cookies.length} cookie${bundle.cache ? `, dữ liệu trình duyệt ${Math.round(bundle.cache.bytes / 1e6)} MB` : ''})`);
             } else {
+              if (!isTest) throw new Error('Không phải profile thử: không xóa thẳng');
               ctx.update(id, 'working', 'xóa');
-              await ads.deleteProfiles([id]);
+              await ads.deleteTestProfiles([id]);
               ctx.update(id, 'done', 'Đã xóa (vào thùng rác AdsPower 30 ngày)');
             }
             ctx.log(`Đã xóa profile ${id}`, { key: id, level: 'warn' });

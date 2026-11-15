@@ -328,6 +328,17 @@ function proxyCell(p) {
 
 /** Data is saved only for profiles that carry an email (TEST profiles excepted). */
 const canSave = (p) => Boolean(p.linked || p.isTest);
+// Vault row (account or unlinked profile) that "Gia hạn" can handle: it ends in save-then-delete.
+const canRenew = (x) => Boolean(x.email || x.isTest);
+// Fingerprint fields a recreate from saved data does not reproduce (measured 2026-11-15): voices and
+// platformVersion always; canvas / WebGL image / audio too when the data has no noise seeds.
+// b = bundle summary.
+function recreateDiffs(b) {
+  const d = [];
+  if (!b.seeds) d.push('nhiễu canvas', 'ảnh WebGL', 'audio');
+  d.push('giọng đọc', 'platformVersion');
+  return d.join(', ') + (b.seeds ? '' : ' (dữ liệu này không có số nhiễu)');
+}
 
 function renderProfiles() {
   if (!S.snap) return;
@@ -526,7 +537,9 @@ function renderBundles() {
       if (b.error) return `<tr><td colspan="6"><div class="cell-title">${esc(b.file)}</div><div class="cell-sub err-text">Không đọc được: ${esc(b.error)}</div></td></tr>`;
       const exists = S.snap?.profiles.some((p) => p.id === b.source.id);
       const sourceState = exists ? '<span class="pill good"><span class="dot"></span>Còn trong AdsPower</span>' : b.deletedAt ? `<span class="pill warn"><span class="dot"></span>Đã xóa ${esc(ago(Date.parse(b.deletedAt)))}</span>` : '<span class="pill"><span class="dot"></span>Không thấy</span>';
-      const layers = [...new Set([...(b.layers ?? []), ...(b.cache ? ['cache'] : [])])].map((l) => `<span class="pill">${esc(l)}</span>`).join('');
+      const LAYER_LABEL = { cookie: 'cookie', config: 'UA, proxy', fingerprint: 'fingerprint', seeds: 'số nhiễu', cache: 'dữ liệu trình duyệt' };
+      const layers = [...new Set([...(b.layers ?? []), ...(b.seeds ? ['seeds'] : []), ...(b.cache ? ['cache'] : [])])]
+        .map((l) => `<span class="pill">${esc(LAYER_LABEL[l] ?? l)}</span>`).join('');
       const domains = b.topDomains.map(([d, n]) => `${d} (${n})`).join(', ');
       return `<tr>
         <td><div class="cell-title">#${esc(b.source.no)} ${esc(b.source.name)}</div><div class="cell-sub">${esc(b.source.groupName || 'Chưa nhóm')} · ${esc(b.file)}</div></td>
@@ -713,34 +726,32 @@ function deleteDialog(ids, { store = false } = {}) {
           <label class="field"><span>Gõ lại đúng tên để xác nhận: <code>${esc(p.name)}</code></span>
           <input class="input" data-confirm="${esc(p.id)}" autocomplete="off" spellcheck="false"></label></div>`)
     .join('');
-  const noEmail = ps.filter((p) => !canSave(p));
-  if (noEmail.length) store = false;
-  const modeChoice = noEmail.length
-    ? `<input type="radio" name="f-mode" value="delete" checked hidden>
-       <div class="note warn"><strong>${noEmail.length} profile chưa gắn email</strong> (${noEmail.map((p) => `#${esc(p.no)}`).join(', ')}): không lưu dữ liệu trước khi xóa. Muốn giữ dữ liệu thì gắn email cho nó trước. Sau khi xóa chỉ lấy lại được từ thùng rác trong 30 ngày.</div>
-       <label class="check" id="f-measure-row" hidden><input type="checkbox" id="f-measure" disabled><span>Đo fingerprint</span></label>`
-    : store
+  // A real profile is deleted only after its data is saved, and data is saved only for a profile
+  // linked to an email: a real profile with no email cannot be deleted here. "Chỉ xóa" is for TEST only.
+  const blocked = ps.filter((p) => !canSave(p));
+  const choice = !real.length && !store;
+  const modeChoice = blocked.length
     ? `<input type="radio" name="f-mode" value="retire" checked hidden>
-       <div class="note">Trước khi xóa, công cụ lưu cookie, UA, proxy, fingerprint (mở ẩn một lần, khoảng 15 giây) và dữ liệu trình duyệt. Profile vào thùng rác 30 ngày, không chiếm chỗ.</div>
-       <label class="check" id="f-measure-row" hidden><input type="checkbox" id="f-measure" checked disabled><span>Đo fingerprint</span></label>`
+       <div class="note bad"><strong>${blocked.length} profile chưa gắn email</strong> (${blocked.map((p) => `#${esc(p.no)}`).join(', ')}): không xóa được. Profile thật chỉ xóa sau khi đã lưu dữ liệu, mà dữ liệu chỉ lưu cho profile đã gắn email. Gắn email cho nó ở tab Kho tài khoản trước.</div>`
+    : !choice
+    ? `<input type="radio" name="f-mode" value="retire" checked hidden>
+       <div class="note">Trước khi xóa, công cụ lưu cookie, UA, proxy, fingerprint (mở ẩn một lần, khoảng 15 giây) và bản chép dữ liệu trình duyệt, kiểm lại, rồi mới xóa. Lưu không được thì dừng và báo, không xóa. Profile vào thùng rác 30 ngày, không chiếm chỗ.</div>`
     : `<div class="radio-group">
-        <label class="check"><input type="radio" name="f-mode" value="retire" checked><span>Lưu dữ liệu rồi xóa (khuyên dùng)<small>Lưu cookie, UA, proxy và dữ liệu trình duyệt trước khi xóa, để khôi phục được về sau.</small></span></label>
-        <label class="check"><input type="radio" name="f-mode" value="delete"><span>Chỉ xóa<small>Không lưu gì. Chỉ khôi phục được từ thùng rác trong 30 ngày.</small></span></label>
-      </div>
-      <label class="check" id="f-measure-row"><input type="checkbox" id="f-measure" checked><span>Đo fingerprint trước khi xóa<small>Mở profile ẩn một lần (khoảng 15 giây mỗi profile). Không đo thì về sau không đối chiếu được fingerprint.</small></span></label>`;
+        <label class="check"><input type="radio" name="f-mode" value="retire" checked><span>Lưu dữ liệu rồi xóa (khuyên dùng)<small>Lưu cookie, UA, proxy, fingerprint (mở ẩn một lần, khoảng 15 giây) và dữ liệu trình duyệt trước khi xóa, để khôi phục được về sau.</small></span></label>
+        <label class="check"><input type="radio" name="f-mode" value="delete"><span>Chỉ xóa (chỉ profile thử)<small>Không lưu gì. Chỉ khôi phục được từ thùng rác trong 30 ngày.</small></span></label>
+      </div>`;
   openDialog({
     title: store ? `Xóa trình duyệt của ${ps.length} tài khoản (email vẫn giữ)` : `Xóa ${ps.length} profile`,
     confirm: store ? 'Lưu dữ liệu rồi xóa trình duyệt' : 'Xóa profile',
     danger: true,
     body: `
-      ${real.length ? `<div class="note bad"><strong>${real.length} profile thật.</strong> Profile bị xóa vào thùng rác AdsPower 30 ngày: thùng rác giữ fingerprint nhưng mất localStorage/IndexedDB${store ? ' (bản sao lưu sẽ chép lại khi khôi phục)' : ''}.</div>` : ''}
+      ${real.length && !blocked.length ? `<div class="note bad"><strong>${real.length} profile thật.</strong> Profile bị xóa vào thùng rác AdsPower 30 ngày: thùng rác giữ fingerprint nhưng mất localStorage/IndexedDB (bản chép đã lưu được đưa lại khi khôi phục).</div>` : ''}
       ${openOnes.length ? `<div class="note warn">${openOnes.length} profile đang mở: đóng chúng trước, server sẽ từ chối xóa.</div>` : ''}
       ${store ? '<div class="note">Chỉ xóa trình duyệt: email và dữ liệu đã lưu vẫn ở trong kho, khôi phục lại được. Muốn bỏ hẳn tài khoản thì dùng "Xóa email".</div>' : ''}
       ${modeChoice}
-      ${confirmRows}`,
+      ${blocked.length ? '' : confirmRows}`,
     validate: (dlg) => {
-      const retire = $('input[name="f-mode"]:checked', dlg).value === 'retire';
-      if (!store && !noEmail.length) $('#f-measure-row', dlg).hidden = !retire;
+      if (blocked.length) return false;
       let ok = true;
       for (const input of $$('[data-confirm]', dlg)) {
         const match = input.value === byId(input.dataset.confirm)?.name;
@@ -753,7 +764,7 @@ function deleteDialog(ids, { store = false } = {}) {
       const confirm = {};
       $$('[data-confirm]', dlg).forEach((i) => (confirm[i.dataset.confirm] = i.value));
       const mode = $('input[name="f-mode"]:checked', dlg).value;
-      return act('delete', { profileIds: ps.map((p) => p.id), mode, confirm, measure: $('#f-measure', dlg).checked, cache: true }).then(() => {
+      return act('delete', { profileIds: ps.map((p) => p.id), mode, confirm }).then(() => {
         for (const p of ps) S.selected.delete(p.id);
       });
     },
@@ -770,12 +781,12 @@ function importDialog(file, restore) {
   const b = S.bundles?.find((x) => x.file === file);
   if (!b) return;
   openDialog({
-    title: restore ? 'Khôi phục profile' : 'Nạp bundle thành profile mới',
+    title: restore ? 'Khôi phục profile' : 'Nạp dữ liệu thành profile mới',
     confirm: restore ? 'Khôi phục' : 'Tạo profile',
     body: `
       <div class="note">${restore
-        ? `Tìm <strong>#${esc(b.source.no)} ${esc(b.source.name)}</strong> trong thùng rác AdsPower trước (giữ nguyên profile và fingerprint). Không còn thì tạo profile mới từ dữ liệu đã lưu.${b.cache ? ' Thư mục dữ liệu trình duyệt đã sao lưu sẽ được chép lại.' : ''}`
-        : `Tạo một profile <strong>mới</strong> với ${esc(b.cookieCount)} cookie, UA và proxy của <strong>#${esc(b.source.no)} ${esc(b.source.name)}</strong>. Nhiễu canvas/WebGL/audio sẽ khác profile cũ.`}</div>
+        ? `Tìm <strong>#${esc(b.source.no)} ${esc(b.source.name)}</strong> trong thùng rác AdsPower trước (giữ nguyên profile và fingerprint). Không còn thì tạo profile mới từ dữ liệu đã lưu; khi đó sẽ khác: ${esc(recreateDiffs(b))}.${b.cache ? ' Thư mục dữ liệu trình duyệt đã sao lưu sẽ được chép lại.' : ''}`
+        : `Tạo một profile <strong>mới</strong> với ${esc(b.cookieCount)} cookie, UA và proxy của <strong>#${esc(b.source.no)} ${esc(b.source.name)}</strong>. Sẽ khác profile cũ: ${esc(recreateDiffs(b))}.`}</div>
       ${restore ? '<label class="check"><input type="checkbox" id="f-recreate"><span>Bỏ qua thùng rác, luôn tạo profile mới</span></label>' : ''}
       <label class="check"><input type="checkbox" id="f-test" ${restore ? '' : 'checked'}><span>Tạo dạng profile TEST<small>Tên thêm tiền tố ${esc(S.config.testPrefix)}, vào Chưa nhóm, dùng proxy thử thay cho proxy của nguồn. Dùng để thử trước khi làm thật.</small></span></label>
       <label class="field"><span>Tên profile mới (bỏ trống = tên nguồn)</span><input class="input" id="f-name" maxlength="100" placeholder="${esc(b.source.name)}"></label>
@@ -842,7 +853,7 @@ function baselineCell(x) {
   const chip = (ok, text) => `<span class="pill ${ok ? 'good' : 'warn'}">${ok ? '✓' : '✗'} ${esc(text)}</span>`;
   return `<div>${timeTag(Date.parse(b.exportedAt))} · ${esc(b.cookieCount)} cookie</div>
     ${b.cookiesUpdatedAt ? `<div class="cell-sub">Cookie cập nhật ${timeTag(Date.parse(b.cookiesUpdatedAt))}</div>` : ''}
-    <div class="pills">${chip(b.measured, 'fingerprint')}${chip(Boolean(b.cache), 'dữ liệu trình duyệt')}</div>`;
+    <div class="pills">${chip(b.measured, 'fingerprint')}${chip(Boolean(b.seeds), 'số nhiễu')}${chip(Boolean(b.cache), 'dữ liệu trình duyệt')}</div>`;
 }
 
 function fidelityCell(x, ref) {
@@ -934,11 +945,13 @@ function unlinkedActions(u, v) {
   const busy = Boolean(busyOf(u.profile.id));
   switch (u.status) {
     case 'active':
+      // A real profile with no email cannot be saved, so it cannot be deleted (rule 1): link it first.
       return `<button class="btn btn-sm btn-primary" type="button" data-vault="link-email" data-ref="${ref}" ${busy ? 'disabled' : ''}>Gắn email…</button>
-        <button class="btn btn-sm" type="button" data-vault="store" data-ref="${ref}" ${busy || u.profile.open ? 'disabled' : ''}>Xóa trình duyệt…</button>`;
+        ${u.isTest ? `<button class="btn btn-sm" type="button" data-vault="store" data-ref="${ref}" ${busy || u.profile.open ? 'disabled' : ''}>Xóa trình duyệt…</button>` : ''}`;
     case 'stored':
+      // Renewing ends in "save then delete", which needs an email (TEST exempt).
       return `<button class="btn btn-sm" type="button" data-vault="restore" data-ref="${ref}" ${noSlot}>Khôi phục</button>
-        <button class="btn btn-sm" type="button" data-vault="renew" data-ref="${ref}" ${noSlot}>Gia hạn</button>`;
+        ${u.isTest ? `<button class="btn btn-sm" type="button" data-vault="renew" data-ref="${ref}" ${noSlot}>Gia hạn</button>` : ''}`;
     case 'expired':
       return `<button class="btn btn-sm" type="button" data-vault="recreate" data-ref="${ref}" ${noSlot}>Khôi phục…</button>`;
     default:
@@ -972,7 +985,7 @@ function renderVault() {
     `proxy còn chỗ ${proxyFree}/${real.length}`,
   ].filter(Boolean);
   const alerts = [
-    soon.length ? ['warn', `${soon.length} tài khoản còn ≤ ${v.warnDays} ngày trong thùng rác <button class="btn btn-sm" type="button" data-vault="renew-soon" ${free <= 0 ? 'disabled' : ''}>Gia hạn</button>`] : null,
+    soon.length ? ['warn', `${soon.length} tài khoản còn ≤ ${v.warnDays} ngày trong thùng rác${soon.some(canRenew) ? ` <button class="btn btn-sm" type="button" data-vault="renew-soon" ${free <= 0 ? 'disabled' : ''}>Gia hạn ${soon.filter(canRenew).length}</button>` : ''}${soon.some((x) => !canRenew(x)) ? ` · ${soon.filter((x) => !canRenew(x)).length} profile chưa gắn email chỉ khôi phục được` : ''}`] : null,
     lost ? ['bad', `${lost} tài khoản hết hạn thùng rác hoặc mất profile`] : null,
     !v.mail.configured ? ['warn', 'Chưa có API key hệ thống email (Cài đặt)'] : v.mail.error ? ['bad', `Hệ thống email lỗi: ${esc(v.mail.error)}`] : null,
     // One line per proxy over the limit: which proxy, how full, who uses it.
@@ -1173,7 +1186,7 @@ function recreateDialog(x) {
     danger: true,
     body: `
       <div class="note warn">Profile cũ đã hết hạn trong thùng rác nên khôi phục sẽ <strong>tạo profile mới</strong> từ dữ liệu đã lưu lúc ${esc(fullTime(Date.parse(x.bundle.exportedAt)))}.</div>
-      <div class="note"><strong>Sẽ khác bản gốc:</strong> nhiễu canvas, ảnh WebGL, audio, giọng đọc, platformVersion. Cookie, UA, proxy${x.bundle.cache ? ' và dữ liệu trình duyệt' : ''} giữ nguyên. Xong sẽ tự đối chiếu.</div>
+      <div class="note"><strong>Sẽ khác bản gốc:</strong> ${esc(recreateDiffs(x.bundle))}. Cookie, UA, proxy${x.bundle.cache ? ' và dữ liệu trình duyệt' : ''} giữ nguyên. Xong sẽ tự đối chiếu.</div>
       `,
     onConfirm: () => act('restore', { files: [x.bundle.file], allowRecreate: true, verify: true }),
   });
@@ -1184,7 +1197,8 @@ function renewDialog(items) {
     title: `Gia hạn ${items.length} tài khoản`,
     confirm: 'Gia hạn',
     body: `
-      <div class="note">Lấy profile khỏi thùng rác rồi xóa lại ngay, không mở: vẫn đúng profile cũ, hạn 30 ngày tính lại từ bây giờ. Cần 1 chỗ trống trong vài giây.</div>
+      <div class="note">Lấy profile khỏi thùng rác, chép lại dữ liệu trình duyệt đã lưu, rồi lưu dữ liệu và xóa lại như nút Xóa trình duyệt (mở ẩn một lần, khoảng 15 giây). Vẫn đúng profile cũ, hạn 30 ngày tính lại từ bây giờ. Cần 1 chỗ trống trong lúc chạy.</div>
+      <div class="note warn">Lưu không được thì dừng: profile đó nằm lại trong AdsPower (chiếm 1 chỗ) và được báo, không xóa bằng cách khác.</div>
       <ul class="plain">${items.map((x) => `<li>#${esc(x.profile.no)} ${esc(x.email ?? x.profile.name)} · còn ${esc(x.daysLeft)} ngày</li>`).join('')}</ul>`,
     onConfirm: () => act('renew', { profileIds: items.map((x) => x.profile.id) }),
   });
@@ -1413,7 +1427,7 @@ async function kernelsDialog() {
     confirm: 'Lưu tỉ lệ',
     wide: true,
     body: `
-      <div class="cell-sub">Mỗi profile mới lấy ngẫu nhiên một bản trong các bản còn thiếu so với tỉ lệ, nên tổng số luôn bám tỉ lệ (0 = không dùng cho profile mới). Khôi phục giữ bản cũ.${k.chances?.length ? ` Lần tạo tới: ${k.chances.map((c) => `Chrome ${esc(c.version)} ${esc(c.pct)}%`).join(' · ')}.` : ''}</div>
+      <div class="cell-sub">Mỗi profile mới lấy ngẫu nhiên một bản trong các bản còn thiếu so với tỉ lệ, nên tổng số luôn bám tỉ lệ (0 = không dùng cho profile mới). Khôi phục giữ bản cũ.${k.chances?.length ? ` Xác suất ở lần tạo tới: ${k.chances.map((c) => `Chrome ${esc(c.version)} ${esc(c.pct)}%`).join(' · ')}.` : ''}</div>
       <div class="table-wrap"><table class="mini"><thead><tr><th>Bản</th><th>Trên máy</th><th>Tỉ lệ</th><th>Mục tiêu</th><th>Thực tế</th><th></th></tr></thead>
         <tbody id="k-rows">${kernelRows(k, rows)}</tbody></table></div>
       <div class="row-actions"><select class="input" id="k-add" aria-label="Bản Chrome để thêm">${addOptions()}</select><button class="btn btn-sm" type="button" id="k-add-btn">Thêm bản</button></div>
@@ -1519,7 +1533,7 @@ function vaultAction(kind, ref) {
         : act('restore-bin', { profileIds: [pid] }).catch(() => {});
     case 'renew': return renewDialog([x]);
     case 'renew-soon':
-      return renewDialog([...v.accounts, ...v.unlinked].filter((y) => y.status === 'stored' && (S.vaultShowTest || !y.isTest) && (y.daysLeft ?? 0) <= v.warnDays));
+      return renewDialog([...v.accounts, ...v.unlinked].filter((y) => y.status === 'stored' && canRenew(y) && (S.vaultShowTest || !y.isTest) && (y.daysLeft ?? 0) <= v.warnDays));
     case 'recreate': return recreateDialog(x);
   }
 }

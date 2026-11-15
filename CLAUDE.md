@@ -8,16 +8,16 @@ Tool tự động hóa AdsPower: xuất toàn bộ dữ liệu cần thiết c�
 - Cổng AdsPower Local API **không cố định**: đo 2026-11-14 thấy 50326 lúc đầu, rồi 50325 sau khi AdsPower khởi động lại. Kiểm `/status` trước khi chạy, đừng ghi cứng cổng trong code.
 - Gọi API qua CLI `ads` (gói `adspower-browser`, cài toàn máy). Mọi lệnh kèm `--port <cổng>`; key truyền qua biến môi trường `API_KEY`, không đặt trên dòng lệnh (để key không hiện trong tham số tiến trình).
 - Tài liệu lệnh: `.claude/skills/adspower-browser/SKILL.md` và `references/`.
-- Cổng và key đọc từ `.env` (`ADS_PORT`, `ADS_API_KEY`). Không tự viết client HTTP gọi API.
+- Cổng và key đọc từ `.env` (`ADS_PORT`, `ADS_API_KEY`). Không tự viết client HTTP gọi API. **Một ngoại lệ** (chủ dự án duyệt 2026-11-15): ghi bốn số nhiễu của profile (`fingerprint_config.canvas_id`, `webgl_image_id`, `audio_id`, `client_rects_id`) bằng `POST /api/v2/browser-profile/update` được gọi thẳng Local API, vì CLI `ads` bỏ các trường `fingerprint_config` nó không biết. Chỉ trong `src/adspower/`, chỉ cho lệnh này, và đi qua hàng đợi giới hạn tốc độ.
 
 ## Luật
 
-1. **Không xóa, không sửa profile thật.** Thử mở/đóng/xóa chỉ trên profile do mình tạo ra để thử (tên bắt đầu bằng `TEST-`). Xóa profile thật cần chủ dự án xác nhận từng lần.
+1. **Xóa profile thật chỉ qua lệnh `retire` của tool.** `retire` phải lưu gói và bản chép thư mục dữ liệu, kiểm lại, rồi mới xóa; chạy theo lệnh, không cần xác nhận từng lần (chủ dự án duyệt 2026-11-15). Không gọi lệnh xóa trực tiếp (`delete-browser`, `deleteProfile`) lên profile thật; lệnh xóa trực tiếp chỉ dùng cho profile thử tên bắt đầu bằng `TEST-`. `retire` từ chối thì dừng và báo, không tìm đường xóa khác. Khi THỬ code thì vẫn chỉ dùng profile `TEST-`, chế độ ẩn, proxy thử; không lấy profile thật làm bài thử.
 2. **Bí mật ở ngoài git.** API key chỉ nằm trong `.env`. Cookie và gói dữ liệu profile nằm trong `data/`. Cả hai phải có trong `.gitignore`. Không in key hay cookie ra chat.
 3. **Giới hạn tốc độ.** Lệnh list và cookies: 1 request/giây. Các lệnh khác: 5 request/giây.
 5. **Báo số đo được, không đoán.** Chưa chạy thử thì nói là chưa chạy.
 6. **Commit và push khi chủ dự án bảo.**
-7. **User-Agent và nhân Chrome phải cùng phiên bản khi tạo profile.** Mọi lần tạo profile (mới, thử, hay tạo lại từ gói) truyền rõ phiên bản: bản Chrome trong User-Agent bằng bản nhân (`browser_kernel_config`). Không để CLI tự điền nhân "latest". Bản được dùng lấy từ **danh sách bản nhân kèm tỉ lệ** trong cài đặt; mặc định 157 : 156 : 155 = 5 : 3 : 2 (cả ba đã tải về máy, đo 2026-11-15). Tỉ lệ là hạn mức đếm được, không phải xác suất: cứ 10 profile tạo mới thì đúng 5 cái bản mới nhất, 3 cái bản thứ hai, 2 cái bản cũ nhất. Thêm bản mới vào danh sách thì người dùng phải đặt lại tỉ lệ; chưa đặt thì không dùng bản đó. Tỉ lệ chỉ áp cho profile tạo mới. Tạo lại từ gói thì dùng đúng bản của profile gốc (đọc `Last Version` trong thư mục dữ liệu); bản gốc không có trong danh sách hoặc chưa tải về thì dừng và hỏi, không tự đổi bản. Nhân cũ hơn bản đã ghi dữ liệu làm mất localStorage/IndexedDB (đã đo).
+7. **User-Agent và nhân Chrome phải cùng phiên bản khi tạo profile.** Mọi lần tạo profile (mới, thử, hay tạo lại từ gói) truyền rõ phiên bản: bản Chrome trong User-Agent bằng bản nhân (`browser_kernel_config`). Không để CLI tự điền nhân "latest". Bản được dùng lấy từ **danh sách bản nhân kèm tỉ lệ** trong cài đặt; mặc định 157 : 156 : 155 = 5 : 3 : 2 (cả ba đã tải về máy, đo 2026-11-15). Profile tạo mới bốc bản **ngẫu nhiên nhưng bám tỉ lệ** (chủ dự án chọn 2026-11-15): bản nào đang thiếu so với tỉ lệ mới được bốc, thiếu nhiều thì dễ được bốc hơn; không có thứ tự cố định, nhưng với 5 : 3 : 2 cứ đủ 10 profile là ra 5 / 3 / 2 và không bản nào lệch quá khoảng 1,5 profile. Không bốc độc lập 50/30/20. Thêm bản mới vào danh sách thì người dùng phải đặt lại tỉ lệ; chưa đặt thì không dùng bản đó. Tỉ lệ chỉ áp cho profile tạo mới. Tạo lại từ gói thì dùng đúng bản của profile gốc (đọc `Last Version` trong thư mục dữ liệu); bản gốc không có trong danh sách hoặc chưa tải về thì dừng và hỏi, không tự đổi bản. Nhân cũ hơn bản đã ghi dữ liệu làm mất localStorage/IndexedDB (đã đo).
 
 ## Vùng file — mỗi vùng một phiên ghi
 
@@ -28,7 +28,7 @@ Nhiều phiên Claude cùng làm trong thư mục này và không có gì ngăn 
 | `package.json`, `.gitignore`, `.env.example`, `src/adspower/`, `scripts/adspower-*.mjs`, `scripts/lib.mjs` | AdsPower API capabilities | Lớp bọc quanh CLI `ads`, script chạy thử, proxy thử |
 | `src/session/` (trừ `login.js`), `src/cli/` | AdsPower cookie transfer automation | Xuất / nạp / kiểm tra / retire / restore dữ liệu profile |
 | `scripts/cookie-refresh.mjs`, `src/session/login.js`, `src/refresh/` (file mới đặt ở đây) | Tự động đăng nhập khi cookie hết hạn | Làm mới cookie định kỳ, đăng nhập lại |
-| `src/ui/`, `scripts/ui-*.mjs` | Giao diện theo dõi và quản lý profile | Giao diện theo dõi và quản lý profile |
+| `src/ui/`, `scripts/ui-*.mjs`, `.claude/launch.json` | Giao diện theo dõi và quản lý profile | Giao diện theo dõi và quản lý profile |
 | `CLAUDE.md`, `docs/` | Phiên điều phối | Luật, kế hoạch |
 
 File dùng chung (`package.json`, `.env.example`, `.gitignore`): chỉ phiên API sửa. Phiên khác cần thêm script npm, biến môi trường hay dependency thì nhắn phiên API, kèm đúng dòng cần thêm.
@@ -40,5 +40,10 @@ Cần một hàm ở vùng khác (ví dụ thêm tùy chọn cho `openProfile`):
 Thử theo thứ tự, dừng ở lớp đầu tiên đủ giữ đăng nhập:
 
 1. **Cookie** — `get-profile-cookies` để xuất, `create-browser` với tham số `cookie` để nạp.
-2. **User-Agent và proxy** — đọc từ profile cũ, tạo profile mới với UA ghim vào `fingerprint_config.ua` và cùng proxy. `fingerprint_config` **không đọc được qua API** (chỉ ghi được khi tạo/sửa; kiểm 2026-11-14 ở tài liệu Postman và mã nguồn CLI, chưa đo trên API thật), nên nhiễu canvas/WebGL/audio của profile mới sẽ khác profile cũ.
-3. **localStorage, IndexedDB** — API không có lệnh xuất; đọc/ghi theo origin bằng Playwright khi profile đang mở. Chép nguyên thư mục dữ liệu profile là phương án cuối.
+2. **User-Agent và proxy** — đọc từ profile cũ, tạo profile mới với UA ghim vào `fingerprint_config.ua` và cùng proxy. `fingerprint_config` **không đọc được qua API** (chỉ ghi được khi tạo/sửa; đo 2026-11-15 trên API thật). Nhiễu canvas / ảnh WebGL / audio / clientRects là **bốn số nguyên của mỗi profile**: đọc được từ tham số khởi chạy của trình duyệt đang mở, ghi được bằng lệnh update sau khi tạo (lúc tạo thì bị bỏ qua) — xem ngoại lệ gọi thẳng API ở mục Môi trường. Đo 2026-11-15 trên profile thử, ba phiên (noise, API có profile đối chứng, cookie): ghi số của profile gốc thì profile mới ra cùng hash canvas và ảnh WebGL — Chrome 155, 156, 157, cả ẩn lẫn hiện cửa sổ (155 hiện cửa sổ: một cặp). `audio_id` chỉ tồn tại khi profile được tạo với nhiễu audio bật; dựng lại thì đặt chế độ audio theo gốc rồi mới ghi số. `client_rects_id` ghi được nhưng chưa chứng minh có tác dụng (hash clientRects giống nhau ở mọi profile). Sửa `fingerprint_config` của profile đang có qua update bị từ chối, trừ bốn số nhiễu: đổi fingerprint nghĩa là tạo lại profile. Vẫn khác sau khi dựng lại: `uaData.platformVersion`, danh sách giọng đọc, và WebGL renderer nếu không đặt `webgl_config`. Chưa đo: máy khác / GPU khác, profile thật.
+3. **localStorage, IndexedDB, extension, mật khẩu đã lưu** — API không có lệnh xuất. `retire` chép thư mục dữ liệu của profile (`C:\.ADSPOWER_GLOBAL\cache\<id>_*`) vào `data/cache-backups/`. Xóa profile làm mất thư mục này kể cả khi khôi phục từ thùng rác (đã đo), nên khôi phục phải chép lại. Dựng lại từ gói: tạo profile → ghi số nhiễu → mở mồi một lần để AdsPower dựng thư mục → chép bản sao lưu vào, TRỪ các file AdsPower tự ghi mỗi lần mở (cấu hình fingerprint riêng của profile); chép đè các file đó làm lệch canvas và ảnh WebGL (đã đo). Cách này mới đo một lần (Chrome 156, ẩn, có localStorage); chưa đo IndexedDB, 155/157, hiện cửa sổ.
+
+## Khôi phục: hai đường
+
+- **Trong 30 ngày — khôi phục từ thùng rác:** đúng profile cũ, cùng mã, fingerprint giữ nguyên (đo: 54/54 trường khớp sau khi chép lại thư mục dữ liệu). Thùng rác không chiếm chỗ trong hạn mức 22 profile; khôi phục cần một chỗ trống; khôi phục rồi `retire` lại thì hạn 30 ngày tính lại.
+- **Quá 30 ngày — dựng lại từ gói:** profile mới, mã mới. Luôn chạy đối chiếu sau khi dựng lại.

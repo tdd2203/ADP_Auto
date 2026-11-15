@@ -37,7 +37,7 @@ export function clearKernelCache() {
 }
 
 /**
- * Kernel list, the saved ratio, the version the next new profile will get, and the actual spread over
+ * Kernel list, the saved ratio, the odds of the next draw (not a fixed next version), and the actual spread over
  * the vault's profiles: Chrome major in the UA (get-profile-ua) and the engine that last ran the
  * profile (cache "Last Version"; unknown for a profile never opened).
  */

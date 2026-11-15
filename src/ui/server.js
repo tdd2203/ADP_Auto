@@ -207,7 +207,7 @@ async function api(req, res, url) {
   if (method === 'POST' && m) {
     const action = JOB_ACTIONS[m[1]];
     if (!action) throw new HttpError(404, `Không có thao tác ${m[1]}`);
-    const job = action(await readJson(req));
+    const job = await action(await readJson(req)); // some actions check AdsPower before creating the job
     return sendJson(res, 202, { job: jobs.summary(job) });
   }
   throw new HttpError(404, 'Không có API này');

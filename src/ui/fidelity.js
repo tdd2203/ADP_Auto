@@ -12,13 +12,40 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { PROJECT_ROOT } from '../adspower/index.js';
-import { probeFingerprint, findCacheDir, pickProxyConfig } from '../session/index.js';
+import { probeFingerprint, findCacheDir, pickProxyConfig, NOISE_FIELDS, seedsProblem, weakFieldsForSeeds } from '../session/index.js';
 
 /**
  * Fingerprint values the Local API cannot copy into a NEW profile (measured, see
  * src/session/fingerprint.js). A recycle-bin restore keeps them; a recreate changes them.
+ * Exception: when the bundle carries the source's noise seeds, a recreate writes them, and the
+ * seed-driven hashes (canvas, webglImage, audio) must match again, with or without the browser-data
+ * folder copied back (cookie session, measured 2026-11-15, TEST, Chrome 156, hidden). A difference
+ * there is then a real failure, not "known". A null canvas / webgl image seed (the kernel ran
+ * without it) cannot be copied. A null audio_id means the source ran without audio noise, and the
+ * recreate turns it off too, so audio must still match.
  */
 export const NOT_COPYABLE = new Set(['canvas', 'webglImage', 'audio', 'voices', 'uaData.platformVersion']);
+const SEED_OF = { canvas: 'canvas_id', webglImage: 'webgl_image_id' };
+
+/** Field a recreate is known not to reproduce, given the bundle's noise seeds. */
+function knownDiff(field, seeds) {
+  if (!NOT_COPYABLE.has(field)) return false;
+  if (!NOISE_FIELDS.includes(field)) return true;
+  if (!seeds || seedsProblem(seeds)) return true;
+  return Boolean(SEED_OF[field]) && seeds[SEED_OF[field]] === null;
+}
+
+/**
+ * Fields whose equality proves nothing, with the reason. clientRects: the probe's hash is the same on
+ * every profile (noise session, measured 2026-11-15). audio, when the source has audio noise off:
+ * every such profile has the same hash (weakFieldsForSeeds).
+ */
+function weakFields(seeds) {
+  return {
+    clientRects: 'Khớp nhưng không chứng minh gì: giá trị đo này giống nhau trên mọi profile',
+    ...(weakFieldsForSeeds(seeds).audio ? { audio: 'Khớp nhưng không chứng minh gì: gốc tắt nhiễu audio, mọi profile như vậy cùng một giá trị' } : {}),
+  };
+}
 
 const FP_LABELS = {
   userAgent: 'User-Agent',
@@ -164,18 +191,34 @@ async function checkFingerprint(ads, profileId, bundle, recreated) {
   const a = flattenFingerprint(base);
   const b = flattenFingerprint(now);
   const fields = [...new Set([...Object.keys(a), ...Object.keys(b)])];
+  const seeds = bundle.noise?.seeds ?? null;
+  const weak = weakFields(seeds);
+  const known = (f) => recreated && knownDiff(f, seeds);
+  const note = (f) => {
+    if (!recreated) return '';
+    if (known(f)) return 'Không chép được sang profile mới (đã biết)';
+    if (NOT_COPYABLE.has(f) && NOISE_FIELDS.includes(f)) return 'Chép bằng số nhiễu đã lưu: phải khớp';
+    return '';
+  };
   return {
     mode,
     rows: rowsFrom(
       'fingerprint',
-      fields.map((f) => ({
-        field: f,
-        label: FP_LABELS[f] ?? f,
-        expected: a[f] ?? '(không có)',
-        actual: b[f] ?? '(không có)',
-        known: recreated && NOT_COPYABLE.has(f),
-        note: recreated && NOT_COPYABLE.has(f) ? 'Không chép được sang profile mới (đã biết)' : '',
-      })),
+      fields.map((f) => {
+        const expected = a[f] ?? '(không có)';
+        const actual = b[f] ?? '(không có)';
+        // Equal but meaningless: shown, not counted as a match. A difference still counts.
+        const proofless = weak[f] && expected === actual;
+        return {
+          field: f,
+          label: FP_LABELS[f] ?? f,
+          expected,
+          actual,
+          known: known(f),
+          info: Boolean(proofless),
+          note: proofless ? weak[f] : note(f),
+        };
+      }),
     ),
   };
 }

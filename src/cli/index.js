@@ -4,9 +4,11 @@
 //   export  <profile_id> [--measure] [--show] [--out file]   save cookies, UA, proxy (+ measured fingerprint) to data/bundles/
 //   inspect <bundle.json> [--site host]             summary of a bundle, no secrets
 //   import  <bundle.json> [--test] [--name N] [--group G]   always build a NEW profile from a bundle
-//   retire  <profile_id> --yes [--no-measure] [--no-cache] [--show]   export + back up the browser data folder, then DELETE
+//   retire  <profile_id> --yes [--show]             export (measured, noise seeds) + back up the browser data folder,
+//                                                   read both back, then DELETE (rule 1: the only way a real profile is deleted)
 //   restore <bundle.json> [--recreate] [--test] [--group G] [--no-cache]  recycle bin first (same profile), else recreate
 //   verify  <profile_id> --site <host> [--show | --headless] open the profile and check it is logged in
+//   compare <profile_id> <bundle.json>             open the profile once, compare its fingerprint with the bundle's measurement
 //
 // Browser windows are hidden by default (ADS_HEADLESS in the wrapper); --show opens a visible window.
 // --test profiles use the shared test proxies (ADS_TEST_PROXY_IDS), never a real profile's proxy.
@@ -21,16 +23,18 @@ import path from 'node:path';
 import { AdsPower } from '../adspower/index.js';
 import {
   exportProfile, importBundle, retireProfile, restoreProfile, verifyProfile,
-  saveBundle, loadBundle, summarizeCookies, kernelCheck, allowedKernels,
+  saveBundle, loadBundle, summarizeCookies, kernelCheck, allowedKernels, compareWithBundle, proxyProblem,
+  seedsProblem, emptySeeds,
 } from '../session/index.js';
 
 const USAGE = `Usage:
   export  <profile_id> [--measure] [--show] [--out file]
   inspect <bundle.json> [--site host]
   import  <bundle.json> [--test] [--name N] [--group G]
-  retire  <profile_id> --yes [--no-measure] [--no-cache] [--show]
+  retire  <profile_id> --yes [--show]
   restore <bundle.json> [--recreate] [--test] [--name N] [--group G] [--no-cache]
-  verify  <profile_id> --site <host> [--show | --headless]`;
+  verify  <profile_id> --site <host> [--show | --headless]
+  compare <profile_id> <bundle.json>`;
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -49,7 +53,7 @@ const { positionals, values } = parseArgs({
     yes: { type: 'boolean', default: false },
   },
 });
-const [command, target] = positionals;
+const [command, target, second] = positionals;
 const print = (obj) => console.log(JSON.stringify(obj, null, 2));
 
 function describeBundle(bundle, file, site) {
@@ -58,6 +62,8 @@ function describeBundle(bundle, file, site) {
   const allowed = allowedKernels(new AdsPower());
   const kernel = kernelCheck(bundle.config.ua, bundle.config.engine_version, { allowed });
   if (kernel.problem) console.error(`Warning (rule 7): ${kernel.problem}. import/restore --recreate will refuse this bundle.`);
+  const proxy = proxyProblem(bundle.config.user_proxy_config);
+  if (proxy) console.error(`Warning (proxy mandatory): ${proxy}. import/restore --recreate will refuse this bundle (except --test).`);
   return {
     file: file && path.relative(process.cwd(), file),
     exported_at: bundle.exported_at,
@@ -82,6 +88,10 @@ function describeBundle(bundle, file, site) {
     fingerprintCopied: Object.keys(bundle.config.fingerprint_config ?? {}),
     fingerprintMeasuredIn: bundle.fingerprint?.measured?.mode ?? null,
     fingerprintGaps: bundle.fingerprint?.gaps ?? null,
+    // Field names only: the seed values stay in the bundle (they identify the fingerprint).
+    noiseSeeds: bundle.noise?.seeds
+      ? { copied: true, read_at: bundle.noise.read_at, notLaunchedWith: emptySeeds(bundle.noise.seeds), problem: seedsProblem(bundle.noise.seeds) }
+      : null,
     cache: bundle.cache ? { backup_dir: bundle.cache.backup_dir, mb: Math.round(bundle.cache.bytes / 1e5) / 10, files: bundle.cache.files } : null,
     cookies: summarizeCookies(bundle.cookies, { site }),
   };
@@ -90,6 +100,13 @@ function describeBundle(bundle, file, site) {
 function warnOnKernel(result) {
   if (result.method !== 'recycle-bin' && result.kernel_pick && result.kernel_pick !== 'named') {
     console.error(`Warning (rule 7): the profile got Chrome ${result.kernel} from the new-profile quota (${result.kernel_pick}), not the source's version.`);
+    process.exitCode = 1;
+  }
+}
+
+function warnOnNoise(result) {
+  if (result.noiseSeeds?.written === false) {
+    console.error(`Warning: noise seeds were not written (${result.noiseSeeds.error}); canvas/webgl image/audio will differ.`);
     process.exitCode = 1;
   }
 }
@@ -133,15 +150,19 @@ async function main() {
       print(result);
       warnOnCookieCheck(result);
       warnOnKernel(result);
+      warnOnNoise(result);
       break;
     }
     case 'retire': {
       if (!values.yes) {
         throw new Error(`retire deletes profile ${target} (it goes to the AdsPower recycle bin for 30 days). Re-run with --yes to confirm.`);
       }
+      if (values.measure === false || values.cache === false) {
+        throw new Error('retire always measures and backs up the browser data folder (rule 1): --no-measure / --no-cache are not accepted.');
+      }
       const ads = await connected();
-      const { file, bundle } = await retireProfile(ads, target, { measure: values.measure ?? true, cache: values.cache ?? true, show: values.show });
-      print({ retired: target, ...describeBundle(bundle, file, values.site) });
+      const { file, bundle, check } = await retireProfile(ads, target, { show: values.show });
+      print({ retired: target, readBackBeforeDelete: { cookies: check.cookies, cache: check.cache, kernel: check.kernel }, ...describeBundle(bundle, file, values.site) });
       break;
     }
     case 'restore': {
@@ -150,6 +171,7 @@ async function main() {
       print(result);
       warnOnCookieCheck(result);
       warnOnKernel(result);
+      warnOnNoise(result);
       break;
     }
     case 'verify': {
@@ -157,6 +179,17 @@ async function main() {
       const ads = await connected();
       const mode = values.show ? { headless: '0' } : values.headless ? { headless: '1' } : {};
       print(await verifyProfile(ads, target, values.site, mode));
+      break;
+    }
+    case 'compare': {
+      if (!second) throw new Error('compare needs <profile_id> <bundle.json>');
+      const ads = await connected();
+      const result = await compareWithBundle(ads, target, loadBundle(second));
+      print(result);
+      if (result.unexpected.length) {
+        console.error(`Different although copied: ${result.unexpected.join(', ')}`);
+        process.exitCode = 1;
+      }
       break;
     }
     default:

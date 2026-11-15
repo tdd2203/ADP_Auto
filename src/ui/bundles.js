@@ -35,6 +35,7 @@ function summarize(file) {
     proxy: { soft: px.proxy_soft ?? '', host: px.proxy_host ?? '', auth: Boolean(px.proxy_user) },
     cache: bundle.cache ? { mb: Math.round(bundle.cache.bytes / 1e5) / 10, files: bundle.cache.files } : null,
     measured: Boolean(bundle.fingerprint?.measured),
+    seeds: Boolean(bundle.noise?.seeds), // noise seeds saved: a recreate keeps canvas / WebGL image / audio
     gaps: bundle.fingerprint?.gaps ?? [],
   };
 }

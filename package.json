@@ -20,6 +20,7 @@
     "ads:proxies": "node scripts/adspower-free-proxies.mjs",
     "ads:kernels": "node scripts/adspower-kernel-match.mjs",
     "ads:quota": "node scripts/adspower-kernel-quota.mjs",
+    "ads:noise": "node scripts/adspower-noise-seeds.mjs",
     "ads:refresh": "node scripts/cookie-refresh.mjs",
     "ui": "node src/ui/server.js"
   }
