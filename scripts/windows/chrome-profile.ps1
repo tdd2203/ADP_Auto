@@ -1,8 +1,8 @@
 # Open the installed Google Chrome with one separate data folder per account.
 # Chrome runs unmodified: no proxy, no fingerprint options, no debugging port. Log in by hand.
-#   .\scripts\chrome-profile.ps1 -Name work              create if needed, then open
-#   .\scripts\chrome-profile.ps1 -Name work -Shortcut    also put a shortcut on the Desktop
-#   .\scripts\chrome-profile.ps1 -List
+#   .\scripts\windows\chrome-profile.ps1 -Name work              create if needed, then open
+#   .\scripts\windows\chrome-profile.ps1 -Name work -Shortcut    also put a shortcut on the Desktop
+#   .\scripts\windows\chrome-profile.ps1 -List
 param(
   [string]$Name,
   [switch]$List,
