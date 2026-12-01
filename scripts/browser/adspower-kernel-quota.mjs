@@ -5,9 +5,9 @@
 //   - whenever runs x share is a whole number for every version, the counts are exact;
 //   - no version is ever 2 or more profiles away from its share at any point;
 //   - the order really varies (different sequences across trials).
-// Usage: node scripts/adspower-kernel-quota.mjs [--runs=10,20] [--trials=10000] [--mix=157:5,156:3,155:2]
-import { AdsPower } from '../src/adspower/index.js';
-import { pickByShare } from '../src/adspower/kernel.js';
+// Usage: node scripts/browser/adspower-kernel-quota.mjs [--runs=10,20] [--trials=10000] [--mix=157:5,156:3,155:2]
+import { AdsPower } from '../../src/browser/adspower/index.js';
+import { pickByShare } from '../../src/browser/adspower/kernel.js';
 
 const argOf = (name) => process.argv.find((a) => a.startsWith(`--${name}=`))?.split('=')[1];
 const runs = (argOf('runs') ?? '10,20').split(',').map(Number).filter((n) => n > 0);

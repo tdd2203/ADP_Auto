@@ -1384,7 +1384,7 @@ function createDialog(emails) {
 }
 
 // ---- Chrome kernels --------------------------------------------------------------------
-// The server reads, validates and saves the ratio (src/adspower/). New profiles follow it; restoring a
+// The server reads, validates and saves the ratio (src/browser/adspower/). New profiles follow it; restoring a
 // profile always keeps its own version, so no version can be picked on that path here.
 // Counts cover only profiles linked to the vault's (non-TEST) email accounts.
 

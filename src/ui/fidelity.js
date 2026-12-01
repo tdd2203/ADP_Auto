@@ -11,16 +11,16 @@
 // The report holds no cookie values, proxy credentials or account passwords.
 import fs from 'node:fs';
 import path from 'node:path';
-import { PROJECT_ROOT } from '../adspower/index.js';
+import { PROJECT_ROOT } from '../browser/adspower/index.js';
 import {
   probeFingerprint, findCacheDir, pickProxyConfig, NOISE_FIELDS, seedsProblem, weakFieldsForSeeds,
   canWriteClientHints,
-} from '../session/index.js';
+} from '../browser/session/index.js';
 import { hasClientHints } from './bundles.js';
 
 /**
  * Fingerprint values the Local API cannot copy into a NEW profile (measured, see
- * src/session/fingerprint.js). A recycle-bin restore keeps them; a recreate changes them.
+ * src/browser/session/fingerprint.js). A recycle-bin restore keeps them; a recreate changes them.
  * Exception: when the bundle carries the source's noise seeds, a recreate writes them, and the
  * seed-driven hashes (canvas, webglImage, audio) must match again, with or without the browser-data
  * folder copied back (cookie session, measured 2026-11-15, TEST, Chrome 156, hidden). A difference
@@ -289,7 +289,7 @@ function checkFolder(profileId, bundle) {
 // ---- report -------------------------------------------------------------------------------
 
 /**
- * @param {import('../adspower/index.js').AdsPower} ads
+ * @param {import('../browser/adspower/index.js').AdsPower} ads
  * @param {string} profileId profile to check (the restored or recreated one)
  * @param {object} bundle baseline (loadBundle)
  * @param {{bundleFile?:string, step?:(name:string)=>void, hintsWritten?:boolean}} [opts]

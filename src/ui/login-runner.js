@@ -1,14 +1,14 @@
 // Check a profile's login on a site and, when asked, log it back in.
-// Same steps as scripts/cookie-refresh.mjs, reported per profile to the dashboard:
+// Same steps as scripts/tasks/claude/cookie-refresh.mjs, reported per profile to the dashboard:
 // open → visit the site → logged in? → (logged out and login asked) loginSite → close.
-// loginSite (src/session/login.js) types the email, then reads the verification email through the
+// loginSite (src/tasks/claude/login.js) types the email, then reads the verification email through the
 // temp-mail API (EmailClient, EMAIL_API_KEY) and opens the link inside the profile.
 // A profile that is already open is skipped: someone may be using that browser, and this
 // runner always closes the browser it opened.
-import { SITES } from '../session/verify.js';
-import { SITE_LOGINS, loginSite } from '../session/login.js';
-import { evaluateInNewTab } from '../adspower/cdp.js';
-import { EmailClient } from '../refresh/email-client.js';
+import { SITES } from '../browser/session/verify.js';
+import { SITE_LOGINS, loginSite } from '../tasks/claude/login.js';
+import { evaluateInNewTab } from '../browser/adspower/cdp.js';
+import { EmailClient } from '../tasks/claude/email-client.js';
 import { CancelledError } from './jobs.js';
 
 // proxy_detection '1' keeps AdsPower's start page (start.adspower.net, shows the exit IP / proxy) as
@@ -109,7 +109,7 @@ export async function checkProfile({ ads, monitor }, ctx, profile, opts) {
       } else {
         ctx.update(key, 'logging-in', opts.email);
         log(`Mất đăng nhập → tự đăng nhập bằng ${opts.email}`);
-        // loginSite's log lines (src/session/login.js) drive the row status: a visual hCaptcha must
+        // loginSite's log lines (src/tasks/claude/login.js) drive the row status: a visual hCaptcha must
         // be solved by hand in the visible window within 180 s, so the page has to say so loudly.
         const onLog = (m) => {
           const s = String(m).trim();

@@ -2,8 +2,8 @@
 // A proxy counts as used when its host:port matches a profile's user_proxy_config, or when the
 // proxy list itself reports profiles bound to it. Prints ids, type, country and usage only:
 // never host credentials (proxy user / password).
-// Usage: node scripts/adspower-free-proxies.mjs
-import { AdsPower } from '../src/adspower/index.js';
+// Usage: node scripts/browser/adspower-free-proxies.mjs
+import { AdsPower } from '../../src/browser/adspower/index.js';
 
 const SECRET = /(pass|pwd|user|token|secret|key)/i;
 const ads = new AdsPower();

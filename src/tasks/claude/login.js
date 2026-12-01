@@ -1,7 +1,7 @@
 // Site-specific login handlers using raw CDP.
 // Each handler receives an interactive tab and performs multi-step login.
 // Currently supports: claude.ai (email → verification link opened in the same browser).
-import { connectCdp } from '../adspower/cdp.js';
+import { connectCdp } from '../../browser/adspower/cdp.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -138,7 +138,7 @@ function fillScript(selector, value) {
  * Transient network / 5xx errors are retried until the deadline instead of
  * failing the whole login on the first hiccup. The URL is never logged: the part
  * after '#' is a one-time token.
- * @param {import('../refresh/email-client.js').EmailClient} mail
+ * @param {import('./email-client.js').EmailClient} mail
  * @param {string} email
  * @param {{ since?:string, timeoutMs?:number, log?:Function }} opts
  * @returns {Promise<string>} the magic-link URL

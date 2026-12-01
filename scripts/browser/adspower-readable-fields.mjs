@@ -2,10 +2,10 @@
 // and which fingerprint_config fields can only be written (create/update).
 // Prints field names and types only, never values: get-browser-list returns proxy and
 // account passwords in plain text. Writes nothing to disk.
-// Usage: node scripts/adspower-readable-fields.mjs [profile_id]   (default: first profile in the list)
+// Usage: node scripts/browser/adspower-readable-fields.mjs [profile_id]   (default: first profile in the list)
 import fs from 'node:fs';
 import path from 'node:path';
-import { AdsPower, PROJECT_ROOT } from '../src/adspower/index.js';
+import { AdsPower, PROJECT_ROOT } from '../../src/browser/adspower/index.js';
 
 const SECRET = /(pass|pwd|token|secret|fakey|api_?key|proxy_user|username|login_user|cookie)/i;
 

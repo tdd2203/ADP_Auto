@@ -1,19 +1,19 @@
-# src/refresh — làm mới cookie và đăng nhập lại
+# src/tasks/claude — làm mới cookie và đăng nhập lại
 
-Mở từng profile theo lịch, vào trang để biết còn đăng nhập không; profile nào mất đăng nhập thì tự đăng nhập lại qua link xác minh trong email. Vùng này gồm `src/refresh/` (`cookie-store.js`, `email-client.js`), `src/session/login.js`, và script `scripts/cookie-refresh.mjs`.
+Mở từng profile theo lịch, vào trang để biết còn đăng nhập không; profile nào mất đăng nhập thì tự đăng nhập lại qua link xác minh trong email. Vùng này gồm `src/tasks/claude/` (`cookie-store.js`, `email-client.js`), `src/tasks/claude/login.js`, và script `scripts/tasks/claude/cookie-refresh.mjs`.
 
 > *README này viết 2026-11-15 bằng cách đọc mã của vùng. Mốc đo (2026-11-15) dẫn lại từ chú thích trong mã — do phiên giữ vùng đo; phiên viết README không chạy lại. Phần đăng nhập thật trên claude.ai qua hộp thư API thì chính mã cũng ghi là chưa chạy đủ.*
 
-## Chạy — `scripts/cookie-refresh.mjs`
+## Chạy — `scripts/tasks/claude/cookie-refresh.mjs`
 
 ```bash
 # Chặng 1: chỉ kiểm còn đăng nhập không
-node scripts/cookie-refresh.mjs --site claude.ai --all
-node scripts/cookie-refresh.mjs --site claude.ai --profile jXXXX [--profile jYYYY]
-node scripts/cookie-refresh.mjs --site claude.ai --group "Tên nhóm"
+node scripts/tasks/claude/cookie-refresh.mjs --site claude.ai --all
+node scripts/tasks/claude/cookie-refresh.mjs --site claude.ai --profile jXXXX [--profile jYYYY]
+node scripts/tasks/claude/cookie-refresh.mjs --site claude.ai --group "Tên nhóm"
 
 # Chặng 2: mất đăng nhập thì tự đăng nhập lại (cần EMAIL_API_KEY trong .env)
-node scripts/cookie-refresh.mjs --site claude.ai --profile jXXXX --login --email me@domain.org
+node scripts/tasks/claude/cookie-refresh.mjs --site claude.ai --profile jXXXX --login --email me@domain.org
 ```
 
 Cờ: `--show` hiện cửa sổ (mặc định ẩn), `--dry` chỉ liệt kê profile. `--login` bắt buộc kèm `--email`. Mở profile với `proxy_detection = 1`, `last_opened_tabs = 0`: tab đầu giữ trang khởi động của AdsPower (`start.adspower.net`) để thấy proxy đang dùng; `proxy_detection = 0` làm tab đầu thành `about:blank` (đo 2026-12-01, profile thử, chạy ẩn).
@@ -30,7 +30,7 @@ Mỗi lần kiểm/đăng nhập, đọc cookie hiện tại qua CDP và **xuấ
 - Xuất text một dòng mỗi tài khoản: `data/cookies/sessions.txt`, dạng `email------<JSON mảng toàn bộ cookie claude.ai>` (`SESSION_SEP = "------"`). `upsertSessionLine` chèn/thay dòng theo tiền tố email.
 - `syncSessionCookies` trả `{ status, claudeCookieCount }` với `status`: `saved-new` · `updated` · `unchanged` · `no-session` (không thấy cookie claude.ai = coi như đã đăng xuất).
 
-## Đăng nhập lại — `src/session/login.js`
+## Đăng nhập lại — `src/tasks/claude/login.js`
 
 Chỉ claude.ai hiện có handler (`SITE_LOGINS`). Luồng `loginClaudeAi`:
 
@@ -52,7 +52,7 @@ Client mỏng cho API temp-mail `mail.magicskill.org` (Node 24, không dependenc
 | `cookie-store.js` | đọc cookie qua CDP; lưu ảnh chụp đầy đủ (đổi-mới theo `sessionKey`/`sessionKeyV3`); `sessions.txt` (`email------<JSON cookie claude.ai>`) |
 | `email-client.js` | client API hộp thư tạm (`mail.magicskill.org`) |
 | `../session/login.js` | handler đăng nhập claude.ai: gõ email, chờ captcha tay, mở link xác minh |
-| `../../scripts/cookie-refresh.mjs` | chạy theo lịch: kiểm/làm mới, đăng nhập lại khi mất phiên |
+| `../../../scripts/tasks/claude/cookie-refresh.mjs` | chạy theo lịch: kiểm/làm mới, đăng nhập lại khi mất phiên |
 
 ## Bí mật và an toàn
 
@@ -63,4 +63,4 @@ Client mỏng cho API temp-mail `mail.magicskill.org` (Node 24, không dependenc
 ## Đã thử / chưa thử (theo chú thích trong mã)
 
 - **Đo 2026-11-15**: claude.ai dùng hạn phiên tuyệt đối, vào trang không gia hạn → nền tảng của cách lưu theo `sessionKey`.
-- **Chưa chạy đủ**: đăng nhập lại **thật** trên claude.ai qua hộp thư API cần một profile thật đang mất đăng nhập (xem mục "Chưa thử" trong [../ui/README.md](../ui/README.md)). Captcha hình của claude.ai phải có người trực giải tay — không tự động được.
+- **Chưa chạy đủ**: đăng nhập lại **thật** trên claude.ai qua hộp thư API cần một profile thật đang mất đăng nhập (xem mục "Chưa thử" trong [../ui/README.md](../../ui/README.md)). Captcha hình của claude.ai phải có người trực giải tay — không tự động được.

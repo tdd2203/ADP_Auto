@@ -6,13 +6,13 @@
 // PASS when C's navigator.languages is exactly the written list and contains no fr-* tag.
 // On every open the Chrome major of the UA must stay the same (the update must not touch the kernel).
 // navigator.languages, UA and the profile id are not secrets; the browser command line is never printed.
-// Usage: node scripts/adspower-language-check.mjs [--version=155] [--show]
+// Usage: node scripts/browser/adspower-language-check.mjs [--version=155] [--show]
 import fs from 'node:fs';
 import path from 'node:path';
-import { AdsPower, TEST_PREFIX, PROJECT_ROOT, chromeMajorOfUA } from '../src/adspower/index.js';
-import { evaluateInNewTab } from '../src/adspower/cdp.js';
-import { FINGERPRINT_PROBE } from '../src/adspower/fingerprint-probe.js';
-import { runStep, timestamp } from './lib.mjs';
+import { AdsPower, TEST_PREFIX, PROJECT_ROOT, chromeMajorOfUA } from '../../src/browser/adspower/index.js';
+import { evaluateInNewTab } from '../../src/browser/adspower/cdp.js';
+import { FINGERPRINT_PROBE } from '../../src/browser/adspower/fingerprint-probe.js';
+import { runStep, timestamp } from '../lib.mjs';
 
 const version = process.argv.find((a) => a.startsWith('--version='))?.slice(10) ?? '155';
 // Always the TEST account: TEST- profiles, test proxy, test key (ADS_TEST_API_KEY).
@@ -66,7 +66,7 @@ try {
   const p = await runStep('create TEST profile (Windows, VN proxy)', () =>
     ads.createProfile({
       name: `${TEST_PREFIX}-lang-${timestamp()}`,
-      remark: 'scripts/adspower-language-check.mjs - safe to delete',
+      remark: 'scripts/browser/adspower-language-check.mjs - safe to delete',
       ...ads.testProxy(0),
       fingerprint_config: {
         random_ua: { ua_version: [version], ua_system_version: ['Windows 11'] },

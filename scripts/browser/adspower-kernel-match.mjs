@@ -4,13 +4,13 @@
 //   createProfile().chrome_version, get-profile-ua, navigator.userAgent,
 //   userAgentData fullVersionList, CDP Browser.getVersion, "<cache folder>/Last Version".
 // One profile at a time; each is closed and deleted before the next. Touches only TEST profiles.
-// Usage: node scripts/adspower-kernel-match.mjs [--versions=155,156] [--show]
+// Usage: node scripts/browser/adspower-kernel-match.mjs [--versions=155,156] [--show]
 import fs from 'node:fs';
 import path from 'node:path';
-import { AdsPower, TEST_PREFIX, PROJECT_ROOT, chromeMajorOfUA } from '../src/adspower/index.js';
-import { connectCdp, evaluateInNewTab } from '../src/adspower/cdp.js';
-import { findCacheDir } from '../src/session/cache.js'; // read-only: where AdsPower keeps the profile's data folder
-import { runStep, timestamp } from './lib.mjs';
+import { AdsPower, TEST_PREFIX, PROJECT_ROOT, chromeMajorOfUA } from '../../src/browser/adspower/index.js';
+import { connectCdp, evaluateInNewTab } from '../../src/browser/adspower/cdp.js';
+import { findCacheDir } from '../../src/browser/session/cache.js'; // read-only: where AdsPower keeps the profile's data folder
+import { runStep, timestamp } from '../lib.mjs';
 
 const ads = new AdsPower(process.argv.includes('--show') ? { headless: '0' } : {});
 const arg = process.argv.find((a) => a.startsWith('--versions='));
@@ -50,7 +50,7 @@ try {
       const created = await runStep(`[${v}] create (version named, test proxy)`, () =>
         ads.createProfile({
           name,
-          remark: 'Created by scripts/adspower-kernel-match.mjs - safe to delete',
+          remark: 'Created by scripts/browser/adspower-kernel-match.mjs - safe to delete',
           ...ads.testProxy(i),
           fingerprint_config: { browser_kernel_config: { type: 'chrome', version: v } },
         }),

@@ -8,7 +8,7 @@ Trang web chạy trên máy (Node 24, không cần cài thêm gói) để xem c�
 node src/ui/server.js            # mặc định cổng 8790; đổi bằng --port 9000 hoặc UI_PORT
 ```
 
-Mở `http://127.0.0.1:8790/`. Cổng và key AdsPower đọc từ `.env` (`ADS_PORT`, `ADS_API_KEY`), như mọi công cụ khác trong dự án. Bước đăng nhập lại cần thêm `EMAIL_API_KEY` (hộp thư API do `src/refresh/email-client.js` dùng).
+Mở `http://127.0.0.1:8790/`. Cổng và key AdsPower đọc từ `.env` (`ADS_PORT`, `ADS_API_KEY`), như mọi công cụ khác trong dự án. Bước đăng nhập lại cần thêm `EMAIL_API_KEY` (hộp thư API do `src/tasks/claude/email-client.js` dùng).
 
 ## Màn hình
 
@@ -25,7 +25,7 @@ Mở `http://127.0.0.1:8790/`. Cổng và key AdsPower đọc từ `.env` (`ADS_
 Mỗi profile đi lần lượt các bước: mở (ẩn, hoặc hiện cửa sổ nếu chọn), vào trang để kiểm còn đăng nhập không, rồi:
 
 - còn đăng nhập: ghi **Còn đăng nhập**;
-- mất đăng nhập và có email: `loginSite()` (`src/session/login.js`) gõ email, đọc email xác minh qua hộp thư API rồi mở link trong profile. Kết quả là **Đã đăng nhập lại** hoặc **Đăng nhập lỗi**;
+- mất đăng nhập và có email: `loginSite()` (`src/tasks/claude/login.js`) gõ email, đọc email xác minh qua hộp thư API rồi mở link trong profile. Kết quả là **Đã đăng nhập lại** hoặc **Đăng nhập lỗi**;
 - mất đăng nhập mà không có email, hoặc trang chưa có bước tự đăng nhập: ghi **Mất đăng nhập** hoặc **Chưa hỗ trợ**.
 
 Cuối cùng profile luôn được đóng (`closeAndConfirm`). "Kiểm đăng nhập" là cùng luồng này nhưng không đăng nhập lại.
@@ -98,9 +98,9 @@ Kết luận của phiếu: **Khớp hết**, **Khác phần đã biết** (tạ
 Nút **Bản nhân Chrome** ở tab Kho mở bảng gồm: các bản đang dùng, đã tải về máy chưa, tỉ lệ, phần trăm mục tiêu, số profile thực tế ở mỗi bản, xác suất của lần tạo tới, và danh sách profile có UA khác bản nhân đã chạy.
 
 - **Chỉ đếm profile gắn với email trong kho** (bỏ tài khoản TEST và profile chưa gắn email), theo góp ý của chủ dự án ngày 2026-11-15. Ghép profile với tài khoản theo liên kết đã gắn, không đoán theo tên.
-- **Đọc, kiểm tra, lưu tỉ lệ và chọn bản cho profile mới thuộc `src/adspower/`** (phiên AdsPower API): `getKernelSettings`, `saveKernelSettings`, `chromeKernels`. `createProfile` không được nêu bản thì tự chọn. Mặc định profile mới **chỉ dùng Chrome 155** (chủ dự án, 2026-12-01). Khi nhiều bản có tỉ lệ lớn hơn 0 thì **bốc ngẫu nhiên nhưng bám theo tỉ lệ** (chủ dự án, 2026-11-15): một bản chỉ được bốc khi nó còn thiếu so với phần của nó, nên tổng số không lệch xa tỉ lệ đã đặt. Vì vậy không có "bản tiếp theo" cố định; hộp chỉ hiện xác suất của lần tạo tới (`kernelQuotaStatus().chances`). Dashboard chỉ gọi các hàm đó và đổi lỗi của chúng (`KernelVersionError`) thành câu tiếng Việt ngắn.
+- **Đọc, kiểm tra, lưu tỉ lệ và chọn bản cho profile mới thuộc `src/browser/adspower/`** (phiên AdsPower API): `getKernelSettings`, `saveKernelSettings`, `chromeKernels`. `createProfile` không được nêu bản thì tự chọn. Mặc định profile mới **chỉ dùng Chrome 155** (chủ dự án, 2026-12-01). Khi nhiều bản có tỉ lệ lớn hơn 0 thì **bốc ngẫu nhiên nhưng bám theo tỉ lệ** (chủ dự án, 2026-11-15): một bản chỉ được bốc khi nó còn thiếu so với phần của nó, nên tổng số không lệch xa tỉ lệ đã đặt. Vì vậy không có "bản tiếp theo" cố định; hộp chỉ hiện xác suất của lần tạo tới (`kernelQuotaStatus().chances`). Dashboard chỉ gọi các hàm đó và đổi lỗi của chúng (`KernelVersionError`) thành câu tiếng Việt ngắn.
 - Tỉ lệ là số nguyên từ 0 trở lên, tổng phải lớn hơn 0. Tỉ lệ 0 nghĩa là bản vẫn nằm trong danh sách (khôi phục dữ liệu đã lưu dùng bản đó vẫn được) nhưng không cấp cho profile mới. Bản chưa tải về máy chỉ đặt được tỉ lệ 0. Thêm bản mới thì phải nhập tỉ lệ trước khi lưu.
-- **Khôi phục / tạo lại từ dữ liệu đã lưu không theo tỉ lệ**, mà dùng đúng bản của profile gốc (`importBundle` trong `src/session/`). Dashboard không cho chọn bản ở luồng này.
+- **Khôi phục / tạo lại từ dữ liệu đã lưu không theo tỉ lệ**, mà dùng đúng bản của profile gốc (`importBundle` trong `src/browser/session/`). Dashboard không cho chọn bản ở luồng này.
 - **Tên profile của tài khoản TEST có tiền tố `TEST` viết hoa** (`profileNameFor` trong `accounts.js`). Lý do: `createProfile` nhận ra profile TEST bằng `startsWith('TEST')` phân biệt hoa thường. Nếu tên là `test-…` viết thường, profile thử sẽ bị đếm như profile thật.
 
 Đã thử 2026-11-15:
@@ -140,7 +140,7 @@ Theo phiên login (2026-11-15), claude.ai có thể đưa ra captcha hình ảnh
 | `accounts.js` | danh sách email (`data/ui/accounts.json`), email đã xóa, gán proxy theo giới hạn |
 | `retention.js` | lưu lần đầu khi gắn email, tự cập nhật cookie, xóa hẳn dữ liệu của email đã xóa sau 7 ngày |
 | `settings.js` | API key email vào `.env`, danh sách hộp thư |
-| `kernels.js` | bảng bản nhân Chrome: gọi hàm của `src/adspower/`, đếm profile của kho |
+| `kernels.js` | bảng bản nhân Chrome: gọi hàm của `src/browser/adspower/`, đếm profile của kho |
 | `fidelity.js` | phiếu đối chiếu bản gốc với profile hiện tại |
 | `bundles.js` | tóm tắt `data/bundles/*.json` (không có giá trị cookie) |
 | `state.js` | đọc/ghi `data/ui/state.json` |

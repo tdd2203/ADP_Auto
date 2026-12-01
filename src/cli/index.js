@@ -20,12 +20,12 @@
 // Output never contains cookie values, proxy passwords or the API key.
 import { parseArgs } from 'node:util';
 import path from 'node:path';
-import { AdsPower } from '../adspower/index.js';
+import { AdsPower } from '../browser/adspower/index.js';
 import {
   exportProfile, importBundle, retireProfile, restoreProfile, verifyProfile,
   saveBundle, loadBundle, summarizeCookies, kernelCheck, allowedKernels, compareWithBundle, proxyProblem,
   seedsProblem, emptySeeds, clientHintsForBundle,
-} from '../session/index.js';
+} from '../browser/session/index.js';
 
 const USAGE = `Usage:
   export  <profile_id> [--measure] [--show] [--out file]

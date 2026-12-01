@@ -9,12 +9,12 @@
 // Files: data/cookies/<profile_id>.json (full snapshot) and data/cookies/sessions.txt
 // (one line per email: email------<JSON array of that account's claude.ai cookies>).
 // data/ is git-ignored.
-import { connectCdp } from '../adspower/cdp.js';
+import { connectCdp } from '../../browser/adspower/cdp.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const DIR = path.join(ROOT, 'data', 'cookies');
 
 /** Read all browser cookies for an open profile via CDP (includes httpOnly). */

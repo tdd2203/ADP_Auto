@@ -1,4 +1,4 @@
-# src/adspower — lớp bọc CLI `ads`
+# src/browser/adspower — lớp bọc CLI `ads`
 
 Lớp bọc mỏng quanh CLI `ads` (npm `adspower-browser` 2.1.5, cài toàn máy) để code khác trong dự án gọi AdsPower Local API mà không tự viết HTTP client. Viết cho Node 24, ESM, không cần dependency.
 
@@ -10,7 +10,7 @@ Lớp bọc mỏng quanh CLI `ads` (npm `adspower-browser` 2.1.5, cài toàn má
    - `ADS_API_KEY`: API key của tài khoản **thật/production** ("key 502"). Khi thiếu key, mọi lệnh thật trừ `status` đều trả "Require api-key".
    - `ADS_TEST_API_KEY`: API key của tài khoản **TEST** ("key 52") — tài khoản chạy profile `TEST-`. Dùng một tài khoản thì để trống.
    - `ADS_DEFAULT_ACCOUNT` (`real` | `test`, mặc định `real`): tài khoản mà `new AdsPower()` dùng cho các lệnh **không phân loại** (list/mở/đọc). Để `test` khi tài khoản TEST đang đăng nhập; đổi sang `real` khi chạy production. Xem mục "Hai tài khoản, một cổng".
-3. Chạy `node scripts/adspower-inventory.mjs` để kiểm tra (chỉ đọc).
+3. Chạy `node scripts/browser/adspower-inventory.mjs` để kiểm tra (chỉ đọc).
 
 ## Chế độ ẩn (mặc định)
 
@@ -125,7 +125,7 @@ Mỗi profile có bốn số nguyên quyết định nhiễu: `canvas_id`, `webg
     1. Tạo profile mới rồi ghi số nhiễu.
     2. **Mở một lần khi chưa có thư mục dữ liệu**, rồi đóng.
     3. Chép bản sao lưu vào, **trừ các file khởi chạy**: `<hex32>*`, `*_Other`, `*.ico`, `sf_*`, `*_updated_time`, `lockfile`, `DevToolsActivePort`, `BrowserMessage`.
-  - Làm như vậy thì bốn số nhiễu, canvas, ảnh WebGL và audio đều khớp, và localStorage vẫn còn. Code nằm ở `isLauncherFile` / `restoreCacheIntoNew` trong `src/session/cache.js`.
+  - Làm như vậy thì bốn số nhiễu, canvas, ảnh WebGL và audio đều khớp, và localStorage vẫn còn. Code nằm ở `isLauncherFile` / `restoreCacheIntoNew` trong `src/browser/session/cache.js`.
 - **Quy trình chép từ profile gốc**:
   1. `readNoiseSeeds(nguồn)`.
   2. `createProfile(...)` với cùng bản Chrome.
@@ -249,14 +249,14 @@ await ads.withProfile(id, async ({ ws }) => { /* ... */ });
 | `getCookies(id)` | `get-profile-cookies` | mảng cookie AdsPower đang lưu (không cần mở trình duyệt) |
 | `getUA(ids)` / `getUAString(id)` | `get-profile-ua` | dữ liệu thô / chuỗi UA |
 | `getProfileConfig(id)` | list + UA | `{ profile, fingerprint_config, user_proxy_config, ua }`; trường nào API không trả thì là `null` |
-| `deleteProfiles(ids, { retire? })` | list + `delete-browser` | profile vào thùng rác 30 ngày. **Luật 1**: không có `retire` thì chỉ xóa profile tên bắt đầu bằng `TEST-` (gặp id khác hoặc không tìm thấy thì từ chối cả lô). `retire: { bundleFile }` chỉ dành cho luồng retire (`src/session/lifecycle.js`): đúng một id, và lớp bọc tự kiểm file gói nằm trong `data/bundles/`, là gói của chính profile đó, chưa từng dùng để xóa (chưa có `deleted_at`), và có thư mục sao lưu dữ liệu trên đĩa. Từ chối thì ném lỗi `err.code = 'DELETE_REFUSED'` trước khi xóa |
+| `deleteProfiles(ids, { retire? })` | list + `delete-browser` | profile vào thùng rác 30 ngày. **Luật 1**: không có `retire` thì chỉ xóa profile tên bắt đầu bằng `TEST-` (gặp id khác hoặc không tìm thấy thì từ chối cả lô). `retire: { bundleFile }` chỉ dành cho luồng retire (`src/browser/session/lifecycle.js`): đúng một id, và lớp bọc tự kiểm file gói nằm trong `data/bundles/`, là gói của chính profile đó, chưa từng dùng để xóa (chưa có `deleted_at`), và có thư mục sao lưu dữ liệu trên đĩa. Từ chối thì ném lỗi `err.code = 'DELETE_REFUSED'` trước khi xóa |
 | `deleteTestProfiles(ids)` | list + `delete-browser` | chỉ xóa profile có tên bắt đầu bằng `TEST-auto-xoa-duoc`, gặp profile khác thì từ chối cả lô (`DELETE_REFUSED`) |
 | `call(command, params, { account? })` | bất kỳ | gọi thẳng một lệnh `ads` qua hàng đợi, với key của `account` (mặc định tài khoản của instance) |
 
 Lỗi API ném ra `AdsCliError`, với `err.apiMessage` là thông điệp gốc của AdsPower.
 
 **Ai đang dùng lớp bọc** (đổi chữ ký hàm nào thì báo phiên đó):
-- `src/session/`, `src/cli/` (phiên cookie): `getProfileConfig`, `getCookies`, `getUAString`, `createProfile` (đọc `chrome_version`, `kernel_pick`; CLI của họ báo lỗi khi `kernel_pick` khác `'named'`), `getKernelSettings().versions[].version`, `assertChromeKernelDownloaded`, `readNoiseSeeds`, `writeNoiseSeeds`, `writeClientHints` (import.js), `clientHintsFromUaData` + `CLIENT_HINT_FIELDS` (fingerprint.js, import thẳng từ `client-hints.js`), `deleteProfiles(…, { retire: { bundleFile } })` (lifecycle.js), `testProxy`, `withProfile`, `closeAndConfirm`, `deleteTestProfiles`, `PROJECT_ROOT`, `TEST_PREFIX`, `cdp.js`.
+- `src/browser/session/`, `src/cli/` (phiên cookie): `getProfileConfig`, `getCookies`, `getUAString`, `createProfile` (đọc `chrome_version`, `kernel_pick`; CLI của họ báo lỗi khi `kernel_pick` khác `'named'`), `getKernelSettings().versions[].version`, `assertChromeKernelDownloaded`, `readNoiseSeeds`, `writeNoiseSeeds`, `writeClientHints` (import.js), `clientHintsFromUaData` + `CLIENT_HINT_FIELDS` (fingerprint.js, import thẳng từ `client-hints.js`), `deleteProfiles(…, { retire: { bundleFile } })` (lifecycle.js), `testProxy`, `withProfile`, `closeAndConfirm`, `deleteTestProfiles`, `PROJECT_ROOT`, `TEST_PREFIX`, `cdp.js`.
 - `src/ui/` (phiên giao diện, `npm run ui`, 127.0.0.1:8790): `status`, `listProfiles`, `listGroups`, `getProfile`, `call('get-opened-browser')` (đọc `list[].user_id`), `openProfile`, `closeAndConfirm`, `getActive`, `deleteTestProfiles` (nút xóa của dashboard chỉ dành cho profile TEST), `testProxy`, `createProfile` (không nêu bản, để lớp bọc bốc theo tỉ lệ), `getKernelSettings`, `saveKernelSettings`, `kernelQuotaStatus`, `chromeKernels`, `REQUIRED_CLIENT_HINTS` (bundles.js: gói có đủ năm khóa thì dựng lại ghi được client hints), có hay không có `writeClientHints` (qua `canWriteClientHints`). Dashboard dùng một đối tượng `AdsPower` duy nhất, nên hàng đợi giới hạn tốc độ áp dụng cho nó.
 
 **Đổi 2026-12-01 (hai key, một cổng — xem mục "Hai tài khoản").** Tương thích ngược: các chữ ký cũ không đổi, chỉ thêm tùy chọn `{ account }` ở cuối (`call`, `listProfiles`, `chromeKernels`, `assertChromeKernelDownloaded`). Nhưng hành vi đổi theo tài khoản:

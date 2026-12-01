@@ -3,8 +3,8 @@
 // a test call proves it works. It is never sent back to the page.
 import fs from 'node:fs';
 import path from 'node:path';
-import { PROJECT_ROOT } from '../adspower/index.js';
-import { EmailClient } from '../refresh/email-client.js';
+import { PROJECT_ROOT } from '../browser/adspower/index.js';
+import { EmailClient } from '../tasks/claude/email-client.js';
 import { HttpError } from './jobs.js';
 import { resetMailClient, getMailClient, mailStatus } from './login-runner.js';
 import { EMAIL_RE } from './accounts.js';

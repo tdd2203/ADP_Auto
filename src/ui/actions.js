@@ -14,11 +14,11 @@
 // email (removeEmail) is the end of the account: its profile is retired with it and its saved data
 // is deleted for good REMOVE_GRACE_DAYS later.
 import path from 'node:path';
-import { TEST_PREFIX } from '../adspower/index.js';
+import { TEST_PREFIX } from '../browser/adspower/index.js';
 import {
   exportProfile, importBundle, retireProfile, restoreProfile, saveBundle, loadBundle,
   findInRecycleBin, restoreFromRecycleBin, restoreCache,
-} from '../session/index.js';
+} from '../browser/session/index.js';
 import { HttpError, CancelledError } from './jobs.js';
 import { checkProfile } from './login-runner.js';
 import { bundlePath, listBundles } from './bundles.js';
@@ -666,7 +666,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
       });
       if (!accs.length) throw new HttpError(400, 'Chưa chọn email');
       // Chrome version (rule 7): createProfile with no version named picks it by the saved ratio,
-      // counted across every process (src/adspower/). Nothing to pick here.
+      // counted across every process (src/browser/adspower/). Nothing to pick here.
       requireSlots(accs.length);
       return jobs.create({
         kind: 'create',

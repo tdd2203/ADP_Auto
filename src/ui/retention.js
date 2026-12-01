@@ -7,9 +7,9 @@
 // Profiles with no email get none of this.
 import fs from 'node:fs';
 import path from 'node:path';
-import { PROJECT_ROOT } from '../adspower/index.js';
-import { exportProfile, saveBundle, loadBundle, BUNDLE_DIR, CACHE_BACKUP_DIR } from '../session/index.js';
-import { storePath, sessionsFilePath, SESSION_SEP } from '../refresh/cookie-store.js';
+import { PROJECT_ROOT } from '../browser/adspower/index.js';
+import { exportProfile, saveBundle, loadBundle, BUNDLE_DIR, CACHE_BACKUP_DIR } from '../browser/session/index.js';
+import { storePath, sessionsFilePath, SESSION_SEP } from '../tasks/claude/cookie-store.js';
 import { listBundles } from './bundles.js';
 import { baselineBundles } from './vault.js';
 

@@ -7,13 +7,13 @@
 // A hash that does not vary proves nothing about copying.
 // --probe-update: also call updateProfile(R, { fingerprint_config }) and record the answer.
 // Seeds are per-profile noise numbers, not secrets; the browser command line is never printed.
-// Usage: node scripts/adspower-noise-seeds.mjs [--version=155] [--show] [--probe-update]
+// Usage: node scripts/browser/adspower-noise-seeds.mjs [--version=155] [--show] [--probe-update]
 import fs from 'node:fs';
 import path from 'node:path';
-import { AdsPower, TEST_PREFIX, PROJECT_ROOT } from '../src/adspower/index.js';
-import { evaluateInNewTab } from '../src/adspower/cdp.js';
-import { FINGERPRINT_PROBE } from '../src/adspower/fingerprint-probe.js';
-import { runStep, timestamp } from './lib.mjs';
+import { AdsPower, TEST_PREFIX, PROJECT_ROOT } from '../../src/browser/adspower/index.js';
+import { evaluateInNewTab } from '../../src/browser/adspower/cdp.js';
+import { FINGERPRINT_PROBE } from '../../src/browser/adspower/fingerprint-probe.js';
+import { runStep, timestamp } from '../lib.mjs';
 
 const ads = new AdsPower(process.argv.includes('--show') ? { headless: '0' } : {});
 const version = process.argv.find((a) => a.startsWith('--version='))?.slice(10) ?? '155';
@@ -37,7 +37,7 @@ async function create(label, proxyIndex) {
   const p = await runStep(`create ${label}`, () =>
     ads.createProfile({
       name: `${TEST_PREFIX}-noise${label}-${timestamp()}`,
-      remark: 'scripts/adspower-noise-seeds.mjs - safe to delete',
+      remark: 'scripts/browser/adspower-noise-seeds.mjs - safe to delete',
       ...ads.testProxy(proxyIndex),
       fingerprint_config: { browser_kernel_config: { type: 'chrome', version } },
     }),

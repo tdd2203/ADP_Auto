@@ -1,6 +1,6 @@
 // Read-only: count profiles and groups. Changes nothing in AdsPower.
-// Usage: node scripts/adspower-inventory.mjs
-import { AdsPower, TEST_PREFIX } from '../src/adspower/index.js';
+// Usage: node scripts/browser/adspower-inventory.mjs
+import { AdsPower, TEST_PREFIX } from '../../src/browser/adspower/index.js';
 
 const ads = new AdsPower();
 

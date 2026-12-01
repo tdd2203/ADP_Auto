@@ -1,5 +1,5 @@
 // Chrome kernel versions: what the dashboard shows about them (CLAUDE.md rule 7).
-// Reading/saving the version ratio and picking the version of a new profile live in src/adspower/
+// Reading/saving the version ratio and picking the version of a new profile live in src/browser/adspower/
 // (AdsPower class): getKernelSettings, saveKernelSettings, chromeKernels, and createProfile itself
 // picks the version of a new profile at random while keeping to the ratio (owner 2026-11-15; a
 // version is drawn only while it is behind its share, weight 0 never). The next version is not known
@@ -8,14 +8,14 @@
 //
 // Only profiles that belong to the vault's email accounts are counted (owner, 2026-11-15):
 // a profile counts when an account is linked to it and the account is not a TEST one.
-import { KernelVersionError } from '../adspower/index.js';
-import { engineVersionOf } from '../session/export.js';
+import { KernelVersionError } from '../browser/adspower/index.js';
+import { engineVersionOf } from '../browser/session/export.js';
 import { HttpError } from './jobs.js';
 import { isTestEmail } from './accounts.js';
 
 const major = (v) => (String(v ?? '').match(/^(\d+)/) ?? [])[1] ?? null;
 
-/** Short Vietnamese message for a KernelVersionError (codes from src/adspower/kernel.js). */
+/** Short Vietnamese message for a KernelVersionError (codes from src/browser/adspower/kernel.js). */
 export function kernelErrorText(err) {
   if (!(err instanceof KernelVersionError)) return err.message;
   const v = err.version ? `Chrome ${err.version}` : 'bản này';

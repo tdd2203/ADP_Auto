@@ -1,4 +1,4 @@
-// End-to-end check of the cookie-transfer flow (src/session + src/cli, owned by the cookie session),
+// End-to-end check of the cookie-transfer flow (src/browser/session + src/cli, owned by the cookie session),
 // run on TEST profiles only. Never opens, edits or deletes a real profile.
 //
 //   1. Create TEST source S with N bulk cookies (create-browser `cookie`), open it, set 6 cookies
@@ -10,16 +10,16 @@
 //   6. Open R: live cookie attributes through CDP + fingerprint probe; compare with S.
 //   7. Delete R and the bundle file. Report (names/attributes only, no values) -> out/
 //
-// Usage: node scripts/adspower-e2e-transfer.mjs [--bulk=300] [--keep] [--show]
+// Usage: node scripts/browser/adspower-e2e-transfer.mjs [--bulk=300] [--keep] [--show]
 //   --show: open browser windows (default: hidden, see ADS_HEADLESS)
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { AdsPower, TEST_PREFIX, PROJECT_ROOT } from '../src/adspower/index.js';
-import { connectCdp, evaluateInNewTab } from '../src/adspower/cdp.js';
-import { FINGERPRINT_PROBE } from '../src/adspower/fingerprint-probe.js';
-import { diff, runStep, timestamp } from './lib.mjs';
+import { AdsPower, TEST_PREFIX, PROJECT_ROOT } from '../../src/browser/adspower/index.js';
+import { connectCdp, evaluateInNewTab } from '../../src/browser/adspower/cdp.js';
+import { FINGERPRINT_PROBE } from '../../src/browser/adspower/fingerprint-probe.js';
+import { diff, runStep, timestamp } from '../lib.mjs';
 
 const argv = process.argv.slice(2);
 const bulk = Number(argv.find((a) => a.startsWith('--bulk='))?.split('=')[1] ?? 300);

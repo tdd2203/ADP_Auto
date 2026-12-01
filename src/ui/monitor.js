@@ -5,7 +5,7 @@
 //   the wrapper's queue spaces them)
 // Only whitelisted, non-secret profile fields leave this module: get-browser-list also returns
 // account passwords, 2FA keys and proxy credentials, which the page never receives.
-import { TEST_PREFIX } from '../adspower/index.js';
+import { TEST_PREFIX } from '../browser/adspower/index.js';
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const OPEN_POLL_MS = 8_000;

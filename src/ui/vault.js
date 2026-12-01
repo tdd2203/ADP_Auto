@@ -14,7 +14,7 @@
 // Measured 2026-11-15 on this machine (TEST profiles): the plan allows 22 profiles; a profile in the
 // recycle bin does NOT use a slot (create after delete succeeded at 22/22); restore-recycle-bin is
 // refused at 22/22 ("after restoration the number of profiles exceeds the package limit").
-import { RECYCLE_DAYS } from '../session/index.js';
+import { RECYCLE_DAYS } from '../browser/session/index.js';
 import { listBundles } from './bundles.js';
 import { savedProxies, proxyUsage, proxyHistory, proxyIdOf, isTestEmail, profileNameFor, REMOVE_GRACE_DAYS } from './accounts.js';
 import { mailboxes } from './settings.js';

@@ -1,6 +1,6 @@
 // Thin wrapper around the `ads` CLI (adspower-browser). Node 24, ESM, no dependencies.
 // Usage:
-//   import { AdsPower } from './src/adspower/index.js';
+//   import { AdsPower } from './src/browser/adspower/index.js';
 //   const ads = new AdsPower();            // reads ADS_PORT / ADS_API_KEY from .env
 //   const { ws } = await ads.openProfile(id);
 import fs from 'node:fs';
@@ -348,7 +348,7 @@ export class AdsPower {
   testProxy(index = 0) {
     const ids = this.cfg.testProxyIds;
     if (!ids.length) {
-      throw new Error('ADS_TEST_PROXY_IDS is empty: set 1-2 free saved proxy ids in .env (see scripts/adspower-free-proxies.mjs). Browser tests do not run without a proxy.');
+      throw new Error('ADS_TEST_PROXY_IDS is empty: set 1-2 free saved proxy ids in .env (see scripts/browser/adspower-free-proxies.mjs). Browser tests do not run without a proxy.');
     }
     return { proxyid: ids[index % ids.length] };
   }
@@ -379,7 +379,7 @@ export class AdsPower {
    * - without `retire`: only profiles whose current name starts with "TEST-"; anything else, or an
    *   id not found, refuses the whole batch before deleting.
    * - with `retire: { bundleFile }`: the ONE way a real profile is deleted, used only by the retire
-   *   flow (src/session/lifecycle.js) after it saved and checked the bundle. Exactly one id. The
+   *   flow (src/browser/session/lifecycle.js) after it saved and checked the bundle. Exactly one id. The
    *   wrapper checks on its own that the bundle file is under data/, belongs to this profile, and
    *   that its browser-data backup folder exists; otherwise it refuses.
    * @throws {Error} err.code = 'DELETE_REFUSED'

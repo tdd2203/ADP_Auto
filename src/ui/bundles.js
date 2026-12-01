@@ -2,8 +2,8 @@
 // Summaries carry counts and cookie domains only: no cookie values, no proxy credentials.
 import fs from 'node:fs';
 import path from 'node:path';
-import { BUNDLE_DIR, loadBundle } from '../session/bundle.js';
-import { clientHintsForBundle, clientHintsComplete } from '../session/index.js';
+import { BUNDLE_DIR, loadBundle } from '../browser/session/bundle.js';
+import { clientHintsForBundle, clientHintsComplete } from '../browser/session/index.js';
 import { HttpError } from './jobs.js';
 
 /**

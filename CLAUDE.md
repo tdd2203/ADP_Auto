@@ -8,7 +8,7 @@ Tool tự động hóa AdsPower: xuất toàn bộ dữ liệu cần thiết c�
 - Cổng AdsPower Local API **không cố định**: đo 2026-11-14 thấy 50326 lúc đầu, rồi 50325 sau khi AdsPower khởi động lại. Kiểm `/status` trước khi chạy, đừng ghi cứng cổng trong code.
 - Gọi API qua CLI `ads` (gói `adspower-browser`, cài toàn máy). Mọi lệnh kèm `--port <cổng>`; key truyền qua biến môi trường `API_KEY`, không đặt trên dòng lệnh (để key không hiện trong tham số tiến trình).
 - Tài liệu lệnh: `.claude/skills/adspower-browser/SKILL.md` và `references/`.
-- Cổng và key đọc từ `.env` (`ADS_PORT`, `ADS_API_KEY`). Không tự viết client HTTP gọi API. **Một ngoại lệ** (chủ dự án duyệt 2026-11-15): ghi bốn số nhiễu của profile (`fingerprint_config.canvas_id`, `webgl_image_id`, `audio_id`, `client_rects_id`) và `fingerprint_config.client_hints` (thêm cùng ngày, chỉ trường này) bằng `POST /api/v2/browser-profile/update` được gọi thẳng Local API, vì CLI `ads` bỏ các trường `fingerprint_config` nó không biết. Chỉ trong `src/adspower/`, chỉ cho lệnh này, chỉ các trường vừa kể, và đi qua hàng đợi giới hạn tốc độ. Mở rộng cùng điều kiện (chủ dự án duyệt 2026-12-01): cũng được ghi `fingerprint_config.language` (số ít; gửi `languages` số nhiều bị API bỏ qua, đo 2026-12-01), `language_switch` và `page_language_switch` bằng `POST /api/v2/browser-profile/update` gọi thẳng Local API để sửa rò rỉ ngôn ngữ `fr-FR` (CLI `ads` bỏ các trường này lúc create); vẫn chỉ trong `src/adspower/`, chỉ ba trường vừa kể, và qua hàng đợi giới hạn tốc độ.
+- Cổng và key đọc từ `.env` (`ADS_PORT`, `ADS_API_KEY`). Không tự viết client HTTP gọi API. **Một ngoại lệ** (chủ dự án duyệt 2026-11-15): ghi bốn số nhiễu của profile (`fingerprint_config.canvas_id`, `webgl_image_id`, `audio_id`, `client_rects_id`) và `fingerprint_config.client_hints` (thêm cùng ngày, chỉ trường này) bằng `POST /api/v2/browser-profile/update` được gọi thẳng Local API, vì CLI `ads` bỏ các trường `fingerprint_config` nó không biết. Chỉ trong `src/browser/adspower/`, chỉ cho lệnh này, chỉ các trường vừa kể, và đi qua hàng đợi giới hạn tốc độ. Mở rộng cùng điều kiện (chủ dự án duyệt 2026-12-01): cũng được ghi `fingerprint_config.language` (số ít; gửi `languages` số nhiều bị API bỏ qua, đo 2026-12-01), `language_switch` và `page_language_switch` bằng `POST /api/v2/browser-profile/update` gọi thẳng Local API để sửa rò rỉ ngôn ngữ `fr-FR` (CLI `ads` bỏ các trường này lúc create); vẫn chỉ trong `src/browser/adspower/`, chỉ ba trường vừa kể, và qua hàng đợi giới hạn tốc độ.
 
 ## Luật
 
@@ -19,15 +19,31 @@ Tool tự động hóa AdsPower: xuất toàn bộ dữ liệu cần thiết c�
 6. **Commit và push khi chủ dự án bảo.**
 7. **User-Agent và nhân Chrome phải cùng phiên bản khi tạo profile.** Mọi lần tạo profile (mới, thử, hay tạo lại từ gói) truyền rõ phiên bản: bản Chrome trong User-Agent bằng bản nhân (`browser_kernel_config`). Không để CLI tự điền nhân "latest". Bản được dùng lấy từ **danh sách bản nhân kèm tỉ lệ** trong cài đặt; mặc định **profile tạo mới chỉ dùng Chrome 155, cả User-Agent lẫn nhân** (chủ dự án 2026-12-01): 155 tỉ lệ 1; 156 và 157 tỉ lệ 0, giữ trong danh sách để dựng lại gói cũ đúng bản gốc (cả ba đã tải về máy, đo 2026-12-01). Chủ dự án đổi tỉ lệ trên dashboard (Kho tài khoản → Bản nhân Chrome). Khi nhiều bản có tỉ lệ lớn hơn 0, profile tạo mới bốc bản **ngẫu nhiên nhưng bám tỉ lệ** (chủ dự án chọn 2026-11-15): bản nào đang thiếu so với tỉ lệ mới được bốc, thiếu nhiều thì dễ được bốc hơn; không có thứ tự cố định, nhưng ví dụ với 5 : 3 : 2 cứ đủ 10 profile là ra 5 / 3 / 2 và không bản nào lệch quá khoảng 1,5 profile. Không bốc độc lập 50/30/20. Thêm bản mới vào danh sách thì người dùng phải đặt lại tỉ lệ; chưa đặt thì không dùng bản đó. Tỉ lệ chỉ áp cho profile tạo mới. Tạo lại từ gói thì dùng đúng bản của profile gốc (đọc `Last Version` trong thư mục dữ liệu); bản gốc không có trong danh sách hoặc chưa tải về thì dừng và hỏi, không tự đổi bản. Nhân cũ hơn bản đã ghi dữ liệu làm mất localStorage/IndexedDB (đã đo).
 
+## Bố cục thư mục
+
+Chủ dự án duyệt 2026-12-01. Trình duyệt là nền chung; mỗi việc tự động dùng trình duyệt là một thư mục riêng.
+
+| Thư mục | Nội dung |
+|---|---|
+| `src/browser/` | Nền: `adspower/` (lớp bọc CLI `ads`), `session/` (xuất / nạp / retire / restore). Không biết gì về từng việc. |
+| `src/tasks/<tên>/` | Mỗi việc một thư mục, cùng khuôn (`README.md`, code riêng). Hiện có `claude/`. |
+| `src/platform/` | Mọi khác biệt Windows / macOS (chưa tạo; `session/cache.js`, `session/recycle.js`, `adspower/noise.js` còn chứa phần riêng Windows). |
+| `src/ui/`, `src/cli/` | Dashboard và cửa vào dòng lệnh. |
+| `scripts/browser/`, `scripts/tasks/<tên>/`, `scripts/windows/`, `scripts/macos/` | Script theo cùng cách chia; `scripts/lib.mjs` dùng chung. |
+
+1. **Một chiều:** `tasks/*` gọi `browser/` và `platform/`, không ngược lại; các việc không gọi lẫn nhau.
+2. **Hệ điều hành chỉ rẽ nhánh trong `platform/`.**
+3. **Thêm việc mới là thêm một thư mục trong `tasks/`**, không sửa nền.
+
 ## Vùng file — mỗi vùng một phiên ghi
 
 Nhiều phiên Claude cùng làm trong thư mục này và không có gì ngăn ghi đè. Chỉ sửa file trong vùng của mình; cần đổi file vùng khác thì nhắn phiên giữ vùng đó.
 
 | Vùng | Phiên giữ | Nội dung |
 |---|---|---|
-| `package.json`, `.gitignore`, `.env.example`, `src/adspower/`, `scripts/adspower-*.mjs`, `scripts/lib.mjs` | AdsPower API capabilities | Lớp bọc quanh CLI `ads`, script chạy thử, proxy thử |
-| `src/session/` (trừ `login.js`), `src/cli/` | AdsPower cookie transfer automation | Xuất / nạp / kiểm tra / retire / restore dữ liệu profile |
-| `scripts/cookie-refresh.mjs`, `src/session/login.js`, `src/refresh/` (file mới đặt ở đây) | Tự động đăng nhập khi cookie hết hạn | Làm mới cookie định kỳ, đăng nhập lại |
+| `package.json`, `.gitignore`, `.env.example`, `src/browser/adspower/`, `scripts/browser/adspower-*.mjs`, `scripts/lib.mjs` | AdsPower API capabilities | Lớp bọc quanh CLI `ads`, script chạy thử, proxy thử |
+| `src/browser/session/`, `src/cli/` | AdsPower cookie transfer automation | Xuất / nạp / kiểm tra / retire / restore dữ liệu profile |
+| `src/tasks/claude/`, `scripts/tasks/claude/` (file mới đặt ở đây) | Tự động đăng nhập khi cookie hết hạn | Làm mới cookie định kỳ, đăng nhập lại |
 | `src/ui/`, `scripts/ui-*.mjs`, `.claude/launch.json` | Giao diện theo dõi và quản lý profile | Giao diện theo dõi và quản lý profile |
 | `CLAUDE.md`, `docs/` | Phiên điều phối | Luật, kế hoạch |
 

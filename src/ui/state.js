@@ -3,7 +3,7 @@
 // passwords or verification links are ever written here.
 import fs from 'node:fs';
 import path from 'node:path';
-import { PROJECT_ROOT } from '../adspower/index.js';
+import { PROJECT_ROOT } from '../browser/adspower/index.js';
 
 export const UI_DATA_DIR = path.join(PROJECT_ROOT, 'data', 'ui');
 const FILE = path.join(UI_DATA_DIR, 'state.json');

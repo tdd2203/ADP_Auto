@@ -1,12 +1,12 @@
 // End-to-end check on a throwaway profile: create -> open -> run JS -> close -> delete.
 // Touches only the profile it creates (name starts with TEST-auto-xoa-duoc).
-// Usage: node scripts/adspower-smoke.mjs [--keep] [--show]
+// Usage: node scripts/browser/adspower-smoke.mjs [--keep] [--show]
 //   --keep: do not delete at the end
 //   --show: open the browser window (default: hidden, see ADS_HEADLESS)
-import { AdsPower, TEST_PREFIX } from '../src/adspower/index.js';
-import { evaluateInNewTab } from '../src/adspower/cdp.js';
-import { FINGERPRINT_PROBE } from '../src/adspower/fingerprint-probe.js';
-import { runStep, timestamp } from './lib.mjs';
+import { AdsPower, TEST_PREFIX } from '../../src/browser/adspower/index.js';
+import { evaluateInNewTab } from '../../src/browser/adspower/cdp.js';
+import { FINGERPRINT_PROBE } from '../../src/browser/adspower/fingerprint-probe.js';
+import { runStep, timestamp } from '../lib.mjs';
 
 const keep = process.argv.includes('--keep');
 const ads = new AdsPower(process.argv.includes('--show') ? { headless: '0' } : {});
@@ -23,7 +23,7 @@ try {
 
   const proxy = ads.testProxy(); // throws when ADS_TEST_PROXY_IDS is empty: never test on the real IP
   const created = await runStep(`create (test proxy id ${proxy.proxyid})`, () =>
-    ads.createProfile({ name, remark: 'Created by scripts/adspower-smoke.mjs - safe to delete', ...proxy }),
+    ads.createProfile({ name, remark: 'Created by scripts/browser/adspower-smoke.mjs - safe to delete', ...proxy }),
   );
   profileId = created.profile_id;
   console.log(`  profile_id=${profileId} profile_no=${created.profile_no}`);

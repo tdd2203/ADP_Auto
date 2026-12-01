@@ -3,12 +3,12 @@
 // Phase 2 (--login): when a profile is logged out, auto-login via email verification link.
 //
 // Usage:
-//   node scripts/cookie-refresh.mjs --site claude.ai --profile jXXXX [--profile jYYYY]
-//   node scripts/cookie-refresh.mjs --site claude.ai --group "Group Name"
-//   node scripts/cookie-refresh.mjs --site claude.ai --all
+//   node scripts/tasks/claude/cookie-refresh.mjs --site claude.ai --profile jXXXX [--profile jYYYY]
+//   node scripts/tasks/claude/cookie-refresh.mjs --site claude.ai --group "Group Name"
+//   node scripts/tasks/claude/cookie-refresh.mjs --site claude.ai --all
 //
 // With auto-login fallback:
-//   node scripts/cookie-refresh.mjs --site claude.ai --profile jXXXX --login --email me@domain.org
+//   node scripts/tasks/claude/cookie-refresh.mjs --site claude.ai --profile jXXXX --login --email me@domain.org
 //
 // Requires EMAIL_API_KEY in .env for --login (mail.magicskill.org temp-mail API).
 //
@@ -16,13 +16,13 @@
 //   --show   open browser windows visibly (default: headless/hidden)
 //   --dry    list profiles without refreshing
 import { parseArgs } from 'node:util';
-import { AdsPower } from '../src/adspower/index.js';
-import { SITES } from '../src/session/verify.js';
-import { evaluateInNewTab } from '../src/adspower/cdp.js';
-import { loginSite, SITE_LOGINS } from '../src/session/login.js';
-import { EmailClient } from '../src/refresh/email-client.js';
-import { syncSessionCookies } from '../src/refresh/cookie-store.js';
-import { runStep } from './lib.mjs';
+import { AdsPower } from '../../../src/browser/adspower/index.js';
+import { SITES } from '../../../src/browser/session/verify.js';
+import { evaluateInNewTab } from '../../../src/browser/adspower/cdp.js';
+import { loginSite, SITE_LOGINS } from '../../../src/tasks/claude/login.js';
+import { EmailClient } from '../../../src/tasks/claude/email-client.js';
+import { syncSessionCookies } from '../../../src/tasks/claude/cookie-store.js';
+import { runStep } from '../../lib.mjs';
 
 const { values } = parseArgs({
   allowPositionals: true,

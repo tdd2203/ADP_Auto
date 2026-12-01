@@ -13,8 +13,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { AdsPower, TEST_PREFIX } from '../adspower/index.js';
-import { canWriteClientHints } from '../session/index.js';
+import { AdsPower, TEST_PREFIX } from '../browser/adspower/index.js';
+import { canWriteClientHints } from '../browser/session/index.js';
 import { Hub } from './hub.js';
 import { JobManager, HttpError } from './jobs.js';
 import { Monitor } from './monitor.js';
@@ -172,7 +172,7 @@ async function api(req, res, url) {
     return sendJson(res, 200, { kernels: await kernelOverview(ads, monitor, store, { fresh: url.searchParams.has('fresh') }) });
   }
   if (method === 'POST' && pathname === '/api/kernels') {
-    // Validation and saving are src/adspower/'s (saveKernelSettings); errors come back in Vietnamese.
+    // Validation and saving are src/browser/adspower/'s (saveKernelSettings); errors come back in Vietnamese.
     const body = await readJson(req);
     const versions = Array.isArray(body.versions) ? body.versions.map((x) => ({ version: String(x.version), weight: Number(x.weight) })) : [];
     await saveKernels(ads, versions);

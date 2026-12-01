@@ -7,13 +7,13 @@
 // On every open: Chrome major of navigator.userAgent, fullVersionList and the four noise seeds must
 // stay the same (the update must not touch kernel, UA or seeds).
 // Values printed are client hints, UA and noise seeds: not secrets. The browser command line is never printed.
-// Usage: node scripts/adspower-client-hints.mjs [--version=155] [--show]
+// Usage: node scripts/browser/adspower-client-hints.mjs [--version=155] [--show]
 import fs from 'node:fs';
 import path from 'node:path';
-import { AdsPower, TEST_PREFIX, PROJECT_ROOT, clientHintsFromUaData, chromeMajorOfUA } from '../src/adspower/index.js';
-import { evaluateInNewTab } from '../src/adspower/cdp.js';
-import { FINGERPRINT_PROBE } from '../src/adspower/fingerprint-probe.js';
-import { runStep, timestamp } from './lib.mjs';
+import { AdsPower, TEST_PREFIX, PROJECT_ROOT, clientHintsFromUaData, chromeMajorOfUA } from '../../src/browser/adspower/index.js';
+import { evaluateInNewTab } from '../../src/browser/adspower/cdp.js';
+import { FINGERPRINT_PROBE } from '../../src/browser/adspower/fingerprint-probe.js';
+import { runStep, timestamp } from '../lib.mjs';
 
 const ads = new AdsPower(process.argv.includes('--show') ? { headless: '0' } : {});
 const version = process.argv.find((a) => a.startsWith('--version='))?.slice(10) ?? '155';
@@ -69,7 +69,7 @@ try {
   const p = await runStep('create TEST profile', () =>
     ads.createProfile({
       name: `${TEST_PREFIX}-hints-${timestamp()}`,
-      remark: 'scripts/adspower-client-hints.mjs - safe to delete',
+      remark: 'scripts/browser/adspower-client-hints.mjs - safe to delete',
       ...ads.testProxy(0),
       fingerprint_config: { browser_kernel_config: { type: 'chrome', version } },
     }),
