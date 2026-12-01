@@ -113,9 +113,13 @@ Bản chính khớp ở cả ba. **Số build trong `fullVersionList` có thể 
 - `deviceMemory` luôn ra `8`, `webgl vendor` luôn khớp (`Google Inc. (AMD/Intel/NVIDIA)`).
 - **Mã thiết bị (hex).** Hai chuỗi RTX 2070 / Arc 140T là do AdsPower sinh (đã đo, dùng lại được). Hex của 5 mẫu trên lấy từ cơ sở dữ liệu PCI công khai, **chưa đo riêng từ AdsPower trên máy này**; nhưng 4/5 mẫu đã qua đo ở trên, trình duyệt trả lại **nguyên văn** chuỗi ta đặt (kể cả AMD, định dạng ít chắc nhất). Chuỗi của RTX 4070 chưa bốc trúng khi đo nhưng dùng đúng định dạng và mã AD104 thật `0x2786`.
 
-### Nâng cấu hình máy (chủ dự án 2026-12-01: "thiết bị tăng chất lượng, đừng đểu quá")
+### Cấu hình máy: tầm trung, ngẫu nhiên nhưng ăn khớp (chủ dự án 2026-12-01)
 
-Pool preset đã nâng lên máy mạnh, hiện đại (bỏ máy 4 nhân UHD 620): GPU đời hiện tại (NVIDIA 40-series / AMD RX 7000), CPU 8–32 nhân, **GPU↔nhân ăn khớp** (RTX 4080 ghép 32 nhân i9/Ryzen 9; RTX 4060 Ti / 4070 / RX 7800 XT 16 nhân; gaming laptop RTX 4060 16 nhân; ultrabook Iris Xe 8 nhân). **`device_memory` vẫn `8`** — đây là **trần cứng của trình duyệt** (W3C/Chromium): máy 16/32 GB cũng chỉ báo 8, nâng quá 8 là lộ máy thật, nên RAM bị nền tảng chặn, KHÔNG phải "đểu". Device-id hex khớp model (từ CSDL PCI công khai; định dạng đã chứng minh, hex chưa đo riêng từ AdsPower). Chủ dự án nhắc "rà tính hợp lý, đừng vô lý": cổng verify tự ép — đo lại thấy `cores`/`renderer`/`device_memory` lệch preset là fail.
+Pool preset **tầm trung** — không "đểu" nhưng cũng "đừng cao quá": GPU mainstream 1080p/1440p (RTX 3060 / 4060 / 4060 Ti, RX 7600) + ultrabook Iris Xe, CPU **8–16 nhân**, bỏ máy 4 nhân cũ và bỏ cả flagship 4080/32 nhân. **GPU↔nhân ăn khớp** từng máy.
+
+**Ngẫu nhiên NHƯNG ăn khớp** (ý chủ dự án: "tạo ngẫu nhiên nhưng phải ăn khớp thông số thiết bị"): `pickPreset` / `generateHardwarePlan` bốc **ngẫu nhiên MỘT preset**, nhưng mỗi preset là **một bộ thông số đã khớp sẵn** (GPU ↔ số nhân ↔ renderer), nên không bao giờ ra combo rời rạc như AdsPower mặc định (bốc GPU và số nhân **độc lập** → ví dụ RTX 2070 + 4 nhân). Cổng verify còn đo lại và ép `cores`/`renderer`/`device_memory` khớp đúng preset — lệch là fail.
+
+**`device_memory` vẫn `8`**: **trần cứng của trình duyệt** (W3C/Chromium) — máy 16/32 GB cũng chỉ báo 8, nâng quá 8 là lộ máy thật, nên RAM bị nền tảng chặn (không phải "đểu"). Device-id hex khớp model (từ CSDL PCI công khai; định dạng đã chứng minh, hex chưa đo riêng từ AdsPower).
 
 ### Màn hình ăn khớp khi HIỆN cửa sổ (launch args)
 

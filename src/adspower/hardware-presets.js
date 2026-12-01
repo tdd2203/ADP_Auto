@@ -76,40 +76,39 @@ function makePreset(key, { label, weight, form, cores, vendor, model, hex }) {
  * GPU laptops), but every machine is internally consistent. Sum of weights is arbitrary.
  * @type {HardwarePreset[]}
  */
-// Owner 2026-12-01 ("thiết bị có thể tăng chất lượng lên, đừng đểu quá"): the fleet skews to strong,
-// current machines — no weak 4-core/old-iGPU specs. All GPUs are current-gen (NVIDIA 40-series /
-// AMD RX 7000), CPUs are 8 or 16 logical cores. NOTE device_memory stays '8': that is the W3C/Chromium
-// cap every browser reports (a 16/32 GB PC also reports 8), NOT a cheap spec — raising it would leak
-// the real machine, so RAM "quality" is bounded by the platform, not by this table.
+// Owner 2026-12-01: NOT too cheap ("đừng đểu quá") but also NOT too high-end ("máy tầm trung thôi là
+// được đừng cao quá") — a MID-RANGE fleet. No weak 4-core/old-iGPU specs, and no flagship 4080/32-core
+// builds: mainstream 1080p/1440p gaming GPUs (RTX 3060 / 4060 / 4060 Ti, RX 7600) with 8–16 logical
+// cores, plus a decent ultrabook as the floor. GPU<->cores stay coherent ("rà tính hợp lý"). NOTE
+// device_memory stays '8': the W3C/Chromium cap every browser reports (a 16/32 GB PC also reports 8),
+// NOT a cheap spec — raising it would leak the real machine, so RAM is bounded by the platform.
 export const WINDOWS_PRESETS = [
-  // Modern thin-and-light laptop (integrated) — the floor of the fleet, still an 8-thread CPU.
+  // Decent thin-and-light laptop (integrated) — the floor of the fleet, an 8-thread CPU.
   makePreset('ultrabook_iris_xe', {
     label: 'Ultrabook · Intel Iris Xe Graphics', weight: 2, form: 'laptop', cores: '8',
     vendor: 'Intel', model: 'Intel(R) Iris(R) Xe Graphics', hex: '00009A49',
   }),
-  // Current gaming laptop (discrete).
+  // Mainstream gaming laptop (discrete).
   makePreset('gaming_laptop_rtx4060', {
     label: 'Gaming laptop · NVIDIA GeForce RTX 4060 Laptop GPU', weight: 2, form: 'laptop', cores: '16',
     vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4060 Laptop GPU', hex: '000028E0',
   }),
-  // Mid-to-high current-gen desktops.
+  // Mid-range desktops (the commonest real gaming builds).
+  makePreset('desktop_rtx3060', {
+    label: 'Mid desktop · NVIDIA GeForce RTX 3060', weight: 3, form: 'desktop', cores: '8',
+    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 3060', hex: '00002503',
+  }),
+  makePreset('desktop_rtx4060', {
+    label: 'Mid desktop · NVIDIA GeForce RTX 4060', weight: 3, form: 'desktop', cores: '16',
+    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4060', hex: '00002882',
+  }),
   makePreset('desktop_rtx4060ti', {
-    label: 'Desktop · NVIDIA GeForce RTX 4060 Ti', weight: 3, form: 'desktop', cores: '16',
+    label: 'Upper-mid desktop · NVIDIA GeForce RTX 4060 Ti', weight: 2, form: 'desktop', cores: '16',
     vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4060 Ti', hex: '00002803',
   }),
-  makePreset('desktop_rtx4070', {
-    label: 'Desktop · NVIDIA GeForce RTX 4070', weight: 3, form: 'desktop', cores: '16',
-    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4070', hex: '00002786',
-  }),
-  makePreset('desktop_rtx4080', {
-    // High-end GPU -> high-end CPU: 32 logical cores (i9-13900K / Ryzen 9 7950X), not a mid 16, so the
-    // GPU and core count stay coherent (owner 2026-12-01: upgrade but keep the parameters consistent).
-    label: 'High-end desktop · NVIDIA GeForce RTX 4080', weight: 2, form: 'desktop', cores: '32',
-    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4080', hex: '00002704',
-  }),
-  makePreset('desktop_rx7800xt', {
-    label: 'AMD desktop · Radeon RX 7800 XT', weight: 2, form: 'desktop', cores: '16',
-    vendor: 'AMD', model: 'AMD Radeon RX 7800 XT', hex: '0000747E',
+  makePreset('desktop_rx7600', {
+    label: 'Mid AMD desktop · Radeon RX 7600', weight: 2, form: 'desktop', cores: '16',
+    vendor: 'AMD', model: 'AMD Radeon RX 7600', hex: '00007480',
   }),
 ];
 

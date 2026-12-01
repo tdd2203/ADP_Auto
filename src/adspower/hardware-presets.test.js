@@ -222,7 +222,7 @@ test('applyHardwarePreset fills missing fields and never mutates input', () => {
 });
 
 test('applyHardwarePreset lets caller values win', () => {
-  const preset = WINDOWS_PRESETS.find((p) => p.key === 'desktop_rtx4070');
+  const preset = WINDOWS_PRESETS.find((p) => p.key === 'desktop_rtx4060ti');
   const caller = {
     hardware_concurrency: '2',
     webgl_config: { unmasked_vendor: 'Google Inc. (Custom)', unmasked_renderer: 'ANGLE (Custom)' },
