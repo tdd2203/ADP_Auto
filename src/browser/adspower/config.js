@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { globalNodeModulesDir } from '../../platform/index.js';
 
 export const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
@@ -19,9 +20,10 @@ function loadDotEnv() {
 function findCliPath() {
   if (process.env.ADS_CLI_PATH) return process.env.ADS_CLI_PATH;
   const rel = path.join('adspower-browser', 'cli', 'index.js');
-  // Windows default location first; ask npm only when it is not there.
-  const winDefault = process.env.APPDATA && path.join(process.env.APPDATA, 'npm', 'node_modules', rel);
-  if (winDefault && fs.existsSync(winDefault)) return winDefault;
+  // The OS's default global folder first (known on Windows); ask npm only when it is not there.
+  const modulesDir = globalNodeModulesDir();
+  const osDefault = modulesDir && path.join(modulesDir, rel);
+  if (osDefault && fs.existsSync(osDefault)) return osDefault;
   let found = null;
   try {
     const root = execSync('npm root -g', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();

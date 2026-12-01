@@ -11,8 +11,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { PROJECT_ROOT } from '../adspower/index.js';
+import { defaultCacheRoot } from '../../platform/index.js';
 
-export const CACHE_ROOT = process.env.ADS_CACHE_DIR || 'C:\\.ADSPOWER_GLOBAL\\cache';
+// The default comes from src/platform (known on Windows; on macOS ADS_CACHE_DIR must be set).
+export const CACHE_ROOT = process.env.ADS_CACHE_DIR || defaultCacheRoot() || '';
 export const CACHE_BACKUP_DIR = path.join(PROJECT_ROOT, 'data', 'cache-backups');
 
 // Folders Chrome rebuilds by itself (HTTP cache, compiled code, GPU/shader caches, crash dumps).
@@ -25,7 +27,7 @@ const SKIP = new Set([
 
 /** Absolute path of a profile's cache folder, or null when it does not exist (deleted / never opened). */
 export function findCacheDir(profileId, root = CACHE_ROOT) {
-  if (!fs.existsSync(root)) return null;
+  if (!root || !fs.existsSync(root)) return null;
   const name = fs.readdirSync(root).find((d) => d.startsWith(`${profileId}_`));
   return name ? path.join(root, name) : null;
 }

@@ -9,7 +9,7 @@
 // - Writing: the `ads` CLI drops unknown fingerprint_config keys, and create-browser ignores these
 //   four. Only POST /api/v2/browser-profile/update after creation works. Owner-approved exception
 //   (2026-11-15, CLAUDE.md): this ONE request goes straight to the Local API (see AdsPower.writeNoiseSeeds).
-import { execFile } from 'node:child_process';
+import { browserProcessCommandLine } from '../../platform/index.js';
 
 const STD = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const ADS = 'hTy1bfRJz4nLPcBCO7WtmNIaGvVeul5Zo8kq32UxrYw_-0gsjp96SDFXQiEMKdHA';
@@ -43,25 +43,19 @@ export function seedsFromExtendedParameters(encoded) {
   return Object.fromEntries(Object.entries(NOISE_FIELDS).map(([field, key]) => [field, num(data?.[key])]));
 }
 
-/** Command line of the open profile's main SunBrowser process (Windows), or null when not found. */
+/** Command line of the open profile's main SunBrowser process, or null when not found. */
 function mainProcessCommandLine(profileId) {
-  // profileId goes into a PowerShell string: allow only the characters AdsPower ids use.
+  // profileId goes into a shell string on Windows: allow only the characters AdsPower ids use.
   if (!/^[A-Za-z0-9]+$/.test(profileId)) return Promise.reject(new Error(`unexpected profile id format: ${profileId}`));
-  const ps = `Get-CimInstance Win32_Process -Filter "Name='SunBrowser.exe'" | Where-Object { $_.CommandLine -like '*cache\\${profileId}_*' -and $_.CommandLine -notlike '*--type=*' } | Select-Object -First 1 -ExpandProperty CommandLine`;
-  return new Promise((resolve, reject) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
-      if (err) reject(new Error(`could not list SunBrowser processes: ${err.message.split('\n')[0]}`));
-      else resolve(stdout.trim() || null);
-    });
-  });
+  return browserProcessCommandLine(profileId);
 }
 
 /**
- * Read the four seeds of an OPEN profile from its browser process. Windows only.
+ * Read the four seeds of an OPEN profile from its browser process (measured on Windows only;
+ * the macOS process lookup in src/platform/macos.js is unverified).
  * Retries for up to ~3 s in case the process is still starting.
  */
 export async function readSeedsFromProcess(profileId, { tries = 6 } = {}) {
-  if (process.platform !== 'win32') throw new Error('readNoiseSeeds works on Windows only (reads the SunBrowser process command line)');
   for (let i = 0; i < tries; i++) {
     const line = await mainProcessCommandLine(profileId);
     const m = line && /--extended-parameters=("[^"]*"|\S*)/.exec(line);

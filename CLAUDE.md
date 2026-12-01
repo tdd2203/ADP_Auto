@@ -27,7 +27,7 @@ Chủ dự án duyệt 2026-12-01. Trình duyệt là nền chung; mỗi việc 
 |---|---|
 | `src/browser/` | Nền: `adspower/` (lớp bọc CLI `ads`), `session/` (xuất / nạp / retire / restore). Không biết gì về từng việc. |
 | `src/tasks/<tên>/` | Mỗi việc một thư mục, cùng khuôn (`README.md`, code riêng). Hiện có `claude/`. |
-| `src/platform/` | Mọi khác biệt Windows / macOS (chưa tạo; `session/cache.js`, `session/recycle.js`, `adspower/noise.js` còn chứa phần riêng Windows). |
+| `src/platform/` | Mọi khác biệt Windows / macOS: `index.js` chọn theo hệ điều hành, `windows.js`, `macos.js`. Phần macOS **chưa chạy trên máy Mac**; thư mục dữ liệu AdsPower trên macOS chưa đo nên phải đặt `ADS_CACHE_DIR`. |
 | `src/ui/`, `src/cli/` | Dashboard và cửa vào dòng lệnh. |
 | `scripts/browser/`, `scripts/tasks/<tên>/`, `scripts/windows/`, `scripts/macos/` (chưa tạo) | Script theo cùng cách chia; `scripts/lib.mjs` dùng chung. |
 
