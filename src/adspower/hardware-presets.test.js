@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   WINDOWS_PRESETS, CPU_VALUES, DEVICE_MEMORY, PRESET_FIELDS,
-  pickPreset, applyHardwarePreset, applyLanguagePin, languagesForCountry, COUNTRY_LANGUAGES,
+  pickPreset, applyHardwarePreset, languageFields, languagesForCountry, COUNTRY_LANGUAGES,
 } from './hardware-presets.js';
 
 // Deterministic PRNG (mulberry32) so the statistical test is reproducible.
@@ -110,23 +110,30 @@ test('languagesForCountry is case-insensitive and null on unknown', () => {
   assert.ok(!COUNTRY_LANGUAGES.VN.includes('fr-FR'), 'VN must not carry fr-FR');
 });
 
-test('applyLanguagePin is a no-op without country/languages', () => {
-  const fp = { webgl: '2' };
-  assert.equal(applyLanguagePin(fp, {}), fp, 'returns the same object untouched');
-  assert.equal(applyLanguagePin(fp, { country: 'ZZ' }), fp, 'unknown country: untouched');
-  assert.equal(applyLanguagePin(fp), fp);
+test('languageFields builds valid fields (AdsPower key is `language`) and applies defaults', () => {
+  const out = languageFields({ languages: ['vi-VN', 'vi', 'en-US', 'en'] });
+  assert.deepEqual(out, { language: ['vi-VN', 'vi', 'en-US', 'en'], language_switch: '0', page_language_switch: '1' });
+  assert.ok(!('languages' in out), 'must emit `language`, not `languages`');
+  const overridden = languageFields({ languages: ['en-US'], language_switch: '1', page_language_switch: '0' });
+  assert.equal(overridden.language_switch, '1');
+  assert.equal(overridden.page_language_switch, '0');
+  const src = ['en-US', 'en'];
+  assert.notEqual(languageFields({ languages: src }).language, src, 'returns a copy, not the caller array');
 });
 
-test('applyLanguagePin pins a clean array for a known country, caller wins', () => {
-  const out = applyLanguagePin({}, { country: 'VN' });
-  assert.deepEqual(out.languages, ['vi-VN', 'vi', 'en-US', 'en']);
-  assert.equal(out.language_switch, '0');
-  assert.equal(out.page_language_switch, '1');
+test('languageFields rejects bad input before any API call', () => {
+  assert.throws(() => languageFields({ languages: [] }), /non-empty array/);
+  assert.throws(() => languageFields({}), /non-empty array/);
+  assert.throws(() => languageFields({ languages: ['en-US', 123] }), /invalid language tag/);
+  assert.throws(() => languageFields({ languages: ['en US'] }), /invalid language tag/); // space not allowed
+  assert.throws(() => languageFields({ languages: ['en-US'], language_switch: 'x' }), /language_switch/);
+  assert.throws(() => languageFields({ languages: ['en-US'], page_language_switch: 2 }), /page_language_switch/);
+});
 
-  const explicit = applyLanguagePin({}, { languages: ['de-DE', 'de'] });
-  assert.deepEqual(explicit.languages, ['de-DE', 'de']);
-
-  const caller = applyLanguagePin({ languages: ['xx'], language_switch: '1' }, { country: 'VN' });
-  assert.deepEqual(caller.languages, ['xx'], 'caller languages win');
-  assert.equal(caller.language_switch, '1', 'caller language_switch wins');
+test('the per-country table is clean (no stray French, all tags valid)', () => {
+  for (const [code, langs] of Object.entries(COUNTRY_LANGUAGES)) {
+    assert.doesNotThrow(() => languageFields({ languages: langs }), `${code} tags must be valid`);
+    if (code === 'FR' || code === 'CA') continue; // FR has fr-*, CA is officially bilingual
+    assert.ok(!langs.some((l) => /^fr\b/i.test(l)), `${code} must not carry a French tag`);
+  }
 });

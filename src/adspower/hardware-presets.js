@@ -140,18 +140,18 @@ export function applyHardwarePreset(fp = {}, preset) {
 
 // ---- per-country language pin (opt-in) ------------------------------------------------------
 //
-// MEASURED 2026-12-01 (TEST profile, Chrome 155, hidden, VN proxy): pinning { country: 'VN' } through
-// createProfile left navigator.languages at "en-US,en" — the clean array was NOT applied. The `ads`
-// CLI drops the `languages` / `language_switch` / `page_language_switch` fields on create, the same
-// way it drops the noise seeds (CLAUDE.md). So this pin DOES NOT take effect through the CLI path. To
-// deliver it the project would need a direct Local-API call (the owner-approved writeNoiseSeeds pattern
-// in index.js) or another route; see src/adspower/README.md, "Language pin".
+// Measured 2026-12-01: a language pin merged into fingerprint_config before create did not take effect
+// (navigator.languages kept AdsPower's IP-derived value, e.g. the injected "vi-VN,vi,fr-FR,fr,en-US,en"
+// on a VN proxy). The robust, owner-approved route ("Fix fr-FR qua API", 2026-12-01) is the direct
+// Local-API update AFTER create — AdsPower.writeLanguages (index.js), the same path as the noise seeds.
+// NOTE the AdsPower field is `language` (singular) with language_switch:'0'; `languages` (plural) is
+// ignored. This module owns only the per-country table and the pure validator (languageFields); the
+// write and the createProfile wiring live in index.js.
 //
-// It is kept here, OPT-IN and off by default, so the shape is ready and the normal create path is never
-// touched: pass { country } (ISO-3166 alpha-2) or an explicit { languages } array. With neither, the
-// language fields are left alone. OPEN QUESTION still unsolved: getting the proxy country reliably at
-// create time (createProfile is not given it; the API returns no resolved country when proxy_detection
-// is off).
+// OPT-IN, off by default: createProfile(params, { country } | { languages }) pins; with neither given,
+// the language fields are left alone (never guessed). OPEN QUESTION still unsolved: getting the proxy
+// country reliably at create time (createProfile is not given it; the API returns no resolved country
+// when proxy_detection is off) — so the caller passes `country`.
 
 /** Clean navigator.languages per country. Primary locale + plain language + English fallback. */
 export const COUNTRY_LANGUAGES = {
@@ -185,20 +185,30 @@ export function languagesForCountry(country) {
   return COUNTRY_LANGUAGES[code] ?? null;
 }
 
+/** A BCP-47-ish language tag: a 2-3 letter primary subtag plus optional subtags. Lenient on purpose. */
+const LANG_TAG = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*$/;
+
 /**
- * Pin a clean navigator.languages (opt-in) WITHOUT overriding caller values. Pure; returns a new
- * object. Does nothing (returns `fp` unchanged) unless an explicit `languages` array or a known
- * `country` is given — so the default createProfile path never touches language fields.
- * @param {object} fp caller's fingerprint_config
- * @param {{country?:string, languages?:string[]}} [options]
- * @returns {object}
+ * Validate and build the fingerprint_config language fields for the direct Local-API update
+ * (AdsPower.writeLanguages). Pure; throws before any API call on bad input.
+ *
+ * NOTE the AdsPower field is `language` (singular); `languages` (plural, the JS navigator property) is
+ * ignored by the API (measured 2026-12-01: sending `languages` left navigator.languages at en-US,en).
+ * The input param is `languages` for readability; the output key is `language`.
+ * @param {{languages:string[], language_switch?:'0'|'1', page_language_switch?:'0'|'1'}} fields
+ *   languages: a non-empty array of BCP-47-ish tags. `language_switch` defaults to '0' — don't derive
+ *   the language from the IP, which is exactly what stops the fr-FR injection — and page_language_switch
+ *   to '1' (match the UI language to the list).
+ * @returns {{language:string[], language_switch:'0'|'1', page_language_switch:'0'|'1'}}
  */
-export function applyLanguagePin(fp = {}, { country, languages } = {}) {
-  const langs = languages ?? languagesForCountry(country);
-  if (!Array.isArray(langs) || !langs.length) return fp; // nothing to pin: leave AdsPower default
-  const out = { ...fp };
-  if (out.languages === undefined) out.languages = [...langs];
-  if (out.language_switch === undefined) out.language_switch = '0'; // don't auto-derive language from the IP
-  if (out.page_language_switch === undefined) out.page_language_switch = '1';
-  return out;
+export function languageFields({ languages, language_switch = '0', page_language_switch = '1' } = {}) {
+  if (!Array.isArray(languages) || !languages.length) {
+    throw new Error('languageFields: `languages` must be a non-empty array of BCP-47 tags');
+  }
+  const bad = languages.filter((t) => typeof t !== 'string' || !LANG_TAG.test(t));
+  if (bad.length) throw new Error(`languageFields: invalid language tag(s): ${bad.join(', ')}`);
+  for (const [k, v] of [['language_switch', language_switch], ['page_language_switch', page_language_switch]]) {
+    if (v !== '0' && v !== '1') throw new Error(`languageFields: ${k} must be "0" or "1", got ${JSON.stringify(v)}`);
+  }
+  return { language: [...languages], language_switch, page_language_switch };
 }

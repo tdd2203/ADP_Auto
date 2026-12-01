@@ -13,7 +13,7 @@ import {
   readKernelSettings, writeKernelSettings, validateKernelVersions, readLedgerVersions, appendLedger, withFileLock,
 } from './kernel-settings.js';
 import { readSeedsFromProcess, seedsForWrite } from './noise.js';
-import { pickPreset, applyHardwarePreset, applyLanguagePin } from './hardware-presets.js';
+import { pickPreset, applyHardwarePreset, languagesForCountry, languageFields } from './hardware-presets.js';
 
 export { AdsCliError, KernelVersionError };
 export { PROJECT_ROOT } from './config.js';
@@ -170,9 +170,12 @@ export class AdsPower {
    * of being drawn independently by AdsPower. Anything the caller already set in fingerprint_config
    * wins. The recreate-from-bundle path (a version is named) keeps the source's exact hardware and is
    * NOT touched. The chosen preset's key is returned as `hardware_preset` (null on the recreate path).
-   * Language pin (opt-in): pass options.country (ISO-3166 alpha-2) or options.languages to pin a clean
-   * navigator.languages; with neither, the language fields are left as AdsPower's default. The exact
-   * CLI acceptance of the language fields is not yet verified — see hardware-presets.js / README.
+   * Language pin (opt-in, NEW profiles only): pass options.country (ISO-3166 alpha-2) or
+   * options.languages to pin a clean navigator.languages. It is written with writeLanguages (direct
+   * Local-API update) AFTER create and before the first open, because the `ads` CLI drops the language
+   * fields on create (measured). With neither given, languages are left as AdsPower's default (never
+   * guessed from the proxy). If the pin write fails the profile still exists and is attached as
+   * err.profile for cleanup.
    * @param {object} [options] { country?:string, languages?:string[] } for the opt-in language pin
    * @returns {Promise<{profile_id:string, profile_no:string, chrome_version:string, kernel_pick:'named'|'quota'|'quota-test', hardware_preset:string|null}>}
    */
@@ -197,9 +200,12 @@ export class AdsPower {
     let hardwarePreset = null;
     if (!requested.version) {
       hardwarePreset = pickPreset();
-      // Hardware first, then the opt-in language pin (a no-op unless options.country/languages given).
-      fp = applyLanguagePin(applyHardwarePreset(fp, hardwarePreset), options);
+      fp = applyHardwarePreset(fp, hardwarePreset);
     }
+    // Opt-in clean navigator.languages (owner approved the direct-API route 2026-12-01): resolved only
+    // from an explicit options.country / options.languages, never guessed from the proxy. Written AFTER
+    // create and BEFORE the first open (the CLI drops these fields on create), via pinAfter() below.
+    const pinLanguages = requested.version ? null : (options.languages ?? languagesForCountry(options.country));
 
     const create = async (version, source) => {
       const settings = readKernelSettings(this.cfg.kernelSettingsFile);
@@ -209,6 +215,19 @@ export class AdsPower {
       if (body.fingerprint_config.audio === undefined) body.fingerprint_config.audio = '1';
       await this.assertChromeKernelDownloaded(version);
       return this.call('create-browser', body);
+    };
+
+    // Pin the clean languages after the profile exists but before it is ever opened. If the pin write
+    // fails the profile is already created, so attach it to the error for the caller to clean up.
+    const pinAfter = async (result) => {
+      if (!pinLanguages) return result;
+      try {
+        await this.writeLanguages(result.profile_id, { languages: pinLanguages });
+      } catch (err) {
+        err.profile = result;
+        throw err;
+      }
+      return result;
     };
 
     if (requested.version) {
@@ -222,14 +241,15 @@ export class AdsPower {
     if (isTest) {
       const version = draw();
       const created = await create(version, 'share draw (TEST, not counted)');
-      return { ...created, chrome_version: version, kernel_pick: 'quota-test', hardware_preset: hardwarePreset?.key ?? null };
+      return pinAfter({ ...created, chrome_version: version, kernel_pick: 'quota-test', hardware_preset: hardwarePreset?.key ?? null });
     }
-    return withFileLock(`${this.cfg.kernelLedgerFile}.lock`, async () => {
+    const result = await withFileLock(`${this.cfg.kernelLedgerFile}.lock`, async () => {
       const version = draw(); // inside the lock: another process may just have created one
       const created = await create(version, 'share draw');
       appendLedger(this.cfg.kernelLedgerFile, { profile_id: created?.profile_id, version });
       return { ...created, chrome_version: version, kernel_pick: 'quota', hardware_preset: hardwarePreset?.key ?? null };
     });
+    return pinAfter(result);
   }
 
   // ---- kernel list (rule 7) -------------------------------------------------
@@ -486,9 +506,41 @@ export class AdsPower {
    * @returns {Promise<object>} API data
    */
   async writeNoiseSeeds(profileId, seeds) {
+    return this.#directFingerprintUpdate(profileId, seedsForWrite(seeds), 'noise seeds');
+  }
+
+  /**
+   * Pin a clean navigator.languages onto a profile via the owner-approved direct Local-API update
+   * (owner approved 2026-12-01, "Fix fr-FR qua API"). Measured 2026-12-01: a pin through the `ads` CLI
+   * create did not take effect, so a direct update after create is the working route (same path as the
+   * noise seeds). Call AFTER create and BEFORE the first open, like writeNoiseSeeds. Sends
+   * { fingerprint_config: { language, language_switch, page_language_switch } } (AdsPower's field is
+   * `language`, singular) and nothing else — no browser_kernel_config, so kernel and UA stay. Goes
+   * through the rate-limit queue.
+   * Validates its input (languageFields): throws before any call on a bad array or switch value.
+   * @param {string} profileId
+   * @param {{languages:string[], language_switch?:'0'|'1', page_language_switch?:'0'|'1'}} fields
+   *        languages: a non-empty array of BCP-47-ish tags; switches default to '0' / '1'
+   * @returns {Promise<object>} API data
+   */
+  async writeLanguages(profileId, fields = {}) {
+    return this.#directFingerprintUpdate(profileId, languageFields(fields), 'languages');
+  }
+
+  /**
+   * The owner-approved direct Local-API write (CLAUDE.md exception): POST /api/v2/browser-profile/update
+   * with only { profile_id, fingerprint_config: <fields> } — no browser_kernel_config, so kernel and UA
+   * stay. The narrow route for the few fingerprint_config fields the `ads` CLI drops (noise seeds and,
+   * since 2026-12-01, the language fields). Key goes in the Authorization header, only to 127.0.0.1;
+   * goes through the same rate-limit queue and retries on "too many request". Takes effect next open.
+   * @param {string} profileId
+   * @param {object} fingerprintConfig the fingerprint_config fields to write (and nothing else)
+   * @param {string} label short name for the command / error message, e.g. 'noise seeds' | 'languages'
+   */
+  async #directFingerprintUpdate(profileId, fingerprintConfig, label) {
     if (!this.cfg.apiKey) throw new Error('ADS_API_KEY is empty. Copy .env.example to .env and fill in the AdsPower API key.');
-    const body = { profile_id: profileId, fingerprint_config: seedsForWrite(seeds) };
-    const command = 'POST /api/v2/browser-profile/update (noise seeds)';
+    const body = { profile_id: profileId, fingerprint_config: fingerprintConfig };
+    const command = `POST /api/v2/browser-profile/update (${label})`;
     for (let attempt = 0; ; attempt++) {
       const res = await this.schedule(false, async () => {
         const r = await fetch(`http://127.0.0.1:${this.cfg.port}/api/v2/browser-profile/update`, {

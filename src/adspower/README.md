@@ -113,11 +113,22 @@ Bản chính khớp ở cả ba. **Số build trong `fullVersionList` có thể 
 - `deviceMemory` luôn ra `8`, `webgl vendor` luôn khớp (`Google Inc. (AMD/Intel/NVIDIA)`).
 - **Mã thiết bị (hex).** Hai chuỗi RTX 2070 / Arc 140T là do AdsPower sinh (đã đo, dùng lại được). Hex của 5 mẫu trên lấy từ cơ sở dữ liệu PCI công khai, **chưa đo riêng từ AdsPower trên máy này**; nhưng 4/5 mẫu đã qua đo ở trên, trình duyệt trả lại **nguyên văn** chuỗi ta đặt (kể cả AMD, định dạng ít chắc nhất). Chuỗi của RTX 4070 chưa bốc trúng khi đo nhưng dùng đúng định dạng và mã AD104 thật `0x2786`.
 
-### Language pin (tùy chọn — ĐO ĐƯỢC: CLI bỏ qua)
+### Language pin — bỏ `fr-FR` (chủ dự án duyệt 2026-12-01: "Fix fr-FR qua API")
 
-Đo 2026-12-01 thấy `navigator.languages` trên proxy VN bị chèn `fr-FR,fr` (không khớp IP/múi giờ). `applyLanguagePin` (trong `hardware-presets.js`) ghim một mảng ngôn ngữ sạch theo quốc gia, **tùy chọn, mặc định tắt**: truyền `createProfile(params, { country: 'VN' })` hoặc `{ languages: [...] }`; không truyền thì các trường ngôn ngữ để nguyên như AdsPower.
+Đo 2026-12-01: `navigator.languages` trên proxy VN bị chèn `fr-FR,fr` (không khớp IP/múi giờ). `createProfile(params, { country: 'VN' })` (hoặc `{ languages: [...] }`) nay ghim một mảng ngôn ngữ sạch theo quốc gia, **tùy chọn, mặc định tắt**: không truyền `country`/`languages` thì các trường ngôn ngữ để nguyên như AdsPower (không đoán theo proxy).
 
-**Đo 2026-12-01** (profile TEST, VN): ghim `{ country: 'VN' }` qua `createProfile` ra `navigator.languages = "en-US,en"` — **mảng sạch KHÔNG được áp dụng**. CLI `ads` bỏ các trường `languages` / `language_switch` / `page_language_switch` lúc create, **y như nó bỏ số nhiễu**. Vậy **pin này KHÔNG có tác dụng qua đường CLI.** Muốn chạy được thì phải gọi **thẳng Local API** (theo mẫu `writeNoiseSeeds` đã được chủ dự án duyệt) hoặc đường khác. Câu hỏi còn mở: lấy quốc gia của proxy lúc tạo một cách đáng tin (`createProfile` không được truyền vào; API không trả quốc gia khi tắt `proxy_detection`). Code giữ lại ở dạng tắt sẵn để sẵn sàng nối sau.
+**Cách chạy.** CLI `ads` không ghim được ngôn ngữ lúc create (đo: pin qua create không có tác dụng), nên mảng sạch được ghi **sau khi create, trước lần mở đầu** bằng `writeLanguages` — **gọi thẳng Local API** `POST /api/v2/browser-profile/update`, đúng mẫu `writeNoiseSeeds` đã được duyệt. `createProfile` tự gọi `writeLanguages` ở đường profile mới khi có `country`/`languages`. Ngoại lệ gọi thẳng Local API trong `CLAUDE.md` (hiện chỉ ghi cho số nhiễu) nay còn dùng cho các trường ngôn ngữ — cần cập nhật ghi chú đó (phiên điều phối giữ `CLAUDE.md`).
+
+**Gotcha đã đo.** Trường của AdsPower là **`language`** (số ít), không phải `languages` (số nhiều, tên thuộc tính JS). Gửi `languages` thì API bỏ qua (ra `en-US,en`). `languageFields` nhận tham số `languages` cho dễ đọc nhưng xuất khóa `language`. Bật `language_switch: '0'` (không suy ngôn ngữ theo IP) là thứ chặn `fr-FR`.
+
+**Đo 2026-12-01** (2 profile TEST VN, ẩn, proxy thử, tạo xong xóa ngay), trước/sau:
+
+| | `navigator.languages` |
+|---|---|
+| Trước (không pin) | `vi-VN,vi,fr-FR,fr,en-US,en` |
+| Sau (`{ country: 'VN' }`) | `vi-VN,vi,en-US,en` — **sạch, hết `fr-FR`** |
+
+**Câu hỏi còn mở.** Lấy quốc gia của proxy lúc tạo một cách đáng tin: `createProfile` không được truyền vào, và API không trả quốc gia khi tắt `proxy_detection`. Vì vậy pin chỉ nhận `country`/`languages` do người gọi truyền; tự suy từ IP ra ngoài của proxy cần một bước tra cứu nữa (ngoài phạm vi). Bảng `COUNTRY_LANGUAGES` hiện có: VN, US, GB, CA, AU, FR, DE, ES, IT, NL, JP, KR, TH, ID, PH, BR, RU, IN.
 
 ## Số nhiễu canvas / ảnh WebGL / audio / ClientRects
 
@@ -194,11 +205,12 @@ await ads.withProfile(id, async ({ ws }) => { /* ... */ });
 | `listProfiles(filters?)` | `get-browser-list` | mảng profile, gom đủ mọi trang (200 mỗi trang) |
 | `listGroups(filters?)` | `get-group-list` | mảng nhóm, gom đủ mọi trang (100 mỗi trang) |
 | `getProfile(id)` | `get-browser-list` | 1 profile hoặc `null` |
-| `createProfile(params, options?)` | (`get-kernel-list`) + `create-browser` | `{ profile_id, profile_no, chrome_version, kernel_pick, hardware_preset }`, với `kernel_pick` là `named`, `quota` hoặc `quota-test` và `hardware_preset` là khóa preset đã bốc (`null` ở đường tạo lại từ gói); mặc định `group_id: "0"` và `fingerprint_config.audio: '1'` (bật nhiễu audio); **bắt buộc** `proxyid` hoặc `user_proxy_config`; profile `TEST*` không có proxy bị từ chối; bản Chrome theo luật 7 (xem mục trên); profile mới tự ghim **preset phần cứng đồng bộ** (xem mục trên), người gọi đặt gì thì giữ nấy; `options = { country?, languages? }` cho language pin tùy chọn (hiện CLI bỏ qua, xem trên) |
+| `createProfile(params, options?)` | (`get-kernel-list`) + `create-browser` | `{ profile_id, profile_no, chrome_version, kernel_pick, hardware_preset }`, với `kernel_pick` là `named`, `quota` hoặc `quota-test` và `hardware_preset` là khóa preset đã bốc (`null` ở đường tạo lại từ gói); mặc định `group_id: "0"` và `fingerprint_config.audio: '1'` (bật nhiễu audio); **bắt buộc** `proxyid` hoặc `user_proxy_config`; profile `TEST*` không có proxy bị từ chối; bản Chrome theo luật 7 (xem mục trên); profile mới tự ghim **preset phần cứng đồng bộ** (xem mục trên), người gọi đặt gì thì giữ nấy; `options = { country?, languages? }` cho language pin tùy chọn (ghi bằng `writeLanguages` sau create, xem mục trên) |
 | `testProxy(i?)` | — | `{ proxyid }` lấy từ `ADS_TEST_PROXY_IDS`; ném lỗi khi trống |
 | `updateProfile(id, fields)` | `update-browser` | dữ liệu API; có `fingerprint_config` thì ném lỗi `UPDATE_FINGERPRINT_UNSUPPORTED` |
 | `readNoiseSeeds(id, { open? })` | `get-browser-active` + đọc tiến trình | `{ canvas_id, webgl_image_id, audio_id, client_rects_id }`, mỗi trường là số hoặc `null`; profile phải đang mở trên máy này, trừ khi truyền `open: true` (khi đó mở ẩn, đọc, rồi đóng). Chỉ chạy trên Windows |
 | `writeNoiseSeeds(id, seeds)` | **gọi thẳng** `POST /api/v2/browser-profile/update` | dữ liệu API; chỉ gửi bốn số nhiễu (trường `null` thì bỏ qua), không gửi gì khác; có hiệu lực từ lần mở sau |
+| `writeLanguages(id, { languages, language_switch?, page_language_switch? })` | **gọi thẳng** `POST /api/v2/browser-profile/update` | ghi mảng ngôn ngữ sạch (bỏ `fr-FR`); gọi **sau create, trước lần mở đầu**; trường API gửi là `language` (số ít); kiểm tham số trước, sai thì ném lỗi; có hiệu lực từ lần mở sau |
 | `getKernelSettings()` | — (đọc file) | `{ versions: [{ version, weight }], updated_at, is_default }` |
 | `saveKernelSettings({ versions })` | `get-kernel-list` | danh sách đã lưu; sai thì ném `KernelVersionError` có `.code` |
 | `kernelQuotaStatus()` | — (đọc file) | `{ versions, counted, used, share, chances }`: `counted` là số profile mới đã ghi sổ từ lần lưu danh sách gần nhất; `used` là số theo từng bản; `share` là tỉ lệ đặt (0..1); `chances` là xác suất của từng bản ở lần bốc tiếp theo (0..1), chỉ liệt kê bản có thể ra. Không còn `next`, vì bản chỉ biết lúc tạo |
@@ -273,7 +285,7 @@ Lỗi API ném ra `AdsCliError`, với `err.apiMessage` là thông điệp gốc
 | `npm run ads:quota -- [--runs=10,20] [--trials=10000] [--mix=157:5,156:3,155:2]` | không gọi API, không tạo profile, không đụng sổ thật: mô phỏng cách bốc bản cho profile mới (danh sách đã lưu, hoặc `--mix`). In một dãy ví dụ, rồi chạy lặp `--trials` lần để kiểm: số đếm khớp đúng khi tỉ lệ nhân số profile ra số nguyên, không lúc nào lệch từ 2 profile trở lên, và thứ tự có thay đổi. Đo 2026-11-15: 10 profile ra 5/3/2 trong 100% số lần (421 thứ tự khác nhau), 20 profile ra 10/6/4 trong 100%, lệch lớn nhất 1,5 |
 | `npm run ads:noise -- [--version=157] [--show] [--probe-update]` | tạo 3 profile TEST cùng bản Chrome: S (nguồn), C (đối chứng), R (ghi số nhiễu của S). Mở từng cái để đọc số nhiễu và hash canvas / ảnh WebGL / audio / clientRects. Với mỗi hash, báo nó có khác giữa các profile không (C so với S) và có chép được không (R so với S). Xong thì xóa cả ba. `--probe-update` thử thêm `updateProfile` với `fingerprint_config`. Báo cáo lưu ở `out/` |
 | `npm run ads:fields -- [profile_id]` | chỉ đọc: liệt kê trường API trả về cho một profile (tên và kiểu, không in giá trị), và cho biết trường nào của `fingerprint_config` đọc lại được, trường nào chỉ ghi được |
-| `npm run ads:presets -- [--show] [--country=VN]` | tạo 1 profile TEST qua `createProfile` (preset phần cứng tự bốc), mở ẩn qua proxy thử, đo `hardwareConcurrency` + WebGL renderer/vendor rồi so với preset đã bốc; `--country` tạo thêm một profile để đo language pin. Tạo xong xóa ngay. Không in IP/cookie |
+| `npm run ads:presets -- [--show] [--country=VN]` | đo preset phần cứng (nhân + WebGL renderer khớp preset đã bốc) và, với `--country`, language pin trước/sau (bỏ `fr-FR`). Tạo từng profile TEST một, probe, rồi xóa ngay (chỉ chiếm 1 chỗ một lúc). Không in IP/cookie |
 | `npm test` | `node --test`: kiểm thử đơn vị thuần (không cần AdsPower) cho bảng preset, bộ bốc và các hàm gộp (`src/adspower/hardware-presets.test.js`) |
 
 ## Kết quả chạy đầu-cuối (2026-11-14, `npm run ads:e2e`, chỉ profile TEST, không proxy; chạy trước khi có luật proxy, nay script dùng `ADS_TEST_PROXY_IDS`)
