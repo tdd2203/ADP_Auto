@@ -91,21 +91,33 @@ function languageTags(list) {
   return tags.length ? tags : null;
 }
 
+/** The list AdsPower makes by itself for a Vietnamese IP (language by IP): fr-FR / fr do not belong there. */
+const INJECTED_LANGUAGES = 'vi-VN,vi,fr-FR,fr,en-US,en';
+const CLEAN_LANGUAGES = ['vi-VN', 'vi', 'en-US', 'en'];
+
 /**
- * What a rebuild writes for this bundle. Bundles without `settings` (made before they were read) give
+ * What a rebuild writes for this bundle. Exactly INJECTED_LANGUAGES becomes CLEAN_LANGUAGES (owner, 2026-12-02:
+ * drop the stray fr-FR) and the result says so (languagesCleaned); any other list, also one with fr-FR, is kept. Bundles without `settings` (made before they were read) give
  * the measured languages only; everything else keeps AdsPower's defaults and is named in `gaps`.
- * @returns {{config:object, languages:string[]|null, launch_args:string[]|null, gaps:string[]}}
+ * @returns {{config:object, languages:string[]|null, languagesCleaned:boolean, launch_args:string[]|null, gaps:string[]}}
  */
 export function settingsForBundle(bundle) {
-  const languages = bundle?.settings?.languages ?? languageTags(bundle?.fingerprint?.measured?.languages);
+  const recorded = bundle?.settings?.languages ?? languageTags(bundle?.fingerprint?.measured?.languages);
+  const languagesCleaned = recorded?.join(',') === INJECTED_LANGUAGES;
+  const languages = languagesCleaned ? [...CLEAN_LANGUAGES] : recorded;
+  const cleanedGap = languagesCleaned ? ['languages: the fr-FR and fr AdsPower injected on the source are not carried over (differs from the source on purpose)'] : [];
   if (bundle?.settings) {
-    return { ...bundle.settings, languages, gaps: [...bundle.settings.gaps, ...(languages ? [] : ['languages (not read: AdsPower matches them by IP)'])] };
+    return {
+      ...bundle.settings, languages, languagesCleaned,
+      gaps: [...bundle.settings.gaps, ...cleanedGap, ...(languages ? [] : ['languages (not read: AdsPower matches them by IP)'])],
+    };
   }
   return {
     config: {},
     languages,
+    languagesCleaned,
     launch_args: null,
-    gaps: ['bundle without launch settings (exported before they were read, or not measured): screen_resolution, launch_args, webrtc, ' +
+    gaps: [...cleanedGap, 'bundle without launch settings (exported before they were read, or not measured): screen_resolution, launch_args, webrtc, ' +
       `speech_switch, media devices, MAC address${languages ? '' : ', languages'} and device name are AdsPower defaults`],
   };
 }

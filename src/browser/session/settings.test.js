@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { settingsFromLaunch, settingsForBundle, noiseModesForSeeds, noiseGaps } from './settings.js';
-import { configFromMeasurement, compareFingerprints, readSettings } from './fingerprint.js';
+import { configFromMeasurement, compareFingerprints, compareWithBundle, readSettings } from './fingerprint.js';
 import { rebuildFingerprint, importBundle } from './import.js';
 import { checkRetireBundle, restoreProfile, retireProfile } from './lifecycle.js';
 import { exportProfile } from './export.js';
@@ -82,6 +82,51 @@ test('absent MAC / device name / media devices: never written as the computer\'s
   const r = settingsFromLaunch({ ...LAUNCH, macAddress: null, deviceName: null, mediaDevices: false }, SWITCHES);
   for (const k of ['mac_address_config', 'device_name_switch', 'device_name', 'media_devices']) assert.ok(!(k in r.config), k);
   for (const g of ['media devices (', 'MAC address (', 'device name (']) assert.ok(r.gaps.some((x) => x.startsWith(g)), g);
+});
+
+const VN_INJECTED = 'vi-VN,vi,fr-FR,fr,en-US,en';
+
+test('the fr-FR AdsPower injects is dropped, in old and new bundles, and said', () => {
+  const old = oldBundle({ fingerprint: { measured: measured({ languages: VN_INJECTED }) } });
+  const fresh = bundle({ settings: settingsFromLaunch({ ...LAUNCH, langs: VN_INJECTED }, SWITCHES) });
+  for (const b of [old, fresh]) {
+    const s = settingsForBundle(b);
+    assert.deepEqual(s.languages, ['vi-VN', 'vi', 'en-US', 'en']);
+    assert.equal(s.languagesCleaned, true);
+    assert.ok(s.gaps.some((g) => g.startsWith('languages: the fr-FR')));
+  }
+});
+
+test('any other list is kept, also one with fr-FR', () => {
+  for (const langs of ['fr-FR,fr,en-US,en', 'vi-VN,vi,fr-FR,fr', 'en-CA,fr-CA,en-US,en', 'vi-VN,vi,en-US,en']) {
+    const s = settingsForBundle(oldBundle({ fingerprint: { measured: measured({ languages: langs }) } }));
+    assert.equal(s.languages.join(','), langs);
+    assert.equal(s.languagesCleaned, false);
+    assert.ok(!s.gaps.some((g) => g.startsWith('languages: the fr-FR')));
+  }
+});
+
+test('import writes the cleaned list', async () => {
+  const ads = fakeAds();
+  const b = oldBundle({ fingerprint: { measured: measured({ languages: VN_INJECTED }) } });
+  const before = structuredClone(b);
+  const r = await importBundle(ads, b, { test: true });
+  assert.equal(r.languagesCleaned, true);
+  assert.equal((await importBundle(fakeAds({ fail: ['languages'] }), b, { test: true })).languagesCleaned, false);
+  assert.deepEqual(b, before); // the bundle itself is not changed
+  assert.deepEqual(ads.calls.find((c) => c[0] === 'languages')[2].language, ['vi-VN', 'vi', 'en-US', 'en']);
+});
+
+test('compare: a cleaned rebuild must show the clean list, a recycle-bin restore the original one', async () => {
+  const clean = 'vi-VN,vi,en-US,en';
+  const run = (langs, seen = clean, id = 'new1') => compareWithBundle({
+    ...fakeAds(), withProfile: async () => measured({ languages: seen }),
+  }, id, oldBundle({ fingerprint: { measured: measured({ languages: langs }) } }), { hintsWritten: false });
+  assert.ok(!(await run(VN_INJECTED)).unexpected.includes('languages'));
+  assert.ok((await run(VN_INJECTED, VN_INJECTED)).unexpected.includes('languages')); // the write failed
+  assert.ok((await run('de-DE,de')).unexpected.includes('languages'));
+  assert.ok(!(await run(VN_INJECTED, VN_INJECTED, 'abc1')).unexpected.includes('languages'));
+  assert.ok((await run(VN_INJECTED, clean, 'abc1')).unexpected.includes('languages'));
 });
 
 test('launch data with every key absent sets nothing and names everything', () => {
