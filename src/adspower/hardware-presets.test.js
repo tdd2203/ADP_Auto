@@ -4,7 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   WINDOWS_PRESETS, CPU_VALUES, DEVICE_MEMORY, PRESET_FIELDS,
-  pickPreset, applyHardwarePreset, languageFields, languagesForCountry, COUNTRY_LANGUAGES,
+  LAPTOP_SCREENS, DESKTOP_SCREENS, screenPoolFor, pickScreenResolution,
+  pickPreset, generateHardwarePlan, applyHardwarePreset, languageFields, languagesForCountry, COUNTRY_LANGUAGES,
 } from './hardware-presets.js';
 
 // Deterministic PRNG (mulberry32) so the statistical test is reproducible.
@@ -78,6 +79,106 @@ test('pickPreset honours weights over many draws (within tolerance)', () => {
     const actual = (counts[p.key] ?? 0) / N;
     assert.ok(Math.abs(actual - expected) < 0.02, `${p.key}: ${actual.toFixed(3)} vs expected ${expected.toFixed(3)}`);
   }
+});
+
+test('every preset has a valid form factor and a non-empty screen pool', () => {
+  const RES_RE = /^\d{3,4}_\d{3,4}$/;
+  for (const p of WINDOWS_PRESETS) {
+    assert.ok(p.form === 'laptop' || p.form === 'desktop', `${p.key}: form must be laptop/desktop, got ${p.form}`);
+    const pool = screenPoolFor(p);
+    assert.ok(pool.length >= 1, `${p.key}: empty screen pool`);
+    for (const s of pool) {
+      assert.match(s.res, RES_RE, `${p.key}: bad resolution ${s.res}`);
+      assert.ok(Number.isInteger(s.weight) && s.weight > 0, `${p.key}: bad screen weight ${s.weight}`);
+    }
+  }
+});
+
+test('screenPoolFor maps form -> pool (laptop default)', () => {
+  assert.equal(screenPoolFor({ form: 'desktop' }), DESKTOP_SCREENS);
+  assert.equal(screenPoolFor({ form: 'laptop' }), LAPTOP_SCREENS);
+  assert.equal(screenPoolFor({}), LAPTOP_SCREENS, 'unknown/absent form falls back to laptop');
+  assert.equal(screenPoolFor(undefined), LAPTOP_SCREENS);
+});
+
+test('both screen pools weight 1920x1080 highest and use AdsPower <w>_<h> format', () => {
+  for (const pool of [LAPTOP_SCREENS, DESKTOP_SCREENS]) {
+    const top = pool.slice().sort((a, b) => b.weight - a.weight)[0];
+    assert.equal(top.res, '1920_1080', 'the heaviest entry must be 1920_1080');
+  }
+});
+
+test('pickScreenResolution lands in the right weight band (laptop 5/3/2, desktop 3/2)', () => {
+  const laptop = WINDOWS_PRESETS.find((p) => p.form === 'laptop');
+  const desktop = WINDOWS_PRESETS.find((p) => p.form === 'desktop');
+  // laptop total 10: 1920(0..5) 1366(5..8) 1536(8..10)
+  assert.equal(pickScreenResolution(laptop, () => 0), '1920_1080');
+  assert.equal(pickScreenResolution(laptop, () => 0.45), '1920_1080');
+  assert.equal(pickScreenResolution(laptop, () => 0.55), '1366_768');
+  assert.equal(pickScreenResolution(laptop, () => 0.85), '1536_864');
+  assert.equal(pickScreenResolution(laptop, () => 0.999999), '1536_864'); // fallback branch
+  // desktop total 5: 1920(0..3) 2560(3..5)
+  assert.equal(pickScreenResolution(desktop, () => 0), '1920_1080');
+  assert.equal(pickScreenResolution(desktop, () => 0.5), '1920_1080');
+  assert.equal(pickScreenResolution(desktop, () => 0.7), '2560_1440');
+  assert.equal(pickScreenResolution(desktop, () => 0.999999), '2560_1440');
+});
+
+test('pickScreenResolution only returns resolutions from the preset pool', () => {
+  const rng = mulberry32(999);
+  const laptop = WINDOWS_PRESETS.find((p) => p.form === 'laptop');
+  const allowed = new Set(LAPTOP_SCREENS.map((s) => s.res));
+  for (let i = 0; i < 2000; i++) assert.ok(allowed.has(pickScreenResolution(laptop, rng)));
+});
+
+test('generateHardwarePlan returns exactly `count` presets, all from the pool', () => {
+  const allowed = new Set(WINDOWS_PRESETS.map((p) => p.key));
+  for (const n of [1, 2, 3, 5, 10, 23, 150]) {
+    const plan = generateHardwarePlan(n, { random: mulberry32(n) });
+    assert.equal(plan.length, n, `count ${n}`);
+    for (const p of plan) assert.ok(allowed.has(p.key), `plan item ${p.key} not in pool`);
+  }
+});
+
+test('generateHardwarePlan never repeats a machine in adjacent slots (>=2 distinct presets)', () => {
+  for (let seed = 1; seed <= 30; seed++) {
+    for (const n of [2, 3, 4, 5, 10, 23, 50]) {
+      const plan = generateHardwarePlan(n, { random: mulberry32(seed * 7 + n) });
+      for (let i = 1; i < plan.length; i++) {
+        assert.notEqual(plan[i].key, plan[i - 1].key, `seed ${seed} n ${n}: adjacent repeat at ${i} (${plan[i].key})`);
+      }
+    }
+  }
+});
+
+test('generateHardwarePlan holds the weight mix exactly when count is a multiple of total weight', () => {
+  const total = WINDOWS_PRESETS.reduce((s, p) => s + p.weight, 0); // 10
+  const plan = generateHardwarePlan(total * 3, { random: mulberry32(42) }); // 30
+  const counts = Object.create(null);
+  for (const p of plan) counts[p.key] = (counts[p.key] ?? 0) + 1;
+  for (const p of WINDOWS_PRESETS) {
+    assert.equal(counts[p.key] ?? 0, p.weight * 3, `${p.key}: exact quota`);
+  }
+});
+
+test('generateHardwarePlan is deterministic for a fixed random', () => {
+  const a = generateHardwarePlan(23, { random: mulberry32(7) }).map((p) => p.key);
+  const b = generateHardwarePlan(23, { random: mulberry32(7) }).map((p) => p.key);
+  assert.deepEqual(a, b);
+});
+
+test('generateHardwarePlan rejects bad count and all-zero weights', () => {
+  assert.throws(() => generateHardwarePlan(0), /positive integer/);
+  assert.throws(() => generateHardwarePlan(-3), /positive integer/);
+  assert.throws(() => generateHardwarePlan(2.5 - 2.5), /positive integer/); // 0
+  assert.throws(() => generateHardwarePlan(3, { presets: [{ key: 'z', weight: 0 }] }), /weight above 0/);
+});
+
+test('generateHardwarePlan with a single weighted preset repeats (documented limit, still valid length)', () => {
+  const one = [{ key: 'solo', weight: 1, hardware_concurrency: '8', device_memory: '8', webgl: '2', webgl_config: {} }];
+  const plan = generateHardwarePlan(4, { presets: one, random: mulberry32(1) });
+  assert.equal(plan.length, 4);
+  assert.ok(plan.every((p) => p.key === 'solo'));
 });
 
 test('applyHardwarePreset fills missing fields and never mutates input', () => {

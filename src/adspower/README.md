@@ -130,6 +130,47 @@ Bản chính khớp ở cả ba. **Số build trong `fullVersionList` có thể 
 
 **Câu hỏi còn mở.** Lấy quốc gia của proxy lúc tạo một cách đáng tin: `createProfile` không được truyền vào, và API không trả quốc gia khi tắt `proxy_detection`. Vì vậy pin chỉ nhận `country`/`languages` do người gọi truyền; tự suy từ IP ra ngoài của proxy cần một bước tra cứu nữa (ngoài phạm vi). Bảng `COUNTRY_LANGUAGES` hiện có: VN, US, GB, CA, AU, FR, DE, ES, IT, NL, JP, KR, TH, ID, PH, BR, RU, IN.
 
+## Profile mới "sạch" + cổng verify (Windows)
+
+Chưng cất PHƯƠNG PHÁP từ một bộ script batch tham khảo (viết cho host Apple Silicon Mac), rồi áp **preset Windows** cho host này. Copy cách làm, **không copy giá trị Apple** (canvas của guide chỉ tất định trên Apple Silicon; trên Windows GPU-2D đọc canvas **không tất định** kể cả Chrome thật — đã đo — nên KHÔNG phải tín hiệu bắt bot ở đây).
+
+**Mặc định của profile mới (chủ dự án chốt "config E", 2026-12-01: "tôi cần bật nhiễu, không thể dùng dữ liệu máy thật").** Chỉ áp cho **profile mới** (không nêu bản Chrome); đường tạo lại từ gói giữ nguyên cấu hình nguồn. Người gọi đặt gì thì giữ nấy.
+- **Nhiễu BẬT**: `canvas`, `webgl_image`, `client_rects`, `audio` đều mặc định `'1'` — mỗi profile có số nhiễu riêng, nên hash canvas/ảnh WebGL/audio **không bằng** hash máy thật.
+- **`webrtc: 'forward'`** (giá trị của baseline tham khảo đã chứng minh, và luật dự án): ứng viên WebRTC công khai là IP ra ngoài của proxy, không lộ IP máy, mà vẫn có ứng viên (khác `'disabled'` — không ứng viên nào, tự nó là dấu vết). Nhánh trước từng dùng `'proxy'`; cả hai đều giấu IP máy, `'forward'` khớp baseline.
+- **`screen_resolution`** ghim theo form của preset (laptop/desktop), nên mở ẩn không ra `800×600` mặc định (dấu vết headless).
+- timezone/geo theo IP là **mặc định của Local API** (đo: `automatic_timezone`/`location_switch` → Asia/Saigon/Hà Nội trên proxy VN), language sạch qua `writeLanguages` (bỏ `fr-FR`).
+
+**Kế hoạch batch chống trùng liền kề (`generateHardwarePlan`).** Khác `pickPreset` (bốc độc lập từng profile), hàm này lập kế hoạch cho **cả một lô** tạo liền nhau: giữ đúng tỉ lệ trọng số của lô (largest-remainder) **và** đảm bảo **không hai profile liền nhau cùng một cỗ máy** (GPU+nhân) — một tương quan chéo profile dễ bị bắt. Thuần, nhận `random` để test tất định.
+
+**Cổng verify Windows (`fingerprint-verify.js`), chưng cất từ `validateProbe` của script tham khảo, sửa cho Windows:**
+
+| Kiểm | Apple (tham khảo) | **Windows (ở đây)** |
+|---|---|---|
+| architecture | `=== 'arm'`, diệt `x86` | **`=== 'x86'` + bitness `'64'`** — máy Windows x64 thật báo đúng vậy; `arm`/32-bit mới là roll xấu cần diệt |
+| determinism canvas | `diff1b===0` & `sameUrl` | **BỎ** (GPU-2D Windows không tất định kể cả Chrome thật — đã đo) |
+| webgpu | `=== 'apple'` | **BỎ** (không check apple) |
+| nhân / RAM / renderer | khớp SKU | giữ: `hardware_concurrency===preset`, `device_memory===8`, WebGL renderer === GPU đã khai |
+| chống trùng | hash canvas/audio probe | **dedup theo SỐ NHIỄU** (`canvas_id`/`audio_id` — ổn định mỗi profile; hash probe wobble vì GPU-2D) |
+
+Chrome major phải `=== 155` (luật 7). Profile fail (vd roll `x86`→khác) bị **xóa rồi tạo lại** tới `--retries`.
+
+**Chứng minh "sạch + không trùng" KHÔNG cần Chrome thật** (luật chủ dự án): tạo thêm 1 profile đối chứng **nhiễu TẮT** (`canvas/webgl_image = 0`) — trên máy này nó ra đúng hash canvas/ảnh WebGL **máy thật** (đã đo). Mọi profile nhiễu-BẬT phải khác nó.
+
+**Đo thật 2026-12-01** (`node scripts/adspower-create-verified.mjs --count 3 --retries 3`, host win32, ẩn, proxy thử, Chrome 155, tạo→probe→verify→xóa tuần tự vì chỉ 1 chỗ trống; tất cả PASS):
+
+| # | preset | arch | nhân | RAM | WebGL renderer (đo) | canvas_id | audio_id | hash canvas |
+|---|---|---|---|---|---|---|---|---|
+| ĐC | (nhiễu TẮT = máy thật) | x86/64 | — | — | — | — | — | `8468886dca6f` |
+| 1 | `office_intel_uhd` | x86/64 | 4 | 8 | Intel(R) UHD Graphics 620 | 9389 | −486 | `d03362016d9` |
+| 2 | `mainstream_iris_xe` | x86/64 | 8 | 8 | Intel(R) Iris(R) Xe Graphics | 5568 | 80 | `1cfc2db6009` |
+| 3 | `mid_rtx_3060` | x86/64 | 8 | 8 | NVIDIA GeForce RTX 3060 | 1547 | 1776 | `4af628c733d` |
+
+- Kế hoạch (chống trùng liền kề): `office_intel_uhd → mainstream_iris_xe → mid_rtx_3060` (3 máy khác nhau).
+- **GPU↔nhân hợp lý** (UHD 620 4 nhân, Iris Xe 8 nhân, RTX 3060 8 nhân), `device_memory` luôn 8 (không ra 16/32 của máy thật), renderer đo **nguyên văn** = preset.
+- **Chống trùng**: `canvas_id` và `audio_id` **đều khác nhau** (không hai profile trùng số nhiễu); hash canvas/ảnh WebGL cũng khác nhau và **không cái nào bằng hash đối chứng (máy thật)**.
+- Calibration (`--count 1`): xác nhận Windows báo `architecture='x86'`, `bitness='64'` — nên **gate `architecture!=='x86'` kiểu Apple sẽ loại nhầm MỌI profile Windows hợp lệ**; cổng này gate đúng chiều Windows.
+- Lần chạy này cả 3 PASS ngay lần đầu (AdsPower không roll xấu), nên đường **xóa+tạo lại** được bao bởi unit test (`node --test`), chưa kích hoạt live.
+
 ## Số nhiễu canvas / ảnh WebGL / audio / ClientRects
 
 Mỗi profile có bốn số nguyên quyết định nhiễu: `canvas_id`, `webgl_image_id`, `audio_id`, `client_rects_id`. API không trả bốn số này. Phiên "Canvas/WebGL/audio noise" đã tìm ra cách đọc và cách ghi (đo 2026-11-15).
@@ -205,7 +246,7 @@ await ads.withProfile(id, async ({ ws }) => { /* ... */ });
 | `listProfiles(filters?)` | `get-browser-list` | mảng profile, gom đủ mọi trang (200 mỗi trang) |
 | `listGroups(filters?)` | `get-group-list` | mảng nhóm, gom đủ mọi trang (100 mỗi trang) |
 | `getProfile(id)` | `get-browser-list` | 1 profile hoặc `null` |
-| `createProfile(params, options?)` | (`get-kernel-list`) + `create-browser` | `{ profile_id, profile_no, chrome_version, kernel_pick, hardware_preset }`, với `kernel_pick` là `named`, `quota` hoặc `quota-test` và `hardware_preset` là khóa preset đã bốc (`null` ở đường tạo lại từ gói); mặc định `group_id: "0"` và `fingerprint_config.audio: '1'` (bật nhiễu audio); **bắt buộc** `proxyid` hoặc `user_proxy_config`; profile `TEST*` không có proxy bị từ chối; bản Chrome theo luật 7 (xem mục trên); profile mới tự ghim **preset phần cứng đồng bộ** (xem mục trên), người gọi đặt gì thì giữ nấy; `options = { country?, languages? }` cho language pin tùy chọn (ghi bằng `writeLanguages` sau create, xem mục trên) |
+| `createProfile(params, options?)` | (`get-kernel-list`) + `create-browser` | `{ profile_id, profile_no, chrome_version, kernel_pick, hardware_preset }`, với `kernel_pick` là `named`, `quota` hoặc `quota-test` và `hardware_preset` là khóa preset đã bốc (`null` ở đường tạo lại từ gói); mặc định `group_id: "0"`; **bắt buộc** `proxyid` hoặc `user_proxy_config`; profile `TEST*` không có proxy bị từ chối; bản Chrome theo luật 7 (xem mục trên). **Profile mới** (không nêu bản) tự ghim **preset phần cứng đồng bộ**, **nhiễu BẬT** (`canvas`/`webgl_image`/`client_rects`/`audio = '1'`, config E), `webrtc: 'forward'`, `screen_resolution` theo form — người gọi đặt gì thì giữ nấy (xem "Profile mới sạch"). `options = { preset?, country?, languages?, autoLanguageFromProxy? }`: `preset` ép một cỗ máy cụ thể (từ `generateHardwarePlan`); language pin ghi bằng `writeLanguages` sau create |
 | `testProxy(i?)` | — | `{ proxyid }` lấy từ `ADS_TEST_PROXY_IDS`; ném lỗi khi trống |
 | `updateProfile(id, fields)` | `update-browser` | dữ liệu API; có `fingerprint_config` thì ném lỗi `UPDATE_FINGERPRINT_UNSUPPORTED` |
 | `readNoiseSeeds(id, { open? })` | `get-browser-active` + đọc tiến trình | `{ canvas_id, webgl_image_id, audio_id, client_rects_id }`, mỗi trường là số hoặc `null`; profile phải đang mở trên máy này, trừ khi truyền `open: true` (khi đó mở ẩn, đọc, rồi đóng). Chỉ chạy trên Windows |
@@ -272,7 +313,7 @@ Lỗi API ném ra `AdsCliError`, với `err.apiMessage` là thông điệp gốc
 ## Tiện ích phụ
 
 - `cdp.js`: client CDP tối thiểu, dùng WebSocket có sẵn của Node 24. `evaluateInNewTab(ws, expr, { url })` mở tab mới, chờ trang tải xong, chạy JS, rồi đóng tab. Đủ để đọc dữ liệu trong trang. Thao tác thật (bấm, điền form) nên dùng Puppeteer hoặc Playwright.
-- `fingerprint-probe.js` (không bắt buộc; việc đo fingerprint trong trình duyệt thuộc phiên cookie, phiên đó dùng hay bỏ tùy ý): biểu thức `FINGERPRINT_PROBE` đọc những gì website thấy được: UA, userAgentData, ngôn ngữ, màn hình, múi giờ, và hash của canvas, webgl, webgl image, audio, font, clientRects, mediaDevices, voices. Chạy được qua Playwright `page.evaluate(FINGERPRINT_PROBE)` hoặc `evaluateInNewTab`. Nên đo trên trang https, vì `about:blank` không phải secure context nên sẽ thiếu userAgentData, deviceMemory và mediaDevices. Probe đã thử trên Edge headless (chưa thử trên AdsPower): hai lần đo trên cùng trình duyệt cho kết quả giống hệt.
+- `fingerprint-probe.js` (không bắt buộc; việc đo fingerprint trong trình duyệt thuộc phiên cookie, phiên đó dùng hay bỏ tùy ý): biểu thức `FINGERPRINT_PROBE` đọc những gì website thấy được: UA, userAgentData, ngôn ngữ, màn hình, múi giờ, và hash của canvas, webgl, webgl image, audio, font, clientRects, mediaDevices, voices. Ngoài `uaData` (chuỗi JSON), probe còn trả riêng `architecture`, `bitness`, `uaPlatform`, `uaPlatformVersion`, `uaFullVersion` (cổng verify Windows đọc trực tiếp). Chạy được qua Playwright `page.evaluate(FINGERPRINT_PROBE)` hoặc `evaluateInNewTab`. Nên đo trên trang https, vì `about:blank` không phải secure context nên sẽ thiếu userAgentData, deviceMemory và mediaDevices. Probe đã thử trên Edge headless (chưa thử trên AdsPower): hai lần đo trên cùng trình duyệt cho kết quả giống hệt.
 
 ## Scripts (`scripts/`)
 
@@ -286,7 +327,8 @@ Lỗi API ném ra `AdsCliError`, với `err.apiMessage` là thông điệp gốc
 | `npm run ads:noise -- [--version=157] [--show] [--probe-update]` | tạo 3 profile TEST cùng bản Chrome: S (nguồn), C (đối chứng), R (ghi số nhiễu của S). Mở từng cái để đọc số nhiễu và hash canvas / ảnh WebGL / audio / clientRects. Với mỗi hash, báo nó có khác giữa các profile không (C so với S) và có chép được không (R so với S). Xong thì xóa cả ba. `--probe-update` thử thêm `updateProfile` với `fingerprint_config`. Báo cáo lưu ở `out/` |
 | `npm run ads:fields -- [profile_id]` | chỉ đọc: liệt kê trường API trả về cho một profile (tên và kiểu, không in giá trị), và cho biết trường nào của `fingerprint_config` đọc lại được, trường nào chỉ ghi được |
 | `npm run ads:presets -- [--show] [--country=VN]` | đo preset phần cứng (nhân + WebGL renderer khớp preset đã bốc) và, với `--country`, language pin trước/sau (bỏ `fr-FR`). Tạo từng profile TEST một, probe, rồi xóa ngay (chỉ chiếm 1 chỗ một lúc). Không in IP/cookie |
-| `npm test` | `node --test`: kiểm thử đơn vị thuần (không cần AdsPower) cho bảng preset, bộ bốc và các hàm gộp (`src/adspower/hardware-presets.test.js`) |
+| `npm run ads:verify -- [--count=3] [--retries=3] [--show] [--keep] [--arch=x86] [--bitness=64]` | **cổng verify Windows**: lập kế hoạch `generateHardwarePlan` (chống trùng liền kề), tạo từng profile TEST (preset ép, Chrome 155, nhiễu BẬT, ẩn, proxy thử, không tab), probe qua CDP + đọc số nhiễu, chạy cổng verify (arch x86/64, nhân/RAM/renderer khớp, số nhiễu đủ và không trùng); fail thì xóa+tạo lại tới `--retries`. Thêm 1 profile đối chứng nhiễu-TẮT để lấy hash máy thật. In BẢNG đo, báo cáo ở `out/`. Tuần tự (chỉ cần 1 chỗ trống) |
+| `npm test` | `node --test`: kiểm thử đơn vị thuần (không cần AdsPower) cho bảng preset, bộ bốc, kế hoạch batch và cổng verify (`src/adspower/hardware-presets.test.js`, `fingerprint-verify.test.js`) — 36 test |
 
 ## Kết quả chạy đầu-cuối (2026-11-14, `npm run ads:e2e`, chỉ profile TEST, không proxy; chạy trước khi có luật proxy, nay script dùng `ADS_TEST_PROXY_IDS`)
 

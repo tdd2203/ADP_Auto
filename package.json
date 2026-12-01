@@ -23,6 +23,7 @@
     "ads:quota": "node scripts/adspower-kernel-quota.mjs",
     "ads:noise": "node scripts/adspower-noise-seeds.mjs",
     "ads:presets": "node scripts/adspower-hardware-presets.mjs",
+    "ads:verify": "node scripts/adspower-create-verified.mjs",
     "ads:refresh": "node scripts/cookie-refresh.mjs",
     "ui": "node src/ui/server.js"
   }

@@ -39,6 +39,7 @@ export const DEVICE_MEMORY = '8';
  * @property {string} key    stable id, returned by createProfile as `hardware_preset`
  * @property {string} label  human description
  * @property {number} weight relative share in the weighted draw (0 = never picked)
+ * @property {'laptop'|'desktop'} form  machine form factor; decides the screen-resolution pool
  * @property {string} hardware_concurrency one of CPU_VALUES
  * @property {string} device_memory always DEVICE_MEMORY
  * @property {'2'} webgl
@@ -48,14 +49,18 @@ export const DEVICE_MEMORY = '8';
 const angle = (vendor, model, hex) =>
   `ANGLE (${vendor}, ${model} (0x${hex}) Direct3D11 vs_5_0 ps_5_0, D3D11)`;
 
-function makePreset(key, { label, weight, cores, vendor, model, hex }) {
+function makePreset(key, { label, weight, form, cores, vendor, model, hex }) {
   if (!CPU_VALUES.includes(cores)) {
     throw new Error(`hardware preset ${key}: hardware_concurrency ${cores} is not one of ${CPU_VALUES.join('/')}`);
+  }
+  if (form !== 'laptop' && form !== 'desktop') {
+    throw new Error(`hardware preset ${key}: form must be 'laptop' or 'desktop', got ${JSON.stringify(form)}`);
   }
   return {
     key,
     label,
     weight,
+    form,
     hardware_concurrency: cores,
     device_memory: DEVICE_MEMORY,
     webgl: '2',
@@ -74,24 +79,24 @@ function makePreset(key, { label, weight, cores, vendor, model, hex }) {
 export const WINDOWS_PRESETS = [
   // Integrated-GPU laptops: the commonest real machines, and the lower core counts live here.
   makePreset('office_intel_uhd', {
-    label: 'Office laptop · Intel UHD Graphics 620', weight: 3, cores: '4',
+    label: 'Office laptop · Intel UHD Graphics 620', weight: 3, form: 'laptop', cores: '4',
     vendor: 'Intel', model: 'Intel(R) UHD Graphics 620', hex: '00005917',
   }),
   makePreset('mainstream_iris_xe', {
-    label: 'Mainstream laptop · Intel Iris Xe Graphics', weight: 3, cores: '8',
+    label: 'Mainstream laptop · Intel Iris Xe Graphics', weight: 3, form: 'laptop', cores: '8',
     vendor: 'Intel', model: 'Intel(R) Iris(R) Xe Graphics', hex: '00009A49',
   }),
   // Discrete-GPU desktops.
   makePreset('mid_rtx_3060', {
-    label: 'Mid gaming desktop · NVIDIA GeForce RTX 3060', weight: 2, cores: '8',
+    label: 'Mid gaming desktop · NVIDIA GeForce RTX 3060', weight: 2, form: 'desktop', cores: '8',
     vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 3060', hex: '00002503',
   }),
   makePreset('high_rtx_4070', {
-    label: 'High-end desktop · NVIDIA GeForce RTX 4070', weight: 1, cores: '16',
+    label: 'High-end desktop · NVIDIA GeForce RTX 4070', weight: 1, form: 'desktop', cores: '16',
     vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4070', hex: '00002786',
   }),
   makePreset('amd_rx_6600', {
-    label: 'AMD gaming desktop · Radeon RX 6600', weight: 1, cores: '8',
+    label: 'AMD gaming desktop · Radeon RX 6600', weight: 1, form: 'desktop', cores: '8',
     vendor: 'AMD', model: 'AMD Radeon RX 6600', hex: '000073FF',
   }),
 ];
@@ -118,6 +123,68 @@ export function pickPreset(presets = WINDOWS_PRESETS, random = Math.random) {
   return pool[pool.length - 1]; // float rounding fallback
 }
 
+/**
+ * Plan `count` coherent Windows machines with NO two ADJACENT profiles sharing the same preset
+ * (GPU + core count), distilled from the reference batch script's `generateHardwarePlan`:
+ * largest-remainder quotas by weight (so the batch's mix is exact), then a greedy anti-adjacent
+ * scheduler. Unlike pickPreset's independent per-profile draw, this is for creating a BATCH in one
+ * run: it both holds the per-weight mix and removes the one cross-profile tell a random draw leaves —
+ * the same machine appearing twice back-to-back on one host. Pure apart from `random`.
+ *
+ * Adjacency is avoided whenever feasible; with a single weighted preset and count > 1 it is
+ * impossible and the plan repeats (documented limit, not an error).
+ * @param {number} count how many profiles to plan (a positive integer)
+ * @param {{presets?:HardwarePreset[], random?:() => number}} [opts] random: float in [0,1), default Math.random
+ * @returns {HardwarePreset[]} length === count, each item one of `presets`
+ */
+export function generateHardwarePlan(count, { presets = WINDOWS_PRESETS, random = Math.random } = {}) {
+  const n = Math.floor(count);
+  if (!Number.isFinite(n) || n < 1) {
+    throw new Error(`generateHardwarePlan: count must be a positive integer, got ${JSON.stringify(count)}`);
+  }
+  const pool = presets.filter((p) => p.weight > 0);
+  if (!pool.length) throw new Error('generateHardwarePlan: no hardware preset has a weight above 0');
+  const totalWeight = pool.reduce((s, p) => s + p.weight, 0);
+
+  // 1. Largest-remainder quotas: floor each share, then hand out the leftover to the biggest remainders
+  //    so the per-weight mix is exact for this batch (sum of quotas === n).
+  const quotas = pool.map((p) => {
+    const exact = (n * p.weight) / totalWeight;
+    const base = Math.floor(exact);
+    return { preset: p, base, rem: exact - base };
+  });
+  let assigned = quotas.reduce((s, q) => s + q.base, 0);
+  quotas.sort((a, b) => b.rem - a.rem);
+  for (let i = 0; assigned < n; i++, assigned++) quotas[i % quotas.length].base++;
+
+  // 2. Greedy anti-adjacent scheduler keyed by preset.key (GPU + cores): prefer a bucket different from
+  //    the previous one; if a bucket holds at least half of what is left, place it now or it would be
+  //    forced adjacent later; otherwise weighted-random by remaining quota.
+  const buckets = quotas.filter((q) => q.base > 0).map((q) => ({ preset: q.preset, remaining: q.base }));
+  const plan = [];
+  let prevKey = '';
+  while (plan.length < n) {
+    const remainingTotal = n - plan.length;
+    const differ = buckets.filter((b) => b.remaining > 0 && b.preset.key !== prevKey);
+    const avail = (differ.length ? differ : buckets.filter((b) => b.remaining > 0)).sort((a, b) => b.remaining - a.remaining);
+    let chosen;
+    if (avail[0].remaining * 2 >= remainingTotal) {
+      chosen = avail[0];
+    } else {
+      let r = random() * avail.reduce((s, b) => s + b.remaining, 0);
+      chosen = avail[avail.length - 1];
+      for (const b of avail) {
+        r -= b.remaining;
+        if (r <= 0) { chosen = b; break; }
+      }
+    }
+    plan.push(chosen.preset);
+    chosen.remaining--;
+    prevKey = chosen.preset.key;
+  }
+  return plan;
+}
+
 /** fingerprint_config fields a hardware preset sets. */
 export const PRESET_FIELDS = ['hardware_concurrency', 'device_memory', 'webgl', 'webgl_config'];
 
@@ -136,6 +203,49 @@ export function applyHardwarePreset(fp = {}, preset) {
     if (out[key] === undefined) out[key] = preset[key];
   }
   return out;
+}
+
+// ---- screen resolution per machine form -----------------------------------------------------
+//
+// Why (measured 2026-12-01): with fingerprint_config.screen_resolution left at its default 'none'
+// ("follow computer") an API profile opened HIDDEN reports screen 800x600 — a headless/automation
+// tell. The `ads` CLI DOES forward screen_resolution (measured: '1920_1080' came out 1920x1080 even
+// hidden), so each new profile is pinned to a realistic resolution. It is drawn from a pool that fits
+// the preset's form factor (one real machine's screen), and NOT fixed across profiles — a single
+// shared resolution would itself correlate profiles on one host. Format is AdsPower's '<w>_<h>'.
+// 1920x1080 is weighted highest in both pools (the commonest real desktop/laptop resolution).
+
+/** Realistic screen-resolution pools (AdsPower '<w>_<h>'), weighted toward 1920x1080. */
+export const LAPTOP_SCREENS = [
+  { res: '1920_1080', weight: 5 },
+  { res: '1366_768', weight: 3 },
+  { res: '1536_864', weight: 2 },
+];
+export const DESKTOP_SCREENS = [
+  { res: '1920_1080', weight: 3 },
+  { res: '2560_1440', weight: 2 },
+];
+
+/** The screen pool for a preset's form factor (laptop by default). */
+export function screenPoolFor(preset) {
+  return preset?.form === 'desktop' ? DESKTOP_SCREENS : LAPTOP_SCREENS;
+}
+
+/**
+ * Pick one screen resolution for a preset, weighted toward 1920x1080. Pure apart from `random`.
+ * @param {HardwarePreset} preset
+ * @param {() => number} [random] float in [0,1); default Math.random
+ * @returns {string} AdsPower screen_resolution, e.g. '1920_1080'
+ */
+export function pickScreenResolution(preset, random = Math.random) {
+  const pool = screenPoolFor(preset);
+  const total = pool.reduce((s, p) => s + p.weight, 0);
+  let r = random() * total;
+  for (const p of pool) {
+    r -= p.weight;
+    if (r < 0) return p.res;
+  }
+  return pool[pool.length - 1].res; // float rounding fallback
 }
 
 // ---- per-country language pin (opt-in) ------------------------------------------------------

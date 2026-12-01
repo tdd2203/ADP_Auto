@@ -27,13 +27,21 @@ async function probe() {
   const out = {};
   out.url = location.href;
   out.userAgent = navigator.userAgent;
-  out.uaData = await safe(async () => {
+  const he = await safe(async () => {
     if (!navigator.userAgentData) return null;
-    const v = await navigator.userAgentData.getHighEntropyValues([
+    return navigator.userAgentData.getHighEntropyValues([
       'platform', 'platformVersion', 'architecture', 'bitness', 'model', 'fullVersionList',
     ]);
-    return JSON.stringify(v);
   });
+  // Keep uaData as the JSON string (existing consumers), and also break out the fields the Windows
+  // verify gate checks: architecture ('x86' on a real Windows x64 box, bitness '64'), platformVersion,
+  // and the Chrome full version. he may be null (about:blank: no secure context) or an 'ERR:' string.
+  out.uaData = he && typeof he === 'object' ? JSON.stringify(he) : he;
+  out.uaPlatform = he?.platform ?? null;
+  out.uaPlatformVersion = he?.platformVersion ?? null;
+  out.architecture = he?.architecture ?? null;
+  out.bitness = he?.bitness ?? null;
+  out.uaFullVersion = (he?.fullVersionList || []).find((e) => /chrom/i.test(e.brand))?.version ?? null;
   out.platform = navigator.platform;
   out.languages = (navigator.languages || []).join(',');
   out.secureContext = window.isSecureContext; // false on about:blank: uaData, deviceMemory, mediaDevices are then missing
