@@ -10,6 +10,7 @@ import { toImportCookies } from './cookies.js';
 import { findInRecycleBin, restoreFromRecycleBin } from './recycle.js';
 import { backupCache, restoreCache, restoreCacheIntoNew, checkCacheBackup } from './cache.js';
 import { canCopySeeds, seedsProblem } from './fingerprint.js';
+import { cleanLanguagesForProfile } from './proxy-country.js';
 
 /**
  * retire stopped before deleting anything. Rule 1 (CLAUDE.md): the caller stops and reports; it never
@@ -183,16 +184,37 @@ export async function restoreProfile(ads, bundle, options = {}) {
     if (options.allowRecreate === false) throw new Error(`${id} is not in the recycle bin (deleted more than 30 days ago?)`);
   }
 
-  const created = await importBundle(ads, bundle, options);
+  // When a cache will be restored, let importBundle skip language cleaning: cleaning opens the profile,
+  // and that must NOT happen before the priming open / cache copy, whose fingerprint recipe (cache.js) is
+  // delicate and measured. We clean afterwards instead, in a normal post-restore open.
+  const willRestoreCache = Boolean(bundle.cache) && options.cache !== false;
+  const created = await importBundle(ads, bundle, {
+    ...options,
+    cleanLanguages: options.cleanLanguages !== false && !willRestoreCache,
+  });
   let cacheRestored = null;
-  if (bundle.cache && options.cache !== false) {
+  let languagePin = created.languagePin ?? null;
+  if (willRestoreCache) {
     // Priming open (hidden, no tabs) BEFORE the backup goes in: see restoreCacheIntoNew in cache.js.
     await ads.withProfile(created.profile_id, async () => {}, { ip_tab: '0', proxy_detection: '0', last_opened_tabs: '0' });
     cacheRestored = restoreCacheIntoNew(bundle.cache, created.profile_id);
+    // Now (after the cache is in place) detect the exit country and pin clean languages. Fail-safe.
+    if (options.cleanLanguages !== false) {
+      try {
+        languagePin = await cleanLanguagesForProfile(ads, created.profile_id, {
+          proxyId: options.test ? ads.testProxy().proxyid : undefined,
+          proxyConfig: options.test ? undefined : bundle.config.user_proxy_config,
+          env: options.env ?? process.env,
+        });
+      } catch (err) {
+        languagePin = { applied: false, error: err.message };
+      }
+    }
   }
   return {
     method: 'recreated',
     ...created,
+    languagePin,
     cacheRestored,
     fingerprintGaps: [
       ...(bundle.fingerprint?.measured ? [] : ['fingerprint was not measured at export: WebGL/CPU/memory not copied, noise seeds new']),

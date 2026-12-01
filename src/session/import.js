@@ -4,6 +4,7 @@ import { toImportCookies, parseExportedCookies } from './cookies.js';
 import { validateBundle } from './bundle.js';
 import { kernelCheck, allowedKernels, proxyProblem } from './export.js';
 import { canCopySeeds, writeSeeds } from './fingerprint.js';
+import { cleanLanguagesForProfile } from './proxy-country.js';
 
 /**
  * Rule 7 (CLAUDE.md): kernel for a profile recreated from this bundle = the source's own version, or throw.
@@ -41,7 +42,13 @@ export function audioModeForSeeds(seeds) {
  *                                   and uses a test proxy (ads.testProxy()) instead of the source's proxy
  * @param {string} [options.name]   default: the source profile's name
  * @param {string} [options.groupId] default: the source profile's group
- * @returns {Promise<{profile_id:string, profile_no:string, name:string, cookieCount:number, cookieCheck:object}>}
+ * @param {boolean} [options.cleanLanguages] default true: after create, detect the proxy's exit country
+ *   and pin a clean navigator.languages (drops the injected fr-FR that matches neither IP nor timezone).
+ *   Opens the profile once, hidden. Fail-safe: a detection/write problem is reported in `languagePin`,
+ *   never thrown. The recreate-with-cache path (restoreProfile) passes false and cleans after the cache
+ *   is restored, to keep the delicate priming/copy fingerprint recipe (cache.js) untouched.
+ * @param {object} [options.env] environment for optional IP-geo fallback config (default process.env)
+ * @returns {Promise<{profile_id:string, profile_no:string, name:string, cookieCount:number, cookieCheck:object, languagePin:object|null}>}
  */
 export async function importBundle(ads, bundle, options = {}) {
   validateBundle(bundle);
@@ -61,17 +68,17 @@ export async function importBundle(ads, bundle, options = {}) {
   const name = (needsPrefix ? `${TEST_PREFIX} ${baseName}` : baseName).trim().slice(0, 100);
   const groupId = String(options.groupId ?? (options.test ? '0' : bundle.source.group_id || '0'));
 
+  // TEST copies never use the source's proxy (it may belong to a real profile) nor the real IP:
+  // they get a shared test proxy (ADS_TEST_PROXY_IDS). Real imports keep the source's proxy.
+  // Captured once so the language-cleaning step below can identify the same proxy for its cache key.
+  const proxyParams = options.test ? ads.testProxy() : { user_proxy_config: bundle.config.user_proxy_config };
   const params = {
     group_id: groupId,
     name,
     remark: `Restored from ${bundle.source.profile_id} (#${bundle.source.profile_no}), bundle ${bundle.exported_at}`,
     // No repeat_config: the CLI schema only accepts a string ("0"), while the v2 API answers
     // "repeat_config must be an array" (measured 2026-11-14). Omitted = API default (allow duplicates).
-    // TEST copies never use the source's proxy (it may belong to a real profile) nor the real IP:
-    // they get a shared test proxy (ADS_TEST_PROXY_IDS). Real imports keep the source's proxy.
-    ...(options.test
-      ? ads.testProxy()
-      : { user_proxy_config: bundle.config.user_proxy_config }), // checked above: never no_proxy
+    ...proxyParams, // checked above: never no_proxy
     // UA and kernel always passed explicitly and on the same major version (rule 7): never "latest".
     // audio: same noise mode as the source (see audioModeForSeeds); left to the wrapper default without seeds.
     fingerprint_config: {
@@ -96,11 +103,31 @@ export async function importBundle(ads, bundle, options = {}) {
     }
   }
   const cookieCheck = await checkStoredCookies(ads, created.profile_id, cookies);
+
+  // Pin a clean navigator.languages by the proxy's exit country (drops AdsPower's injected fr-FR). Opens
+  // the profile once; fail-safe (never throws — the profile already exists and may be a real account).
+  // Off when the caller will restore a cache afterwards (restoreProfile cleans after the cache copy).
+  let languagePin = null;
+  if (options.cleanLanguages !== false) {
+    // cleanLanguagesForProfile is fail-safe by contract; the extra guard makes sure a real-account
+    // create is never reported as failed because of language cleaning.
+    try {
+      languagePin = await cleanLanguagesForProfile(ads, created.profile_id, {
+        proxyId: proxyParams.proxyid,
+        proxyConfig: proxyParams.user_proxy_config,
+        env: options.env ?? process.env,
+      });
+    } catch (err) {
+      languagePin = { applied: false, error: err.message };
+    }
+  }
+
   return {
     profile_id: created.profile_id, profile_no: created.profile_no, name,
     kernel: created.chrome_version ?? kernel.version,
     kernel_pick: created.kernel_pick ?? null, // 'named' expected: a recreate never takes the new-profile quota
     noiseSeeds,
+    languagePin,
     cookieCount: cookies.length, cookieCheck,
   };
 }

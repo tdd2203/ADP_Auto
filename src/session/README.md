@@ -22,12 +22,14 @@ Cổng và key đọc từ `.env` (`ADS_PORT`, `ADS_API_KEY`). Mặc định m�
 |---|---|---|
 | `export <profile_id>` | Lưu cookie + UA + proxy (+ fingerprint nếu `--measure`) vào `data/bundles/`. Chỉ đọc, trừ lần `--measure` mở/đóng profile một lần | `--measure` `--show` `--out <file>` |
 | `inspect <bundle.json>` | Tóm tắt một bundle, không lộ bí mật; kiểm luật 7 lại theo cài đặt nhân hiện tại | `--site <host>` |
-| `import <bundle.json>` | Luôn dựng profile **mới** từ bundle | `--test` `--name N` `--group G` |
+| `import <bundle.json>` | Luôn dựng profile **mới** từ bundle | `--test` `--name N` `--group G` `--no-languages` |
 | `retire <profile_id> --yes` | Export (đo fingerprint, đọc số nhiễu) + sao lưu thư mục dữ liệu, đọc lại cả hai, **rồi xóa** profile (vào thùng rác 30 ngày). Thiếu `--yes` thì từ chối; `--no-measure` / `--no-cache` bị từ chối | `--show` |
-| `restore <bundle.json>` | Đem lại: thử **thùng rác trước** (cùng profile, fingerprint y hệt), hết hạn thì dựng lại từ bundle | `--recreate` `--test` `--name N` `--group G` `--no-cache` |
+| `restore <bundle.json>` | Đem lại: thử **thùng rác trước** (cùng profile, fingerprint y hệt), hết hạn thì dựng lại từ bundle | `--recreate` `--test` `--name N` `--group G` `--no-cache` `--no-languages` |
 | `verify <profile_id> --site <host>` | Mở profile, kiểm còn đăng nhập không. Báo **tên** cookie và mã HTTP, không báo giá trị | `--show` `--headless` |
+| `country <profile_id>` | Mở profile, đọc **nước exit của proxy** từ múi giờ; không ghi gì. `--apply` thì ghim `navigator.languages` sạch theo nước | `--apply` |
 
 `--test` dùng proxy thử dùng chung (`ADS_TEST_PROXY_IDS`), không bao giờ lấy proxy của profile thật.
+`--no-languages`: giữ nguyên `navigator.languages` mặc định của AdsPower (mặc định `import`/`restore --recreate` dọn fr-FR, xem dưới).
 
 ## retire → restore
 
@@ -40,6 +42,41 @@ Cổng và key đọc từ `.env` (`ADS_PORT`, `ADS_API_KEY`). Mặc định m�
 
   Bước nào trượt thì ném `RetireRefused` (`Retire of <id> stopped, nothing was deleted: ...`) và **không xóa**; người gọi dừng và báo, không tìm đường xóa khác. Profile đang mở thì không xóa (kiểm trước khi export, trước khi sao lưu và ngay trước khi xóa). Lệnh xóa gửi kèm `{ retire: { bundleFile } }` để lớp bọc biết lệnh xóa đến từ đây.
 - **restore** (`lifecycle.js`): nếu profile còn trong thùng rác → `restore-recycle-bin` (giữ nguyên `profile_id`, fingerprint y hệt) rồi chép lại thư mục dữ liệu. Nếu đã hết 30 ngày (hoặc `--recreate`) → `importBundle` dựng profile mới (đặt chế độ audio theo gốc, ghi số nhiễu), mở mồi một lần, rồi chép thư mục dữ liệu trừ file trình khởi chạy (xem dưới). Thiếu bản sao lưu cache thì localStorage/IndexedDB không về (đã bị `delete-browser` xóa).
+
+## navigator.languages sạch theo nước exit proxy (`proxy-country.js`, `timezones.js`)
+
+Profile tạo-bằng-API trên proxy không khai nước bị AdsPower chèn **fr-FR** vào `navigator.languages`
+(vd proxy VN: `vi-VN,vi,fr-FR,fr,en-US,en`) — fr-FR không khớp IP lẫn múi giờ, là tín hiệu bot (phiên API
+đo 2026-12-01). Vùng API (`createProfile(params,{country})` → `writeLanguages` → `languagesForCountry`) đã
+dọn được khi **biết nước**; phần còn thiếu là **dò nước exit của proxy không khai nước**, làm ở vùng này.
+
+- **Tín hiệu: múi giờ, không phải dịch vụ IP-geo.** AdsPower đặt múi giờ của profile theo IP exit của proxy
+  (`automatic_timezone:'1'`; phiên API đo proxy VN → `Intl ...timeZone = "Asia/Saigon"`). Dịch vụ IP-geo
+  miễn phí (ipwho.is, ipapi.co) bị **giới hạn tốc độ nặng** trong đo của họ. Nên đọc **múi giờ trong profile
+  đang mở** (qua proxy) rồi tra bảng **offline** `timezones.js` ra nước — không gọi mạng, không rate-limit,
+  không gì rời máy. IP-geo chỉ là fallback **tắt mặc định** (bật bằng env `ADS_GEO_ENDPOINTS` /
+  `ADS_IPINFO_TOKEN`); khi bật thì fetch **từ trong profile** (đi qua proxy), `credentials:'omit'`, không
+  kèm dữ liệu người dùng. Riêng tư (luật [[no-host-info-proxy-mandatory]]): chỉ thấy IP proxy, không lộ máy thật.
+- **Cache theo proxy** (`data/proxy-country-cache.json`, đã git-ignore): khóa là **hash không chứa mật khẩu**
+  của proxy; có TTL 7 ngày (proxy xoay thì dò lại). Dò một lần cho mỗi proxy.
+- **Nối vào flow:** `importBundle` (import / restore --recreate) sau khi tạo → mở ẩn một lần → dò nước →
+  `writeLanguages` danh sách sạch. **Fail-safe**: lỗi dò/ghi chỉ ghi vào `languagePin` của kết quả, không ném
+  (profile đã tạo, có thể là tài khoản thật). Nước không có trong `COUNTRY_LANGUAGES` (18 nước) → để nguyên
+  mặc định, không đoán. `restore` đường **thùng rác** không đụng (giữ fingerprint y hệt); đường **dựng lại có
+  cache** dọn **sau khi** chép cache xong, để không phá công thức mồi/chép của `cache.js`.
+- `options.country` chỉ ghim ở `createProfile` cho profile **mới** (không nêu bản nhân); `importBundle` nêu bản
+  nhân (luật 7) nên dùng `writeLanguages` trực tiếp sau khi tạo.
+
+> **Trạng thái E2E (2026-12-01): ĐẠT đầu-cuối.** Unit-test 36/36. E2E đo trên **1 profile TEST- thật**
+> (Chrome 155, ẩn, VN test proxy) — phiên API chạy chéo-worktree bằng CLI nhánh này + `.env` của họ
+> (worktree này không có key/test proxy nên không tự chạy được). Profile TEST- đã xóa sau khi đo; không in
+> key/cookie. `src/adspower` không bị đụng; chạy đúng `src/cli` nhánh `claude/proxy-country-lookup-b56ce6`.
+>
+> | Bước | `navigator.languages` | timezone |
+> |---|---|---|
+> | BEFORE (proxy không khai country) | `vi-VN,vi,`**`fr-FR,fr,`**`en-US,en` | Asia/Saigon |
+> | `country <id> --apply` in ra | `{country:'VN', source:'timezone', applied:true, languages:['vi-VN','vi','en-US','en']}` | |
+> | AFTER | `vi-VN,vi,en-US,en` (**hết fr-FR**) | Asia/Saigon |
 
 ## Luật 7 — bản Chrome khi dựng lại (`kernelCheck` trong `export.js`)
 
@@ -83,6 +120,8 @@ Các cách đã thử trước khi ra cách trên (mỗi dòng là một profile
 | `fingerprint.js` | đo fingerprint trong trình duyệt → `fingerprint_config`, kèm danh sách thứ không chép được |
 | `cookies.js` | đổi định dạng cookie export ↔ import; tóm tắt theo domain (không giá trị) |
 | `verify.js` | mở profile, đo còn đăng nhập không; claude.ai = `/api/organizations` ra 200 |
+| `proxy-country.js` | dò nước exit proxy (múi giờ trong profile đang mở → nước; IP-geo là fallback tắt mặc định), cache theo proxy, và `cleanLanguagesForProfile` ghim `navigator.languages` sạch |
+| `timezones.js` | bảng offline IANA múi giờ → nước ISO-2 (đủ 18 nước có danh sách ngôn ngữ, cùng nhiều nước proxy phổ biến) |
 | `bundle.js` | định dạng bundle, đọc/ghi `data/bundles/` (mode 0o600) |
 
 ## Bí mật và an toàn

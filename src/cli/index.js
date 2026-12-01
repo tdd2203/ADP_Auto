@@ -9,6 +9,10 @@
 //   restore <bundle.json> [--recreate] [--test] [--group G] [--no-cache]  recycle bin first (same profile), else recreate
 //   verify  <profile_id> --site <host> [--show | --headless] open the profile and check it is logged in
 //   compare <profile_id> <bundle.json>             open the profile once, compare its fingerprint with the bundle's measurement
+//   country <profile_id> [--apply]                 open the profile, detect the proxy's exit country from its timezone; --apply pins clean navigator.languages
+//
+// import / restore --recreate pin a clean navigator.languages by the proxy's exit country (drop the
+// injected fr-FR); pass --no-languages to leave AdsPower's default.
 //
 // Browser windows are hidden by default (ADS_HEADLESS in the wrapper); --show opens a visible window.
 // --test profiles use the shared test proxies (ADS_TEST_PROXY_IDS), never a real profile's proxy.
@@ -24,17 +28,18 @@ import { AdsPower } from '../adspower/index.js';
 import {
   exportProfile, importBundle, retireProfile, restoreProfile, verifyProfile,
   saveBundle, loadBundle, summarizeCookies, kernelCheck, allowedKernels, compareWithBundle, proxyProblem,
-  seedsProblem, emptySeeds,
+  seedsProblem, emptySeeds, detectExitCountry, cleanLanguagesForProfile,
 } from '../session/index.js';
 
 const USAGE = `Usage:
   export  <profile_id> [--measure] [--show] [--out file]
   inspect <bundle.json> [--site host]
-  import  <bundle.json> [--test] [--name N] [--group G]
+  import  <bundle.json> [--test] [--name N] [--group G] [--no-languages]
   retire  <profile_id> --yes [--show]
-  restore <bundle.json> [--recreate] [--test] [--name N] [--group G] [--no-cache]
+  restore <bundle.json> [--recreate] [--test] [--name N] [--group G] [--no-cache] [--no-languages]
   verify  <profile_id> --site <host> [--show | --headless]
-  compare <profile_id> <bundle.json>`;
+  compare <profile_id> <bundle.json>
+  country <profile_id> [--apply]`;
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -51,6 +56,8 @@ const { positionals, values } = parseArgs({
     cache: { type: 'boolean' },
     recreate: { type: 'boolean', default: false },
     yes: { type: 'boolean', default: false },
+    languages: { type: 'boolean' }, // --no-languages leaves AdsPower's default navigator.languages
+    apply: { type: 'boolean', default: false },
   },
 });
 const [command, target, second] = positionals;
@@ -118,6 +125,14 @@ function warnOnCookieCheck(result) {
   }
 }
 
+function warnOnLanguagePin(result) {
+  // Only a real failure is a warning; "skipped" (unknown country, or no clean list for it) is normal.
+  if (result.languagePin?.error) {
+    console.error(`Warning: cleaning navigator.languages failed (${result.languagePin.error}); the injected fr-FR may remain.`);
+    process.exitCode = 1;
+  }
+}
+
 async function connected() {
   const ads = new AdsPower();
   if (!(await ads.status())) {
@@ -131,7 +146,7 @@ async function main() {
     console.error(USAGE);
     process.exit(2);
   }
-  const target_opts = { test: values.test, name: values.name, groupId: values.group };
+  const target_opts = { test: values.test, name: values.name, groupId: values.group, cleanLanguages: values.languages ?? true };
   switch (command) {
     case 'export': {
       const ads = await connected();
@@ -151,6 +166,7 @@ async function main() {
       warnOnCookieCheck(result);
       warnOnKernel(result);
       warnOnNoise(result);
+      warnOnLanguagePin(result);
       break;
     }
     case 'retire': {
@@ -172,6 +188,7 @@ async function main() {
       warnOnCookieCheck(result);
       warnOnKernel(result);
       warnOnNoise(result);
+      warnOnLanguagePin(result);
       break;
     }
     case 'verify': {
@@ -190,6 +207,19 @@ async function main() {
         console.error(`Different although copied: ${result.unexpected.join(', ')}`);
         process.exitCode = 1;
       }
+      break;
+    }
+    case 'country': {
+      const ads = await connected();
+      // The profile's own proxy identifies the cache entry; detection opens the profile (hidden) and
+      // reads its timezone, which AdsPower sets from the proxy's exit IP.
+      const { profile } = await ads.getProfileConfig(target);
+      const proxyConfig = profile.user_proxy_config;
+      const result = values.apply
+        ? await cleanLanguagesForProfile(ads, target, { proxyConfig, env: process.env })
+        : await detectExitCountry(ads, { profileId: target, proxyConfig, env: process.env });
+      print(result);
+      if (values.apply) warnOnLanguagePin({ languagePin: result });
       break;
     }
     default:
