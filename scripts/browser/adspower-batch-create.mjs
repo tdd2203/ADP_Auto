@@ -136,8 +136,9 @@ if (!args.verify) {
       note({ name: task.record.name, status: 'ok_unverified', profile_id: res.profile_id, preset: task.preset.key });
       console.log(`  created (unverified) ${res.profile_id} ${task.record.name} | ${task.preset.key}`);
     } catch (e) {
-      failed++;
-      note({ name: task.record.name, status: 'failed', reason: e.message });
+      if (e.profile?.profile_id) leftover++;
+      else failed++;
+      note({ name: task.record.name, status: e.profile?.profile_id ? 'leftover' : 'failed', profile_id: e.profile?.profile_id, reason: e.message });
       console.log(`  FAILED ${task.record.name}: ${e.message}`);
     }
   }

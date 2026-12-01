@@ -11,7 +11,7 @@ import { runStep, timestamp, testCountry } from '../lib.mjs';
 
 const keep = process.argv.includes('--keep');
 const ads = new AdsPower(process.argv.includes('--show') ? { headless: '0' } : {});
-const probeServer = await startProbeServer(); // local page: the probe makes no outside request
+const probeServer = await startProbeServer(); // local page for the fingerprint probe (the exit-IP step below does go outside)
 const name = `${TEST_PREFIX}-smoke-${timestamp()}`;
 let profileId = null;
 let opened = false;
@@ -88,6 +88,7 @@ try {
   console.log('RESULT: PASS');
 } catch (err) {
   exitCode = 1;
+  profileId ??= err.profile?.profile_id ?? null; // created, but a step after the create failed
   console.log(`RESULT: FAIL - ${err.message}`);
 } finally {
   // Clean up whatever is left of this run's profile.

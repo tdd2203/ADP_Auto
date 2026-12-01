@@ -231,10 +231,13 @@ test('verify page is served from this computer', async () => {
     assert.equal((await fetch(server.url)).status, 200);
     assert.equal(server.hits(), 1);
   } finally { await server.close(); }
-  for (const f of fs.readdirSync('scripts/browser').filter((n) => n.endsWith('.mjs'))) {
-    const src = fs.readFileSync(path.join('scripts/browser', f), 'utf8');
-    for (const line of src.split('\n')) {
-      if (/(FINGERPRINT_PROBE|GATE_PROBE|, PROBE),? *\{? *url/.test(line)) assert.doesNotMatch(line, /https?:\/\//, `${f}: ${line.trim()}`);
+  // No script may hand an outside address to a fingerprint or gate probe, directly or through a constant.
+  const dir = path.join(import.meta.dirname, '..', '..', '..', 'scripts', 'browser');
+  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.mjs'))) {
+    const src = fs.readFileSync(path.join(dir, f), 'utf8');
+    for (const m of src.matchAll(/(?:FINGERPRINT_PROBE|GATE_PROBE|\bPROBE), \{ url: ([^ }]+)/g)) {
+      const value = /^[A-Z_]+$/.test(m[1]) ? new RegExp(`const ${m[1]} = ([^;]+);`).exec(src)?.[1] : m[1];
+      assert.match(String(value), /^(probeServer|server)\.url$/, `${f}: ${m[0]}`);
     }
   }
 });
@@ -298,7 +301,9 @@ test('mac gate: M4 Max chip name does not match plain M4; noise off requires dec
   assert.ok(r.fails.some((f) => f.startsWith('renderer=')));
   assert.equal(verifyProfile(macArgs({ noise: false })).ok, false);
   assert.equal(verifyProfile(macArgs({ noise: false, gate: { ...g.gate, canvasDecodedDiff: 0 } })).ok, true);
-  const shown = { ...g.gate, screenW: 1728, screenH: 1117 };
+  const shown = { ...g.gate, screenW: 1728, screenH: 1117, availW: 1728, availH: 1010 };
+  // as in the reference: the window is compared with the screen, not with the area above the Dock
+  assert.equal(verifyProfile(macArgs({ headless: false, gate: { ...shown, availTop: 33, outerH: 1060 } })).ok, true);
   assert.equal(verifyProfile(macArgs({ headless: false, gate: shown })).ok, false); // no menu bar
   assert.equal(verifyProfile(macArgs({ headless: false, gate: { ...shown, availTop: 33 } })).ok, true);
   assert.equal(verifyProfile(macArgs({ headless: false, gate: { ...shown, availTop: 33, outerW: 3000 } })).ok, false); // window wider than the screen

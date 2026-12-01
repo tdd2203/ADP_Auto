@@ -700,6 +700,12 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
             try {
               created = await ads.createProfile({ name: profileNameFor(email), group_id: String(groupId || '0'), proxyid: proxy.id, remark: 'Tạo từ kho tài khoản (dashboard)' }, { country });
             } catch (err) {
+              // The profile exists but storing its settings failed: link it, so it is not lost and a second
+              // click does not make a second profile for the same email.
+              if (err.profile?.profile_id) {
+                store.link(email, err.profile.profile_id, proxy.id);
+                throw new Error(`Profile ${err.profile.profile_id} đã tạo và đã gắn với ${email}, nhưng chưa lưu đủ cài đặt (ngôn ngữ / màn hình): ${kernelErrorText(err)}. Đừng dùng profile này: bấm "Lưu dữ liệu rồi xóa" rồi tạo lại.`);
+              }
               throw new Error(kernelErrorText(err));
             }
             store.link(email, created.profile_id, proxy.id);

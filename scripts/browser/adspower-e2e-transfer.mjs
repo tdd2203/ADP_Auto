@@ -193,6 +193,7 @@ try {
   report.fingerprint.diff = diff(report.fingerprint.S, report.fingerprint.R).map((d) => d.path);
 } catch (err) {
   exitCode = 1;
+  if (err.profile?.profile_id) created.add(err.profile.profile_id);
   report.notes.push(`FAILED: ${err.message}`);
   console.log(`FAILED: ${err.message}`);
 } finally {

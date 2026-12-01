@@ -85,7 +85,7 @@ try {
   report.summary = { stored_A: stored, passed_B: passed };
   console.log(`\nstored-on-profile (A) coherent: ${stored} | passed-at-open (B) coherent: ${passed}`);
   if (!stored || !passed) exitCode = 1;
-} catch (err) { exitCode = 1; report.error = err.message; console.log(`ERROR: ${err.message}`); }
+} catch (err) { exitCode = 1; if (err.profile?.profile_id) made.push(err.profile.profile_id); report.error = err.message; console.log(`ERROR: ${err.message}`); }
 finally { for (const id of [...made]) await cleanup(id); }
 
 const outFile = path.join(PROJECT_ROOT, 'out', `screen-coherence-${timestamp()}.json`);

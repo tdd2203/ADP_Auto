@@ -19,6 +19,7 @@ const ads = new AdsPower({ account: 'test', ...(argv.includes('--show') ? { head
 const preset = (key) => WINDOWS_PRESETS.find((p) => p.key === key);
 const iris = preset('ultrabook_iris_xe');
 const hostScreen = await readHostScreen();
+if (!hostScreen) { console.log('gate-measure: Windows only (the cases are Windows machines).'); process.exit(1); }
 
 // Each case: fingerprint_config overrides on top of createProfile's new-profile defaults. `gate` says whether
 // the full gate must pass ('pass'), must reject ('fail'), or is only printed (no value: a deliberate override).

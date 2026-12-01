@@ -36,6 +36,7 @@ for (const how of ['create', 'update']) {
       console.log(`${how.padEnd(7)} | ${label.padEnd(26)} | ${urls.join(' , ')}`);
     }
   } catch (e) {
+    id ??= e.profile?.profile_id ?? null;
     console.log(`${how}: ERROR ${e.message}`);
   } finally {
     if (id) { await ads.closeAndConfirm(id).catch(() => {}); await ads.deleteTestProfiles([id]).catch((e) => console.log(`cleanup ${id}: ${e.message}`)); }

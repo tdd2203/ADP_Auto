@@ -27,7 +27,8 @@ const goodGate = (preset = PRESET) => ({
 const goodSeeds = () => ({ canvas_id: 111, webgl_image_id: 222, audio_id: 333, client_rects_id: -5 });
 const base = (over = {}) => ({
   os: 'windows', probe: goodProbe(), gate: goodGate(), kernel: '155.0.8059.40', seeds: goodSeeds(), preset: PRESET, chromeVersion: '155', allowedVersions: ['155'],
-  languages: LANGS, screenResolution: '1920_1080', seen: newSeen(), ...over,
+  languages: LANGS, screenResolution: '1920_1080', launchArgs: ['--force-device-scale-factor=1', '--window-size=1280,720'],
+  switches: { scaleFactor: '1', windowSize: '1280,720' }, seen: newSeen(), ...over,
 });
 
 test('a coherent Windows config-E profile passes every gate', () => {
@@ -150,5 +151,12 @@ test('stored launch args must be on the browser process', () => {
   const launchArgs = ['--force-device-scale-factor=1', '--window-size=1280,720'];
   assert.ok(verifyProfile(base({ launchArgs, switches: { scaleFactor: '1', windowSize: '1280,720' } })).ok);
   assert.ok(!verifyProfile(base({ launchArgs, switches: { scaleFactor: null, windowSize: '1280,720' } })).ok);
-  assert.ok(!verifyProfile(base({ launchArgs })).ok);
+  for (const bad of [{ launchArgs, switches: null }, { launchArgs: null }, { launchArgs: undefined, switches: undefined }, { launchArgs: [] },
+    { launchArgs: ['--foo'], switches: { scaleFactor: null, windowSize: null } }]) {
+    assert.ok(!verifyProfile(base(bad)).ok, JSON.stringify(bad));
+  }
+});
+
+test('a missing available area is not a pass', () => {
+  assert.ok(!verifyProfile(base({ gate: { ...goodGate(), availW: undefined, availH: undefined } })).ok);
 });

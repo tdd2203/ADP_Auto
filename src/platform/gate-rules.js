@@ -32,6 +32,8 @@ export const GATE_RULES = Object.freeze({
     pinnedDpr: 1,
     // An unpinned profile can only be checked against the host's screen; without it 800x600 would pass.
     screenSizeRequired: true,
+    launchArgsRequired: true, // on a pinned profile
+    windowLimit: (gate) => [gate.availW, gate.availH], // not under the taskbar
     windowFitsWhenHidden: true,
     menuBarWhenShown: false,
     // GPU-2D read-back wobbles on this host even with noise off (measured diff1b=4): reported, never fails.
@@ -56,6 +58,8 @@ export const GATE_RULES = Object.freeze({
     rendererWanted: (preset) => preset?.chip ?? null,
     pinnedDpr: null,
     screenSizeRequired: false,
+    launchArgsRequired: false,
+    windowLimit: (gate) => [gate.screenW, gate.screenH],
     // The reference enforces only CSS == JS while hidden (no real screen there).
     windowFitsWhenHidden: false,
     menuBarWhenShown: true,
