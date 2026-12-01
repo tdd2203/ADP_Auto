@@ -1,0 +1,204 @@
+// Coherent Windows hardware presets for NEW profiles, plus an optional per-country language pin.
+//
+// Why (measured 2026-12-01, 3 TEST profiles, Chrome 155, hidden, VN test proxy):
+// - AdsPower draws the WebGL renderer (GPU) and `hardware_concurrency` (CPU logical cores)
+//   INDEPENDENTLY, so a new profile came out with WebGL "NVIDIA GeForce RTX 2070" and only 4 cores —
+//   an impossible machine (an RTX 2070 rig does not ship with 4 threads). A site that cross-checks
+//   GPU against core count sees a combination no real PC has.
+// - On a VN proxy `navigator.languages` was "vi-VN,vi,fr-FR,fr,en-US,en": fr-FR is injected and does
+//   not match the IP/timezone.
+//
+// Fix: pick ONE archetype (GPU <-> plausible core count) per new profile and pin all of it together,
+// and (opt-in) pin a clean per-country languages array.
+//
+// Scope: NEW profiles only (createProfile with no kernel version requested). The recreate-from-bundle
+// path keeps the source machine's exact hardware and never calls into here.
+//
+// Constraints (measured / project rules):
+// - device_memory is W3C/Chromium-capped at 8: every preset reports "8" (never higher).
+// - the `ads` CLI accepts hardware_concurrency only in {2,4,6,8,16,32}; every preset stays inside it.
+//   (Note: 12 — the common 6C/12T mainstream count — is NOT available, so mainstream desktops use 8.)
+// - the GPU is pinned via fingerprint_config.webgl = "2" + webgl_config { unmasked_vendor,
+//   unmasked_renderer } — the exact shape configFromMeasurement (src/session/fingerprint.js) uses.
+// - never sets the kernel or UA (rule 7 stays with createProfile/kernel.js).
+//
+// Renderer-string format follows the two strings AdsPower generated on this host and the API session
+// measured (RTX 2070 "0x00001F14", Intel Arc 140T "0x00007D51"):
+//   ANGLE (<vendor>, <model> (0x<8 hex device id>) Direct3D11 vs_5_0 ps_5_0, D3D11)
+// The device-id hex of the models below are real PCI ids from public databases, NOT measured on this
+// host. The FORMAT is proven; the exact hex is not AdsPower-verified. Spot-check against real AdsPower
+// output if exactness matters (see src/adspower/README.md, "Hardware presets").
+
+/** hardware_concurrency values the `ads` CLI create schema accepts. */
+export const CPU_VALUES = ['2', '4', '6', '8', '16', '32'];
+/** deviceMemory is capped at 8 by the platform; every preset reports this. */
+export const DEVICE_MEMORY = '8';
+
+/**
+ * @typedef {Object} HardwarePreset
+ * @property {string} key    stable id, returned by createProfile as `hardware_preset`
+ * @property {string} label  human description
+ * @property {number} weight relative share in the weighted draw (0 = never picked)
+ * @property {string} hardware_concurrency one of CPU_VALUES
+ * @property {string} device_memory always DEVICE_MEMORY
+ * @property {'2'} webgl
+ * @property {{unmasked_vendor:string, unmasked_renderer:string}} webgl_config
+ */
+
+const angle = (vendor, model, hex) =>
+  `ANGLE (${vendor}, ${model} (0x${hex}) Direct3D11 vs_5_0 ps_5_0, D3D11)`;
+
+function makePreset(key, { label, weight, cores, vendor, model, hex }) {
+  if (!CPU_VALUES.includes(cores)) {
+    throw new Error(`hardware preset ${key}: hardware_concurrency ${cores} is not one of ${CPU_VALUES.join('/')}`);
+  }
+  return {
+    key,
+    label,
+    weight,
+    hardware_concurrency: cores,
+    device_memory: DEVICE_MEMORY,
+    webgl: '2',
+    webgl_config: {
+      unmasked_vendor: `Google Inc. (${vendor})`,
+      unmasked_renderer: angle(vendor, model, hex),
+    },
+  };
+}
+
+/**
+ * Curated coherent Windows machines. Weights bias the mix toward the commonest real PCs (integrated-
+ * GPU laptops), but every machine is internally consistent. Sum of weights is arbitrary.
+ * @type {HardwarePreset[]}
+ */
+export const WINDOWS_PRESETS = [
+  // Integrated-GPU laptops: the commonest real machines, and the lower core counts live here.
+  makePreset('office_intel_uhd', {
+    label: 'Office laptop · Intel UHD Graphics 620', weight: 3, cores: '4',
+    vendor: 'Intel', model: 'Intel(R) UHD Graphics 620', hex: '00005917',
+  }),
+  makePreset('mainstream_iris_xe', {
+    label: 'Mainstream laptop · Intel Iris Xe Graphics', weight: 3, cores: '8',
+    vendor: 'Intel', model: 'Intel(R) Iris(R) Xe Graphics', hex: '00009A49',
+  }),
+  // Discrete-GPU desktops.
+  makePreset('mid_rtx_3060', {
+    label: 'Mid gaming desktop · NVIDIA GeForce RTX 3060', weight: 2, cores: '8',
+    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 3060', hex: '00002503',
+  }),
+  makePreset('high_rtx_4070', {
+    label: 'High-end desktop · NVIDIA GeForce RTX 4070', weight: 1, cores: '16',
+    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4070', hex: '00002786',
+  }),
+  makePreset('amd_rx_6600', {
+    label: 'AMD gaming desktop · Radeon RX 6600', weight: 1, cores: '8',
+    vendor: 'AMD', model: 'AMD Radeon RX 6600', hex: '000073FF',
+  }),
+];
+
+/**
+ * Pick one preset by weight (independent weighted random). Pure apart from `random`.
+ *
+ * Deliberately NOT balanced across profiles (unlike the kernel share-draw in kernel.js): each new
+ * profile is an independent machine, and a fixed cross-profile ratio would itself be a detectable
+ * pattern. Variety is the goal; the weights only bias which machines are common.
+ * @param {HardwarePreset[]} [presets]
+ * @param {() => number} [random] returns a float in [0,1); default Math.random
+ * @returns {HardwarePreset}
+ */
+export function pickPreset(presets = WINDOWS_PRESETS, random = Math.random) {
+  const pool = presets.filter((p) => p.weight > 0);
+  if (!pool.length) throw new Error('no hardware preset has a weight above 0');
+  const total = pool.reduce((s, p) => s + p.weight, 0);
+  let r = random() * total;
+  for (const p of pool) {
+    r -= p.weight;
+    if (r < 0) return p;
+  }
+  return pool[pool.length - 1]; // float rounding fallback
+}
+
+/** fingerprint_config fields a hardware preset sets. */
+export const PRESET_FIELDS = ['hardware_concurrency', 'device_memory', 'webgl', 'webgl_config'];
+
+/**
+ * Merge a preset's hardware fields into a fingerprint_config WITHOUT overriding anything the caller
+ * already set (caller values win, so tests and the recreate path can still force specifics). Pure;
+ * returns a new object and never mutates `fp`. Touches only PRESET_FIELDS — never kernel, UA or
+ * language fields.
+ * @param {object} fp caller's fingerprint_config
+ * @param {HardwarePreset} preset
+ * @returns {object}
+ */
+export function applyHardwarePreset(fp = {}, preset) {
+  const out = { ...fp };
+  for (const key of PRESET_FIELDS) {
+    if (out[key] === undefined) out[key] = preset[key];
+  }
+  return out;
+}
+
+// ---- per-country language pin (opt-in) ------------------------------------------------------
+//
+// MEASURED 2026-12-01 (TEST profile, Chrome 155, hidden, VN proxy): pinning { country: 'VN' } through
+// createProfile left navigator.languages at "en-US,en" — the clean array was NOT applied. The `ads`
+// CLI drops the `languages` / `language_switch` / `page_language_switch` fields on create, the same
+// way it drops the noise seeds (CLAUDE.md). So this pin DOES NOT take effect through the CLI path. To
+// deliver it the project would need a direct Local-API call (the owner-approved writeNoiseSeeds pattern
+// in index.js) or another route; see src/adspower/README.md, "Language pin".
+//
+// It is kept here, OPT-IN and off by default, so the shape is ready and the normal create path is never
+// touched: pass { country } (ISO-3166 alpha-2) or an explicit { languages } array. With neither, the
+// language fields are left alone. OPEN QUESTION still unsolved: getting the proxy country reliably at
+// create time (createProfile is not given it; the API returns no resolved country when proxy_detection
+// is off).
+
+/** Clean navigator.languages per country. Primary locale + plain language + English fallback. */
+export const COUNTRY_LANGUAGES = {
+  VN: ['vi-VN', 'vi', 'en-US', 'en'],
+  US: ['en-US', 'en'],
+  GB: ['en-GB', 'en-US', 'en'],
+  CA: ['en-CA', 'fr-CA', 'en-US', 'en'],
+  AU: ['en-AU', 'en-US', 'en'],
+  FR: ['fr-FR', 'fr', 'en-US', 'en'],
+  DE: ['de-DE', 'de', 'en-US', 'en'],
+  ES: ['es-ES', 'es', 'en-US', 'en'],
+  IT: ['it-IT', 'it', 'en-US', 'en'],
+  NL: ['nl-NL', 'nl', 'en-US', 'en'],
+  JP: ['ja-JP', 'ja', 'en-US', 'en'],
+  KR: ['ko-KR', 'ko', 'en-US', 'en'],
+  TH: ['th-TH', 'th', 'en-US', 'en'],
+  ID: ['id-ID', 'id', 'en-US', 'en'],
+  PH: ['en-PH', 'fil-PH', 'fil', 'en-US', 'en'],
+  BR: ['pt-BR', 'pt', 'en-US', 'en'],
+  RU: ['ru-RU', 'ru', 'en-US', 'en'],
+  IN: ['en-IN', 'hi-IN', 'hi', 'en-US', 'en'],
+};
+
+/**
+ * The clean languages array for a country code, or null when the country is unknown. Pure.
+ * @param {string} country ISO-3166 alpha-2 (case-insensitive)
+ * @returns {string[]|null}
+ */
+export function languagesForCountry(country) {
+  const code = String(country ?? '').trim().toUpperCase();
+  return COUNTRY_LANGUAGES[code] ?? null;
+}
+
+/**
+ * Pin a clean navigator.languages (opt-in) WITHOUT overriding caller values. Pure; returns a new
+ * object. Does nothing (returns `fp` unchanged) unless an explicit `languages` array or a known
+ * `country` is given — so the default createProfile path never touches language fields.
+ * @param {object} fp caller's fingerprint_config
+ * @param {{country?:string, languages?:string[]}} [options]
+ * @returns {object}
+ */
+export function applyLanguagePin(fp = {}, { country, languages } = {}) {
+  const langs = languages ?? languagesForCountry(country);
+  if (!Array.isArray(langs) || !langs.length) return fp; // nothing to pin: leave AdsPower default
+  const out = { ...fp };
+  if (out.languages === undefined) out.languages = [...langs];
+  if (out.language_switch === undefined) out.language_switch = '0'; // don't auto-derive language from the IP
+  if (out.page_language_switch === undefined) out.page_language_switch = '1';
+  return out;
+}

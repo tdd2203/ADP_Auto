@@ -13,6 +13,7 @@
     "./adspower/fingerprint-probe": "./src/adspower/fingerprint-probe.js"
   },
   "scripts": {
+    "test": "node --test",
     "ads:inventory": "node scripts/adspower-inventory.mjs",
     "ads:smoke": "node scripts/adspower-smoke.mjs",
     "ads:fields": "node scripts/adspower-readable-fields.mjs",
@@ -21,6 +22,7 @@
     "ads:kernels": "node scripts/adspower-kernel-match.mjs",
     "ads:quota": "node scripts/adspower-kernel-quota.mjs",
     "ads:noise": "node scripts/adspower-noise-seeds.mjs",
+    "ads:presets": "node scripts/adspower-hardware-presets.mjs",
     "ads:refresh": "node scripts/cookie-refresh.mjs",
     "ui": "node src/ui/server.js"
   }

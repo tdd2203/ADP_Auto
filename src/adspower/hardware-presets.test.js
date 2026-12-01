@@ -1,0 +1,132 @@
+// Unit tests for the hardware-preset table, picker and merge helpers. Pure code, no AdsPower needed.
+// Run: node --test   (or: npm test)
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  WINDOWS_PRESETS, CPU_VALUES, DEVICE_MEMORY, PRESET_FIELDS,
+  pickPreset, applyHardwarePreset, applyLanguagePin, languagesForCountry, COUNTRY_LANGUAGES,
+} from './hardware-presets.js';
+
+// Deterministic PRNG (mulberry32) so the statistical test is reproducible.
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const RENDERER_RE = /^ANGLE \((NVIDIA|Intel|AMD), .+ \(0x[0-9A-Fa-f]{8}\) Direct3D11 vs_5_0 ps_5_0, D3D11\)$/;
+
+test('every preset is internally coherent and well-formed', () => {
+  assert.ok(WINDOWS_PRESETS.length >= 3, 'need a few archetypes');
+  const keys = new Set();
+  for (const p of WINDOWS_PRESETS) {
+    assert.ok(!keys.has(p.key), `duplicate preset key ${p.key}`);
+    keys.add(p.key);
+    assert.ok(CPU_VALUES.includes(p.hardware_concurrency), `${p.key}: cores ${p.hardware_concurrency} not in CPU set`);
+    assert.equal(p.device_memory, DEVICE_MEMORY, `${p.key}: device_memory must be ${DEVICE_MEMORY} (W3C cap)`);
+    assert.equal(p.webgl, '2', `${p.key}: webgl must be "2"`);
+    assert.match(p.webgl_config.unmasked_renderer, RENDERER_RE, `${p.key}: renderer string shape`);
+    // The vendor token inside the renderer must match the parenthetical of unmasked_vendor.
+    const vendorInRenderer = RENDERER_RE.exec(p.webgl_config.unmasked_renderer)[1];
+    assert.equal(p.webgl_config.unmasked_vendor, `Google Inc. (${vendorInRenderer})`, `${p.key}: vendor mismatch`);
+  }
+});
+
+test('presets span integrated and discrete GPUs and more than one core count', () => {
+  const cores = new Set(WINDOWS_PRESETS.map((p) => p.hardware_concurrency));
+  assert.ok(cores.size >= 2, 'presets should not all share one core count');
+  const vendors = new Set(WINDOWS_PRESETS.map((p) => RENDERER_RE.exec(p.webgl_config.unmasked_renderer)[1]));
+  assert.ok(vendors.has('Intel') && (vendors.has('NVIDIA') || vendors.has('AMD')), 'need integrated + discrete');
+});
+
+test('pickPreset lands in the right weight band for boundary randoms', () => {
+  // pool order & weights: office(3) iris(3) mid(2) high(1) amd(1); total 10.
+  assert.equal(pickPreset(WINDOWS_PRESETS, () => 0).key, 'office_intel_uhd');
+  assert.equal(pickPreset(WINDOWS_PRESETS, () => 0.35).key, 'mainstream_iris_xe'); // 3.5 -> band 3..6
+  assert.equal(pickPreset(WINDOWS_PRESETS, () => 0.65).key, 'mid_rtx_3060');       // 6.5 -> band 6..8
+  assert.equal(pickPreset(WINDOWS_PRESETS, () => 0.85).key, 'high_rtx_4070');      // 8.5 -> band 8..9
+  assert.equal(pickPreset(WINDOWS_PRESETS, () => 0.95).key, 'amd_rx_6600');        // 9.5 -> band 9..10
+  assert.equal(pickPreset(WINDOWS_PRESETS, () => 0.999999).key, 'amd_rx_6600');    // fallback branch
+});
+
+test('pickPreset never returns a weight-0 preset and throws when all are 0', () => {
+  const presets = [
+    { key: 'a', weight: 0, hardware_concurrency: '4', device_memory: '8', webgl: '2', webgl_config: {} },
+    { key: 'b', weight: 5, hardware_concurrency: '8', device_memory: '8', webgl: '2', webgl_config: {} },
+  ];
+  for (const r of [0, 0.25, 0.5, 0.75, 0.999]) {
+    assert.equal(pickPreset(presets, () => r).key, 'b');
+  }
+  assert.throws(() => pickPreset([{ key: 'z', weight: 0 }], () => 0), /weight above 0/);
+});
+
+test('pickPreset honours weights over many draws (within tolerance)', () => {
+  const rng = mulberry32(12345);
+  const N = 20000;
+  const counts = Object.create(null);
+  for (let i = 0; i < N; i++) {
+    const k = pickPreset(WINDOWS_PRESETS, rng).key;
+    counts[k] = (counts[k] ?? 0) + 1;
+  }
+  const total = WINDOWS_PRESETS.reduce((s, p) => s + p.weight, 0);
+  for (const p of WINDOWS_PRESETS) {
+    const expected = p.weight / total;
+    const actual = (counts[p.key] ?? 0) / N;
+    assert.ok(Math.abs(actual - expected) < 0.02, `${p.key}: ${actual.toFixed(3)} vs expected ${expected.toFixed(3)}`);
+  }
+});
+
+test('applyHardwarePreset fills missing fields and never mutates input', () => {
+  const preset = WINDOWS_PRESETS[2];
+  const fp = {};
+  const out = applyHardwarePreset(fp, preset);
+  assert.deepEqual(fp, {}, 'input not mutated');
+  for (const key of PRESET_FIELDS) assert.deepEqual(out[key], preset[key], `${key} set`);
+});
+
+test('applyHardwarePreset lets caller values win', () => {
+  const preset = WINDOWS_PRESETS.find((p) => p.key === 'high_rtx_4070');
+  const caller = {
+    hardware_concurrency: '2',
+    webgl_config: { unmasked_vendor: 'Google Inc. (Custom)', unmasked_renderer: 'ANGLE (Custom)' },
+  };
+  const out = applyHardwarePreset(caller, preset);
+  assert.equal(out.hardware_concurrency, '2', 'caller cores kept');
+  assert.equal(out.webgl_config.unmasked_renderer, 'ANGLE (Custom)', 'caller GPU kept');
+  assert.equal(out.device_memory, '8', 'preset fills the untouched field');
+  assert.equal(out.webgl, '2', 'preset fills webgl');
+});
+
+test('languagesForCountry is case-insensitive and null on unknown', () => {
+  assert.deepEqual(languagesForCountry('vn'), COUNTRY_LANGUAGES.VN);
+  assert.deepEqual(languagesForCountry(' US '), COUNTRY_LANGUAGES.US);
+  assert.equal(languagesForCountry('ZZ'), null);
+  assert.equal(languagesForCountry(undefined), null);
+  // no country in the table injects fr-FR on a VN array
+  assert.ok(!COUNTRY_LANGUAGES.VN.includes('fr-FR'), 'VN must not carry fr-FR');
+});
+
+test('applyLanguagePin is a no-op without country/languages', () => {
+  const fp = { webgl: '2' };
+  assert.equal(applyLanguagePin(fp, {}), fp, 'returns the same object untouched');
+  assert.equal(applyLanguagePin(fp, { country: 'ZZ' }), fp, 'unknown country: untouched');
+  assert.equal(applyLanguagePin(fp), fp);
+});
+
+test('applyLanguagePin pins a clean array for a known country, caller wins', () => {
+  const out = applyLanguagePin({}, { country: 'VN' });
+  assert.deepEqual(out.languages, ['vi-VN', 'vi', 'en-US', 'en']);
+  assert.equal(out.language_switch, '0');
+  assert.equal(out.page_language_switch, '1');
+
+  const explicit = applyLanguagePin({}, { languages: ['de-DE', 'de'] });
+  assert.deepEqual(explicit.languages, ['de-DE', 'de']);
+
+  const caller = applyLanguagePin({ languages: ['xx'], language_switch: '1' }, { country: 'VN' });
+  assert.deepEqual(caller.languages, ['xx'], 'caller languages win');
+  assert.equal(caller.language_switch, '1', 'caller language_switch wins');
+});

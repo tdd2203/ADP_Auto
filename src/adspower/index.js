@@ -13,11 +13,13 @@ import {
   readKernelSettings, writeKernelSettings, validateKernelVersions, readLedgerVersions, appendLedger, withFileLock,
 } from './kernel-settings.js';
 import { readSeedsFromProcess, seedsForWrite } from './noise.js';
+import { pickPreset, applyHardwarePreset, applyLanguagePin } from './hardware-presets.js';
 
 export { AdsCliError, KernelVersionError };
 export { PROJECT_ROOT } from './config.js';
 export { chromeMajorOfUA, requestedChromeVersion } from './kernel.js';
 export { DEFAULT_KERNEL_VERSIONS } from './kernel-settings.js';
+export { WINDOWS_PRESETS, pickPreset, languagesForCountry } from './hardware-presets.js';
 
 /** Every profile created by our own tests starts with this name. Scripts refuse to delete anything else. */
 export const TEST_PREFIX = 'TEST-auto-xoa-duoc';
@@ -161,9 +163,20 @@ export class AdsPower {
    * e.g. when recreating a source whose audio_id was null.
    * Note: when fingerprint_config.random_ua.ua_system_version is missing, the CLI fills it
    * with this computer's OS (e.g. "Windows 11") before calling the API.
-   * @returns {Promise<{profile_id:string, profile_no:string, chrome_version:string, kernel_pick:'named'|'quota'|'quota-test'}>}
+   *
+   * Hardware preset (NEW profiles only, i.e. no version named): one coherent Windows machine is drawn
+   * (hardware-presets.js) and its GPU (webgl/webgl_config) + CPU cores (hardware_concurrency) +
+   * device_memory are merged into fingerprint_config, so GPU and core count match one real PC instead
+   * of being drawn independently by AdsPower. Anything the caller already set in fingerprint_config
+   * wins. The recreate-from-bundle path (a version is named) keeps the source's exact hardware and is
+   * NOT touched. The chosen preset's key is returned as `hardware_preset` (null on the recreate path).
+   * Language pin (opt-in): pass options.country (ISO-3166 alpha-2) or options.languages to pin a clean
+   * navigator.languages; with neither, the language fields are left as AdsPower's default. The exact
+   * CLI acceptance of the language fields is not yet verified — see hardware-presets.js / README.
+   * @param {object} [options] { country?:string, languages?:string[] } for the opt-in language pin
+   * @returns {Promise<{profile_id:string, profile_no:string, chrome_version:string, kernel_pick:'named'|'quota'|'quota-test', hardware_preset:string|null}>}
    */
-  async createProfile(params = {}) {
+  async createProfile(params = {}, options = {}) {
     const body = { group_id: '0', ...params };
     if (!body.proxyid && !body.user_proxy_config) {
       throw new Error('createProfile: pass proxyid or user_proxy_config (no default: without a proxy the profile uses the real IP)');
@@ -173,8 +186,20 @@ export class AdsPower {
     if (noProxy && isTest) {
       throw new Error(`createProfile: TEST profile "${body.name}" without a proxy refused. Use a test proxy: { ...ads.testProxy() }`);
     }
-    const fp = body.fingerprint_config ?? {};
+    let fp = body.fingerprint_config ?? {};
     const requested = requestedChromeVersion(fp);
+
+    // New profiles (no kernel version named) get one coherent Windows hardware preset so the GPU and
+    // CPU core count match a single real machine, instead of AdsPower drawing them independently.
+    // Caller-supplied fingerprint_config values always win. The recreate-from-bundle path (a version
+    // is named) keeps the source's exact hardware and is never touched here. Rule 7 is unaffected:
+    // the preset never sets the kernel or UA.
+    let hardwarePreset = null;
+    if (!requested.version) {
+      hardwarePreset = pickPreset();
+      // Hardware first, then the opt-in language pin (a no-op unless options.country/languages given).
+      fp = applyLanguagePin(applyHardwarePreset(fp, hardwarePreset), options);
+    }
 
     const create = async (version, source) => {
       const settings = readKernelSettings(this.cfg.kernelSettingsFile);
@@ -188,7 +213,7 @@ export class AdsPower {
 
     if (requested.version) {
       const created = await create(requested.version, requested.source);
-      return { ...created, chrome_version: requested.version, kernel_pick: 'named' };
+      return { ...created, chrome_version: requested.version, kernel_pick: 'named', hardware_preset: null };
     }
     const draw = () => {
       const settings = readKernelSettings(this.cfg.kernelSettingsFile);
@@ -197,13 +222,13 @@ export class AdsPower {
     if (isTest) {
       const version = draw();
       const created = await create(version, 'share draw (TEST, not counted)');
-      return { ...created, chrome_version: version, kernel_pick: 'quota-test' };
+      return { ...created, chrome_version: version, kernel_pick: 'quota-test', hardware_preset: hardwarePreset?.key ?? null };
     }
     return withFileLock(`${this.cfg.kernelLedgerFile}.lock`, async () => {
       const version = draw(); // inside the lock: another process may just have created one
       const created = await create(version, 'share draw');
       appendLedger(this.cfg.kernelLedgerFile, { profile_id: created?.profile_id, version });
-      return { ...created, chrome_version: version, kernel_pick: 'quota' };
+      return { ...created, chrome_version: version, kernel_pick: 'quota', hardware_preset: hardwarePreset?.key ?? null };
     });
   }
 

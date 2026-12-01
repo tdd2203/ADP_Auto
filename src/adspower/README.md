@@ -90,6 +90,35 @@ Sổ `data/kernel-ledger.jsonl` có khóa thì giữ tỉ lệ đúng như trên
 
 Bản chính khớp ở cả ba. **Số build trong `fullVersionList` có thể khác build của nhân** (156 và 155 ở trên): build ghi trong UA ngẫu nhiên lấy từ kho UA của AdsPower, không phải build thật của nhân.
 
+## Cấu hình phần cứng đồng bộ cho profile mới (hardware presets)
+
+`createProfile` chỉ cho **profile mới** (không nêu bản Chrome) tự bốc **một cỗ máy Windows đồng bộ** rồi ghim cả bộ vào `fingerprint_config`: GPU (`webgl` + `webgl_config`), số nhân CPU (`hardware_concurrency`) và RAM (`device_memory`) đi cùng nhau. Trước đây AdsPower bốc GPU và số nhân **độc lập**, nên profile ra những cặp vô lý.
+
+- **Vì sao.** Đo 2026-12-01 (3 profile TEST, Chrome 155, ẩn, proxy VN): một profile mới ra `hardwareConcurrency=4` + WebGL `NVIDIA GeForce RTX 2070` — máy có RTX 2070 không bao giờ chỉ 4 nhân. AdsPower cũng bốc tên GPU ngẫu nhiên theo từng profile (không lộ GPU thật của máy).
+- **Bảng mẫu** ở `hardware-presets.js` (`WINDOWS_PRESETS`). Mỗi mẫu: GPU ↔ số nhân hợp lý, `device_memory` luôn `"8"` (W3C chặn trên ở 8), `hardware_concurrency` nằm trong `{2,4,6,8,16,32}` (ràng buộc của CLI; **12 — 6 nhân 12 luồng, phổ biến nhất — không gửi được**, nên desktop phổ thông dùng 8). Chuỗi renderer theo đúng định dạng hai chuỗi AdsPower sinh ra đã đo (RTX 2070 `0x00001F14`, Intel Arc 140T `0x00007D51`): `ANGLE (<vendor>, <model> (0x<8 hex>) Direct3D11 vs_5_0 ps_5_0, D3D11)`.
+- **Cách bốc** (`pickPreset`): ngẫu nhiên có trọng số, **độc lập từng profile** — cố ý KHÔNG cân bằng theo tỉ lệ như bản nhân (một tỉ lệ cố định giữa các profile tự nó thành dấu vết). Trọng số chỉ nghiêng về máy phổ biến (laptop GPU tích hợp).
+- **Người gọi luôn thắng.** Trường nào người gọi đã đặt trong `fingerprint_config` thì giữ nguyên; preset chỉ điền trường còn trống. Đường **tạo lại từ gói** (có nêu bản) giữ đúng phần cứng của nguồn và **không bị đụng tới**. Preset không bao giờ đặt nhân/UA (luật 7 nguyên vẹn).
+- `createProfile` trả thêm `hardware_preset` = khóa mẫu đã bốc (`null` ở đường tạo lại từ gói).
+
+**Đo 2026-12-01** (`node scripts/adspower-hardware-presets.mjs`, profile TEST, ẩn, proxy thử 13, tạo xong xóa ngay — sổ đếm không bị đụng vì `quota-test`). Trình duyệt thấy đúng bộ preset đã bốc, nguyên văn cả mã thiết bị:
+
+| Preset | nhân (đo) | WebGL renderer (đo = preset, nguyên văn) |
+|---|---|---|
+| `amd_rx_6600` | 8 | `ANGLE (AMD, AMD Radeon RX 6600 (0x000073FF) Direct3D11 vs_5_0 ps_5_0, D3D11)` |
+| `mid_rtx_3060` | 8 | `ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002503) Direct3D11 vs_5_0 ps_5_0, D3D11)` |
+| `office_intel_uhd` | 4 | `ANGLE (Intel, Intel(R) UHD Graphics 620 (0x00005917) Direct3D11 vs_5_0 ps_5_0, D3D11)` |
+| `mainstream_iris_xe` | 8 | `ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)` |
+| `high_rtx_4070` | 16 | `ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 (0x00002786) ...)` — **chưa bốc trúng khi đo** (trọng số 1), cùng định dạng đã chứng minh |
+
+- `deviceMemory` luôn ra `8`, `webgl vendor` luôn khớp (`Google Inc. (AMD/Intel/NVIDIA)`).
+- **Mã thiết bị (hex).** Hai chuỗi RTX 2070 / Arc 140T là do AdsPower sinh (đã đo, dùng lại được). Hex của 5 mẫu trên lấy từ cơ sở dữ liệu PCI công khai, **chưa đo riêng từ AdsPower trên máy này**; nhưng 4/5 mẫu đã qua đo ở trên, trình duyệt trả lại **nguyên văn** chuỗi ta đặt (kể cả AMD, định dạng ít chắc nhất). Chuỗi của RTX 4070 chưa bốc trúng khi đo nhưng dùng đúng định dạng và mã AD104 thật `0x2786`.
+
+### Language pin (tùy chọn — ĐO ĐƯỢC: CLI bỏ qua)
+
+Đo 2026-12-01 thấy `navigator.languages` trên proxy VN bị chèn `fr-FR,fr` (không khớp IP/múi giờ). `applyLanguagePin` (trong `hardware-presets.js`) ghim một mảng ngôn ngữ sạch theo quốc gia, **tùy chọn, mặc định tắt**: truyền `createProfile(params, { country: 'VN' })` hoặc `{ languages: [...] }`; không truyền thì các trường ngôn ngữ để nguyên như AdsPower.
+
+**Đo 2026-12-01** (profile TEST, VN): ghim `{ country: 'VN' }` qua `createProfile` ra `navigator.languages = "en-US,en"` — **mảng sạch KHÔNG được áp dụng**. CLI `ads` bỏ các trường `languages` / `language_switch` / `page_language_switch` lúc create, **y như nó bỏ số nhiễu**. Vậy **pin này KHÔNG có tác dụng qua đường CLI.** Muốn chạy được thì phải gọi **thẳng Local API** (theo mẫu `writeNoiseSeeds` đã được chủ dự án duyệt) hoặc đường khác. Câu hỏi còn mở: lấy quốc gia của proxy lúc tạo một cách đáng tin (`createProfile` không được truyền vào; API không trả quốc gia khi tắt `proxy_detection`). Code giữ lại ở dạng tắt sẵn để sẵn sàng nối sau.
+
 ## Số nhiễu canvas / ảnh WebGL / audio / ClientRects
 
 Mỗi profile có bốn số nguyên quyết định nhiễu: `canvas_id`, `webgl_image_id`, `audio_id`, `client_rects_id`. API không trả bốn số này. Phiên "Canvas/WebGL/audio noise" đã tìm ra cách đọc và cách ghi (đo 2026-11-15).
@@ -165,7 +194,7 @@ await ads.withProfile(id, async ({ ws }) => { /* ... */ });
 | `listProfiles(filters?)` | `get-browser-list` | mảng profile, gom đủ mọi trang (200 mỗi trang) |
 | `listGroups(filters?)` | `get-group-list` | mảng nhóm, gom đủ mọi trang (100 mỗi trang) |
 | `getProfile(id)` | `get-browser-list` | 1 profile hoặc `null` |
-| `createProfile(params)` | (`get-kernel-list`) + `create-browser` | `{ profile_id, profile_no, chrome_version, kernel_pick }`, với `kernel_pick` là `named`, `quota` hoặc `quota-test`; mặc định `group_id: "0"` và `fingerprint_config.audio: '1'` (bật nhiễu audio); **bắt buộc** `proxyid` hoặc `user_proxy_config`; profile `TEST*` không có proxy bị từ chối; bản Chrome theo luật 7 (xem mục trên) |
+| `createProfile(params, options?)` | (`get-kernel-list`) + `create-browser` | `{ profile_id, profile_no, chrome_version, kernel_pick, hardware_preset }`, với `kernel_pick` là `named`, `quota` hoặc `quota-test` và `hardware_preset` là khóa preset đã bốc (`null` ở đường tạo lại từ gói); mặc định `group_id: "0"` và `fingerprint_config.audio: '1'` (bật nhiễu audio); **bắt buộc** `proxyid` hoặc `user_proxy_config`; profile `TEST*` không có proxy bị từ chối; bản Chrome theo luật 7 (xem mục trên); profile mới tự ghim **preset phần cứng đồng bộ** (xem mục trên), người gọi đặt gì thì giữ nấy; `options = { country?, languages? }` cho language pin tùy chọn (hiện CLI bỏ qua, xem trên) |
 | `testProxy(i?)` | — | `{ proxyid }` lấy từ `ADS_TEST_PROXY_IDS`; ném lỗi khi trống |
 | `updateProfile(id, fields)` | `update-browser` | dữ liệu API; có `fingerprint_config` thì ném lỗi `UPDATE_FINGERPRINT_UNSUPPORTED` |
 | `readNoiseSeeds(id, { open? })` | `get-browser-active` + đọc tiến trình | `{ canvas_id, webgl_image_id, audio_id, client_rects_id }`, mỗi trường là số hoặc `null`; profile phải đang mở trên máy này, trừ khi truyền `open: true` (khi đó mở ẩn, đọc, rồi đóng). Chỉ chạy trên Windows |
@@ -244,6 +273,8 @@ Lỗi API ném ra `AdsCliError`, với `err.apiMessage` là thông điệp gốc
 | `npm run ads:quota -- [--runs=10,20] [--trials=10000] [--mix=157:5,156:3,155:2]` | không gọi API, không tạo profile, không đụng sổ thật: mô phỏng cách bốc bản cho profile mới (danh sách đã lưu, hoặc `--mix`). In một dãy ví dụ, rồi chạy lặp `--trials` lần để kiểm: số đếm khớp đúng khi tỉ lệ nhân số profile ra số nguyên, không lúc nào lệch từ 2 profile trở lên, và thứ tự có thay đổi. Đo 2026-11-15: 10 profile ra 5/3/2 trong 100% số lần (421 thứ tự khác nhau), 20 profile ra 10/6/4 trong 100%, lệch lớn nhất 1,5 |
 | `npm run ads:noise -- [--version=157] [--show] [--probe-update]` | tạo 3 profile TEST cùng bản Chrome: S (nguồn), C (đối chứng), R (ghi số nhiễu của S). Mở từng cái để đọc số nhiễu và hash canvas / ảnh WebGL / audio / clientRects. Với mỗi hash, báo nó có khác giữa các profile không (C so với S) và có chép được không (R so với S). Xong thì xóa cả ba. `--probe-update` thử thêm `updateProfile` với `fingerprint_config`. Báo cáo lưu ở `out/` |
 | `npm run ads:fields -- [profile_id]` | chỉ đọc: liệt kê trường API trả về cho một profile (tên và kiểu, không in giá trị), và cho biết trường nào của `fingerprint_config` đọc lại được, trường nào chỉ ghi được |
+| `npm run ads:presets -- [--show] [--country=VN]` | tạo 1 profile TEST qua `createProfile` (preset phần cứng tự bốc), mở ẩn qua proxy thử, đo `hardwareConcurrency` + WebGL renderer/vendor rồi so với preset đã bốc; `--country` tạo thêm một profile để đo language pin. Tạo xong xóa ngay. Không in IP/cookie |
+| `npm test` | `node --test`: kiểm thử đơn vị thuần (không cần AdsPower) cho bảng preset, bộ bốc và các hàm gộp (`src/adspower/hardware-presets.test.js`) |
 
 ## Kết quả chạy đầu-cuối (2026-11-14, `npm run ads:e2e`, chỉ profile TEST, không proxy; chạy trước khi có luật proxy, nay script dùng `ADS_TEST_PROXY_IDS`)
 
