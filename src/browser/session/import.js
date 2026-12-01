@@ -2,8 +2,9 @@
 import { TEST_PREFIX } from '../adspower/index.js';
 import { toImportCookies, parseExportedCookies } from './cookies.js';
 import { validateBundle } from './bundle.js';
+import { noiseModesForSeeds, settingsForBundle } from './settings.js';
 import { kernelCheck, allowedKernels, proxyProblem } from './export.js';
-import { canCopySeeds, writeSeeds, canWriteClientHints, clientHintsForBundle } from './fingerprint.js';
+import { canCopySeeds, writeSeeds, canWriteClientHints, clientHintsForBundle, configFromMeasurement } from './fingerprint.js';
 
 /**
  * Rule 7 (CLAUDE.md): kernel for a profile recreated from this bundle = the source's own version, or throw.
@@ -26,11 +27,37 @@ export function kernelForBundle(bundle, allowed) {
  * audio:'1', and with audio noise off every profile has the same audio hash. createProfile now defaults
  * audio to '1', so a source WITHOUT audio_id must be recreated with audio:'0' (else the copy gets audio
  * noise the source never had), and one with audio_id with audio:'1' (then writeNoiseSeeds sets the value).
- * Only audio is mapped: for canvas / webgl image / client rects "null seed = mode off" was not measured.
+ * The other three modes: noiseModesForSeeds (settings.js).
  */
 export function audioModeForSeeds(seeds) {
-  if (!seeds || !('audio_id' in seeds)) return undefined;
-  return seeds.audio_id === null ? '0' : '1';
+  return noiseModesForSeeds(seeds).audio;
+}
+
+/**
+ * fingerprint_config of a profile recreated from this bundle. Pure. Later entries win; UA and kernel are last
+ * (rule 7: always explicit and on the same major version, never "latest"). Hardware is derived again from the
+ * measurement, so bundles exported when only six core counts were known get 10 / 12 / 20 / 24 back too.
+ */
+export function rebuildFingerprint(bundle, kernel) {
+  const measured = bundle.fingerprint?.measured;
+  return {
+    ...(bundle.config.fingerprint_config ?? {}),
+    ...(measured ? configFromMeasurement(measured).config : {}),
+    ...settingsForBundle(bundle).config,
+    ...noiseModesForSeeds(bundle.noise?.seeds),
+    ua: bundle.config.ua,
+    browser_kernel_config: kernel,
+  };
+}
+
+/** Run one write on the just-created profile; a failure is reported, not thrown (the profile may be a real one). */
+async function tryWrite(fn) {
+  try {
+    await fn();
+    return { written: true };
+  } catch (err) {
+    return { written: false, error: err.message };
+  }
 }
 
 /**
@@ -43,6 +70,7 @@ export function audioModeForSeeds(seeds) {
  * @param {string} [options.groupId] default: the source profile's group
  * @returns {Promise<{profile_id:string, profile_no:string, name:string, noiseSeeds:object|null, clientHints:object|null, cookieCount:number, cookieCheck:object}>}
  *   clientHints: null (bundle has no uaData), or {written:true, fields} / {written:false, error}.
+ *   launchArgs, languages: null (the bundle has none), or {written:true} / {written:false, error}.
  */
 export async function importBundle(ads, bundle, options = {}) {
   validateBundle(bundle);
@@ -73,14 +101,7 @@ export async function importBundle(ads, bundle, options = {}) {
     ...(options.test
       ? ads.testProxy()
       : { user_proxy_config: bundle.config.user_proxy_config }), // checked above: never no_proxy
-    // UA and kernel always passed explicitly and on the same major version (rule 7): never "latest".
-    // audio: same noise mode as the source (see audioModeForSeeds); left to the wrapper default without seeds.
-    fingerprint_config: {
-      ...(bundle.config.fingerprint_config ?? {}),
-      ua: bundle.config.ua,
-      browser_kernel_config: kernel,
-      ...(audioModeForSeeds(seeds) ? { audio: audioModeForSeeds(seeds) } : {}),
-    },
+    fingerprint_config: rebuildFingerprint(bundle, kernel),
   };
   if (cookies.length) params.cookie = JSON.stringify(cookies);
 
@@ -113,6 +134,15 @@ export async function importBundle(ads, bundle, options = {}) {
       }
     }
   }
+  // Not create-browser fields (launch args) or dropped by the CLI there (languages): written like the seeds,
+  // before the first open. The source's own list, not a country's: what its sites have been seeing.
+  const settings = settingsForBundle(bundle);
+  const launchArgs = settings.launch_args
+    ? await tryWrite(() => ads.updateProfile(created.profile_id, { launch_args: settings.launch_args }))
+    : null;
+  const languages = settings.languages
+    ? await tryWrite(() => ads.writeLanguages(created.profile_id, { language: settings.languages, language_switch: '0', page_language_switch: '1' }))
+    : null;
   const cookieCheck = await checkStoredCookies(ads, created.profile_id, cookies);
   return {
     profile_id: created.profile_id, profile_no: created.profile_no, name,
@@ -120,6 +150,8 @@ export async function importBundle(ads, bundle, options = {}) {
     kernel_pick: created.kernel_pick ?? null, // 'named' expected: a recreate never takes the new-profile quota
     noiseSeeds,
     clientHints,
+    launchArgs,
+    languages,
     cookieCount: cookies.length, cookieCheck,
   };
 }

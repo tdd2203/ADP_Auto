@@ -92,6 +92,7 @@ function describeBundle(bundle, file, site) {
     noiseSeeds: bundle.noise?.seeds
       ? { copied: true, read_at: bundle.noise.read_at, notLaunchedWith: emptySeeds(bundle.noise.seeds), problem: seedsProblem(bundle.noise.seeds) }
       : null,
+    launchSettings: bundle.settings ? Object.keys(bundle.settings.config) : null, // names only, like the seeds
     // Which client hint fields the recreate will write (values are the source's uaData).
     clientHints: clientHintsForBundle(bundle) ? Object.keys(clientHintsForBundle(bundle)) : null,
     cache: bundle.cache ? { backup_dir: bundle.cache.backup_dir, mb: Math.round(bundle.cache.bytes / 1e5) / 10, files: bundle.cache.files } : null,
@@ -110,6 +111,12 @@ function warnOnNoise(result) {
   if (result.noiseSeeds?.written === false) {
     console.error(`Warning: noise seeds were not written (${result.noiseSeeds.error}); canvas/webgl image/audio will differ.`);
     process.exitCode = 1;
+  }
+  for (const [what, write] of [['launch args', result.launchArgs], ['languages', result.languages]]) {
+    if (write?.written === false) {
+      console.error(`Warning: ${what} were not written (${write.error}).`);
+      process.exitCode = 1;
+    }
   }
   if (result.clientHints?.written === false) {
     console.error(`Warning: client hints were not written (${result.clientHints.error}); uaData (platformVersion) follows the UA.`);

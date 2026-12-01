@@ -9,6 +9,7 @@
 // - Writing: the `ads` CLI drops unknown fingerprint_config keys, and create-browser ignores these
 //   four. Only POST /api/v2/browser-profile/update after creation works. Owner-approved exception
 //   (2026-11-15, CLAUDE.md): this ONE request goes straight to the Local API (see AdsPower.writeNoiseSeeds).
+import fs from 'node:fs';
 import { browserProcessCommandLine } from '../../platform/index.js';
 
 const STD = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -24,6 +25,15 @@ export const NOISE_FIELDS = Object.freeze({
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** AdsPower's blob encoding (--extended-parameters, the StaticConfig file). The result holds secrets. */
+function decodeBlob(encoded) {
+  const std = [...String(encoded).trim()].map((c) => {
+    const i = ADS.indexOf(c);
+    return i < 0 ? c : STD[i];
+  }).join('');
+  return JSON.parse(Buffer.from(std, 'base64').toString('utf8'));
+}
+
 /**
  * --extended-parameters value -> the four seeds. Throws without echoing the input (it holds secrets).
  * @returns {{canvas_id:number|null, webgl_image_id:number|null, audio_id:number|null, client_rects_id:number|null}}
@@ -31,11 +41,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export function seedsFromExtendedParameters(encoded) {
   let data;
   try {
-    const std = [...String(encoded).trim()].map((c) => {
-      const i = ADS.indexOf(c);
-      return i < 0 ? c : STD[i];
-    }).join('');
-    data = JSON.parse(Buffer.from(std, 'base64').toString('utf8'));
+    data = decodeBlob(encoded);
   } catch {
     throw new Error('could not decode --extended-parameters (format changed?)');
   }
@@ -57,16 +63,71 @@ export function screenSwitches(commandLine) {
 }
 
 /**
+ * The launch values the session code rebuilds profile settings from (src/browser/session/settings.js), as an
+ * allow-list: each field is named here, nothing else leaves. Of the WebRTC address only its presence is told
+ * (it is the proxy's exit IP). Pure.
+ * @param {object} params       decoded --extended-parameters
+ * @param {object} staticConfig decoded StaticConfig file
+ * @param {string} commandLine
+ * @returns {{langs:string|null, screenSize:string|null, webrtcDisabled:boolean, webrtcAddress:boolean, webrtcStun:boolean,
+ *   webrtcPolicy:boolean, speechReplaced:boolean, mediaDevices:boolean,
+ *   mediaMask:{audioinput:number, videoinput:number, audiooutput:number}|null, macAddress:string|null, deviceName:string|null}}
+ */
+export function launchSettings(params, staticConfig, commandLine) {
+  // Only values of the expected form pass. An unexpected one throws instead of reading as "absent": absent
+  // means "the computer's own" for the MAC address and the device name, which must never be concluded by mistake.
+  const match = (v, re) => {
+    if (v === undefined || v === null || v === '') return null;
+    if (typeof v !== 'string' || !re.test(v)) throw new Error('unexpected launch value');
+    return v;
+  };
+  const list = (v) => (typeof v === 'string' ? JSON.parse(v) : (v ?? null));
+  const mask = list(staticConfig.MediaDevicesMask);
+  // The mask lists Chrome's "default" and "communications" aliases next to the real devices.
+  const count = (kind) => mask.filter((d) => d.kind === kind && d.deviceId !== 'default' && d.deviceId !== 'communications').length;
+  return {
+    langs: match(params.Langs, /^[A-Za-z0-9-]+(,[A-Za-z0-9-]+)*$/),
+    screenSize: match(params.ScreenSize, /^\d+,\d+$/),
+    webrtcDisabled: params.DisableWebRTC === true,
+    webrtcAddress: Boolean(params.WebRTCAddress),
+    webrtcStun: Boolean(staticConfig.WebRTCStun),
+    webrtcPolicy: /(?:^|\s)"?--webrtc-ip-handling-policy=/.test(commandLine) || Boolean(staticConfig.WebRTCSocks5UdpProxy),
+    speechReplaced: Boolean(staticConfig.TTSEngines),
+    mediaDevices: Boolean(staticConfig.MediaDevices),
+    mediaMask: mask ? { audioinput: count('audioinput'), videoinput: count('videoinput'), audiooutput: count('audiooutput') } : null,
+    macAddress: match(staticConfig.MacAddress, /^[0-9A-F]{2}([-:][0-9A-F]{2}){5}$/i),
+    deviceName: match(staticConfig.DeviceName, /^[\p{L}\p{N} ._'()-]{1,63}$/u),
+  };
+}
+
+/** launchSettings from an encoded blob and the StaticConfig file it names. Errors never echo the contents. */
+function readLaunchSettings(encoded, commandLine, readFile) {
+  try {
+    const params = decodeBlob(encoded);
+    return launchSettings(params, decodeBlob(readFile(params.StaticConfig)), commandLine);
+  } catch {
+    throw new Error('could not read the launch settings (StaticConfig missing, or its format changed?)');
+  }
+}
+
+/**
  * What the gate needs from an OPEN profile's browser process (measured on Windows only; the macOS
  * process lookup in src/platform/macos.js is unverified): the four seeds and the two screen switches.
  * The command line itself (proxy credentials) never leaves this module.
+ * settings: true adds `launch` (launchSettings). commandLine / readFile are replaced in unit tests only.
  * Retries for up to ~3 s in case the process is still starting.
  */
-export async function readBrowserProcess(profileId, { tries = 6 } = {}) {
+export async function readBrowserProcess(profileId, {
+  tries = 6, settings = false, commandLine = mainProcessCommandLine, readFile = (file) => fs.readFileSync(file, 'utf8'),
+} = {}) {
   for (let i = 0; i < tries; i++) {
-    const line = await mainProcessCommandLine(profileId);
+    const line = await commandLine(profileId);
     const m = line && /--extended-parameters=("[^"]*"|\S*)/.exec(line);
-    if (m) return { seeds: seedsFromExtendedParameters(m[1].replace(/"/g, '')), switches: screenSwitches(line) };
+    if (m) {
+      const encoded = m[1].replace(/"/g, '');
+      const result = { seeds: seedsFromExtendedParameters(encoded), switches: screenSwitches(line) };
+      return settings ? { ...result, launch: readLaunchSettings(encoded, line, readFile) } : result;
+    }
     if (line) throw new Error(`profile ${profileId}: browser process found but it has no --extended-parameters`);
     await sleep(500);
   }

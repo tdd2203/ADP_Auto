@@ -9,7 +9,15 @@ import { saveBundle, loadBundle, validateBundle } from './bundle.js';
 import { toImportCookies } from './cookies.js';
 import { findInRecycleBin, restoreFromRecycleBin } from './recycle.js';
 import { backupCache, restoreCache, restoreCacheIntoNew, checkCacheBackup } from './cache.js';
-import { canCopySeeds, seedsProblem } from './fingerprint.js';
+import { canCopySeeds, seedsProblem, configFromMeasurement } from './fingerprint.js';
+import { settingsForBundle, noiseGaps } from './settings.js';
+
+/** Why this bundle would lose the launch settings on a recreate, or null. */
+function settingsProblem(bundle) {
+  if (bundle.settings) return null;
+  const cause = bundle.fingerprint?.gaps?.find((g) => g.startsWith('launch settings NOT read'));
+  return 'the launch settings (screen, languages, WebRTC, MAC address ...) were not read: a recreated profile would lose them' + (cause ? ` [${cause}]` : '');
+}
 
 /**
  * retire stopped before deleting anything. Rule 1 (CLAUDE.md): the caller stops and reports; it never
@@ -64,6 +72,8 @@ export async function checkRetireBundle(ads, profileId, file) {
   if (proxy) problems.push(proxy);
 
   if (!saved.fingerprint?.measured) problems.push('the fingerprint was not measured');
+  const settings = settingsProblem(saved);
+  if (settings) problems.push(settings);
   const seeds = seedsProblem(saved.noise?.seeds);
   if (seeds) problems.push(seeds);
 
@@ -103,7 +113,7 @@ export async function retireProfile(ads, profileId, options = {}) {
 
   const bundle = await exportProfile(ads, profileId, { measure: true, show: options.show });
   // Problems the export already shows: stop before copying anything.
-  const early = [bundle.config.kernel?.problem, proxyProblem(bundle.config.user_proxy_config), seedsProblem(bundle.noise?.seeds)].filter(Boolean);
+  const early = [bundle.config.kernel?.problem, proxyProblem(bundle.config.user_proxy_config), seedsProblem(bundle.noise?.seeds), settingsProblem(bundle)].filter(Boolean);
   if (early.length) throw new RetireRefused(profileId, early);
 
   // exportProfile's measurement closed the browser with closeAndConfirm, so the folder is not in use.
@@ -199,7 +209,14 @@ export async function restoreProfile(ads, bundle, options = {}) {
       ...(bundle.fingerprint?.measured && !bundle.noise?.seeds
         ? ['bundle has no noise seeds (exported before they could be read): canvas / webgl image / audio noise new, audio noise mode = wrapper default (on)']
         : []),
-      ...(bundle.fingerprint?.gaps ?? []),
+      // Recomputed, not bundle.fingerprint.gaps: an old bundle's list names core counts that can be set today.
+      ...(bundle.fingerprint?.measured
+        ? configFromMeasurement(bundle.fingerprint.measured, { noiseSeeds: Boolean(bundle.noise?.seeds), speech: bundle.settings?.config.speech_switch }).gaps
+        : []),
+      ...settingsForBundle(bundle).gaps,
+      ...noiseGaps(bundle.noise?.seeds),
+      ...(created.launchArgs?.written === false ? [`launch args NOT written (${created.launchArgs.error}): a shown window is not coherent with the pinned screen`] : []),
+      ...(created.languages?.written === false ? [`languages NOT written (${created.languages.error}): AdsPower matches them by IP (adds fr-FR on a VN proxy)`] : []),
       ...(created.noiseSeeds?.written === false ? [`noise seeds NOT written (${created.noiseSeeds.error}): canvas/webgl image/audio will differ`] : []),
       ...(created.clientHints?.written === false ? [`client hints NOT written (${created.clientHints.error}): uaData (platformVersion) follows the UA`] : []),
     ],

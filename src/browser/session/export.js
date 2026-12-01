@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseExportedCookies } from './cookies.js';
 import { newBundle } from './bundle.js';
-import { probeFingerprint, configFromMeasurement, readSeeds } from './fingerprint.js';
+import { probeFingerprint, configFromMeasurement, readSeeds, readSettings } from './fingerprint.js';
 import { findCacheDir } from './cache.js';
 
 // Fields create-browser accepts in user_proxy_config (adspower-browser 2.1.5 schema).
@@ -132,6 +132,8 @@ export async function exportProfile(ads, profileId, options = {}) {
 
   let measured = null;
   let seeds = null;
+  let settings = null;
+  let settingsProblem = null;
   let measuredConfig = {};
   let clientHints = null;
   let gaps = [];
@@ -147,10 +149,17 @@ export async function exportProfile(ads, profileId, options = {}) {
     // Noise seeds can only be read while the profile is open, so they ride on the measurement run.
     measured = await ads.withProfile(profileId, async (session) => {
       seeds = await readSeeds(ads, profileId); // the profile is open here: nothing extra is opened
+      // Not fatal for a plain export (cookies and fingerprint are still worth saving); retire refuses without it.
+      settings = await readSettings(ads, profileId).catch((err) => {
+        settingsProblem = err.message;
+        return null;
+      });
       return probeFingerprint(session.ws);
     }, openOptions);
     measured.mode = (openOptions.headless ?? ads.cfg.headless) === '1' ? 'hidden' : 'visible';
-    ({ config: measuredConfig, clientHints, gaps } = configFromMeasurement(measured, { noiseSeeds: Boolean(seeds) }));
+    ({ config: measuredConfig, clientHints, gaps } = configFromMeasurement(measured, { noiseSeeds: Boolean(seeds), speech: settings?.config.speech_switch }));
+    if (settings) gaps = [...gaps, ...settings.gaps];
+    else gaps = [...gaps, `launch settings NOT read${settingsProblem ? ` (${settingsProblem})` : ''}`];
   }
 
   // Read cookies after the measurement run: closing the browser is what saves its latest cookies.
@@ -176,6 +185,9 @@ export async function exportProfile(ads, profileId, options = {}) {
     fingerprint: measured || gaps.length ? { measured, client_hints: clientHints, gaps } : null,
     // canvas / webgl image / audio / client rects seeds of the source (only with measure, and only
     // once the wrapper can copy them); importBundle writes them into the new profile.
+    // screen, launch args, languages, WebRTC, voices, media / MAC / device name (settings.js): what the source
+    // was launched with. Holds a MAC address and a device name: stays in the bundle, never printed.
+    settings: settings ? { ...settings, read_at: new Date().toISOString() } : null,
     noise: seeds ? { seeds, read_at: new Date().toISOString() } : null,
   });
 }

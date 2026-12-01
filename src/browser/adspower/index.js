@@ -674,9 +674,9 @@ export class AdsPower {
     });
   }
 
-  /** Seeds and screen launch switches of an OPEN profile's browser process (noise.js), for the verify gate. */
-  async readBrowserProcess(profileId) {
-    return readBrowserProcess(profileId);
+  /** Seeds and screen launch switches of an OPEN profile's browser process (noise.js), for the verify gate. settings: true adds `launch` (launchSettings). */
+  async readBrowserProcess(profileId, { settings = false } = {}) {
+    return readBrowserProcess(profileId, settings ? { settings: true } : undefined);
   }
 
   /**

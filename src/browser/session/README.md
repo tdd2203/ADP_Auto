@@ -49,6 +49,12 @@ Profile dựng lại dùng **đúng bản của profile gốc**: UA = nhân = b�
 
 Giống: cookie, UA, proxy, và — khi có `--measure` — WebGL vendor/renderer, `hardwareConcurrency`, `deviceMemory`, cùng bốn số nhiễu (`bundle.noise`, đọc bằng `ads.readNoiseSeeds` khi đo, ghi bằng `ads.writeNoiseSeeds` ngay sau khi tạo). Không chép được: danh sách giọng đọc (AdsPower cấp ngẫu nhiên cho từng profile; phiên noise đo: không ghi được qua update — 5 dạng — lẫn create). **Khôi phục từ thùng rác** cho fingerprint y hệt.
 
+**Cài đặt khởi chạy (`settings.js`, từ 2026-12-02).** `export --measure` và `retire` đọc thêm từ tham số khởi chạy của profile đang mở (`ads.readBrowserProcess(id, { settings: true })`): `screen_resolution`, hai `launch_args` màn hình, ngôn ngữ, `webrtc`, `speech_switch`, `media_devices`, MAC, tên máy; lưu ở `bundle.settings`, ghi lại khi dựng. Không đọc được thì export vẫn lưu (ghi vào `gaps`), còn `retire` từ chối. `export` không kèm `--measure` thì không có phần này.
+- Không bao giờ ghi "theo máy thật" (MAC, tên máy, thiết bị media, màn hình, webrtc `local`, tắt nhiễu canvas / ảnh WebGL / ClientRects): để mặc định AdsPower và nêu trong `gaps`. Ngoại lệ: `speech_switch '0'` (giá trị chủ dự án chốt cho profile mới) vẫn được ghi khi dữ liệu khởi chạy đọc được MAC hoặc tên máy.
+- Không chép được: nhãn thiết bị media, địa chỉ WebRTC nội bộ, `launch_args` khác hai cờ màn hình, ngôn ngữ giao diện riêng, giọng đọc khi `speech_switch` là `'1'`.
+- Gói cũ (không có `settings`): có đo thì lấy lại đủ 12 mức số nhân và danh sách ngôn ngữ đã đo; phần còn lại mất, `restore` liệt kê.
+- Nghiệm thu 2026-12-02 (TEST, Chrome 155, ẩn, `retire` → dựng lại, mỗi ca một lần): mặc định mới và ca 10 nhân 52/54, 0 lệch (trước 49 và 48); 12 nhân + media / MAC / tên máy tự đặt 52 (trước 48); 24 nhân + webrtc tắt 51 (trước 48); 20 nhân + tắt nhiễu canvas 50, 1 lệch là ảnh WebGL (trước 46, 4 lệch). Profile kiểu cũ nhân 155 và 156: 51, 0 lệch. Chưa đo: cửa sổ hiện, 157, profile thật, macOS.
+
 **uaData / client hints.** UA ghim thì AdsPower suy `platformVersion` từ chuỗi UA (Windows ra 10.0.0 dù gốc là 15.0.0). Phiên noise đo 2026-11-15 (TEST, Chrome 156, ẩn, một cặp): ghi `fingerprint_config.client_hints` lấy từ uaData đã đo của gốc, sau khi tạo, thì toàn bộ uaData của profile mới bằng gốc. Code ở đây:
 - `export --measure` lưu `bundle.fingerprint.client_hints` = { platform, platform_version, architecture, model, mobile, wow64, bitness } (`clientHintsFromMeasurement`; boolean thành '1'/'0'). Trường probe không trả thì bỏ và ghi vào `fingerprint.gaps` — hiện là `wow64`, vì probe chưa xin nó (đã nhờ phiên API thêm).
 - `importBundle` ghi chúng ngay sau khi tạo, trước lần mở đầu, bằng `ads.writeClientHints`. Wrapper chưa có hàm đó thì vẫn dựng lại, kết quả có `clientHints: {written:false}` và `fingerprintGaps` ghi rõ; CLI cảnh báo.
@@ -86,7 +92,7 @@ Các cách đã thử trước khi ra cách trên (mỗi dòng là một profile
 
 \* Profile gốc của các lần thử này **tắt nhiễu audio** (không có `audio_id`). Khi tắt, mọi profile có cùng một hash audio, nên "khớp" ở cột này không chứng minh gì. Dòng cuối "lệch" là vì profile dựng lại bị bật audio theo mặc định mới của `createProfile`; giờ `importBundle` đặt `audio: '0'` cho trường hợp này.
 
-**Chế độ nhiễu audio** (phiên API và phiên nhiễu đo 2026-11-15): profile chỉ có `audio_id` khi được tạo với `audio: '1'`, không phụ thuộc bản nhân. `createProfile` giờ mặc định `audio: '1'`. Vì vậy `importBundle` đặt `audio` theo gốc (`audioModeForSeeds`): gốc có `audio_id` thì `'1'` rồi ghi số; gốc không có thì `'0'`, nếu không bản dựng lại sẽ có nhiễu audio mà gốc không có. Chỉ audio được suy như vậy; với canvas / ảnh WebGL / ClientRects, "số null = tắt chế độ" chưa đo. `compare` ghi audio vào `weak` khi gốc tắt audio. Hash ClientRects giống nhau ở mọi profile, nên `client_rects_id` vẫn chưa chứng minh có tác dụng. Kết quả đo đầu-cuối đầy đủ: mục *"Kết quả chạy đầu-cuối"* trong [../adspower/README.md](../adspower/README.md).
+**Chế độ nhiễu audio** (phiên API và phiên nhiễu đo 2026-11-15): profile chỉ có `audio_id` khi được tạo với `audio: '1'`, không phụ thuộc bản nhân. `createProfile` giờ mặc định `audio: '1'`. Vì vậy `importBundle` đặt `audio` theo gốc (`audioModeForSeeds`): gốc có `audio_id` thì `'1'` rồi ghi số; gốc không có thì `'0'`, nếu không bản dựng lại sẽ có nhiễu audio mà gốc không có. Với canvas / ảnh WebGL / ClientRects, "số null = tắt chế độ" đã đo 2026-12-02 (155) nhưng không dựng lại trạng thái tắt, vì tắt là lộ hash máy thật (`noiseModesForSeeds`). `compare` ghi audio vào `weak` khi gốc tắt audio. Hash ClientRects giống nhau ở mọi profile, nên `client_rects_id` vẫn chưa chứng minh có tác dụng. Kết quả đo đầu-cuối đầy đủ: mục *"Kết quả chạy đầu-cuối"* trong [../adspower/README.md](../adspower/README.md).
 
 ## File
 
@@ -98,6 +104,7 @@ Các cách đã thử trước khi ra cách trên (mỗi dòng là một profile
 | `lifecycle.js` | `retireProfile` (lưu hết rồi xóa) và `restoreProfile` (thùng rác trước, hết hạn thì dựng lại) |
 | `recycle.js` | tra và lấy lại từ thùng rác (`get-recycle-bin-list`, `restore-recycle-bin`); 30 ngày |
 | `cache.js` | sao lưu / chép lại thư mục dữ liệu trình duyệt; bỏ các thư mục cache Chrome tự dựng |
+| `settings.js` | tham số khởi chạy → cài đặt cần dựng lại (hàm thuần) |
 | `fingerprint.js` | đo fingerprint trong trình duyệt → `fingerprint_config`, kèm danh sách thứ không chép được |
 | `cookies.js` | đổi định dạng cookie export ↔ import; tóm tắt theo domain (không giá trị) |
 | `verify.js` | mở profile, đo còn đăng nhập không; claude.ai = `/api/organizations` ra 200 |

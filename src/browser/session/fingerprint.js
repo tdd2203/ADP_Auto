@@ -16,13 +16,16 @@
 //   architecture, model, mobile, wow64, bitness} taken from the source's measured uaData, after create,
 //   makes the whole uaData of the new profile equal to the source. clientHintsFromMeasurement builds it;
 //   the write is the wrapper's job (ads.writeClientHints, API session).
-// - hardware_concurrency only accepts default/2/4/6/8/16/32 in the CLI schema.
+// - hardware_concurrency accepts twelve values (CPU_VALUES in ../adspower/hardware-presets.js, measured
+//   2026-12-01); the CLI's reference page still lists six.
 import { evaluateInNewTab } from '../adspower/cdp.js';
 import { FINGERPRINT_PROBE } from '../adspower/fingerprint-probe.js';
+import { CPU_VALUES } from '../adspower/hardware-presets.js';
 import { clientHintsFromUaData, CLIENT_HINT_FIELDS, REQUIRED_CLIENT_HINTS } from '../adspower/client-hints.js';
 
+import { settingsFromLaunch, settingsForBundle } from './settings.js';
+
 const PROBE_URL = 'https://example.com/'; // neutral https page: secure context, touches no account
-const CPU_VALUES = ['2', '4', '6', '8', '16', '32'];
 const MEMORY_VALUES = ['2', '4', '6', '8'];
 
 /** Run the probe in an already-open browser (CDP websocket). */
@@ -81,6 +84,16 @@ export function seedsProblem(seeds) {
 /** Seed fields that are null (the kernel was launched without them). Names only. */
 export function emptySeeds(seeds) {
   return seeds ? SEED_KEYS.filter((k) => seeds[k] === null) : [];
+}
+
+/**
+ * Launch settings of a profile that is OPEN right now (settingsFromLaunch), or null when the wrapper does not
+ * return them. Throws when the wrapper does but they could not be read (exportProfile records it, retire refuses).
+ */
+export async function readSettings(ads, profileId) {
+  if (typeof ads.readBrowserProcess !== 'function') return null;
+  const { launch, switches } = await ads.readBrowserProcess(profileId, { settings: true });
+  return settingsFromLaunch(launch, switches);
 }
 
 // ---- client hints (uaData) -------------------------------------------------------------------
@@ -147,9 +160,10 @@ export function clientHintsForBundle(bundle) {
  * @param {object} fp result of probeFingerprint
  * @param {object} [options]
  * @param {boolean} [options.noiseSeeds] the bundle also carries the source's noise seeds
+ * @param {'0'|'1'|null} [options.speech] the source's speech_switch, when known
  * @returns {{config: object, clientHints: object|null, gaps: string[]}}
  */
-export function configFromMeasurement(fp, { noiseSeeds = false } = {}) {
+export function configFromMeasurement(fp, { noiseSeeds = false, speech = null } = {}) {
   const config = {};
   // Per-profile values that MAY differ after a recreate (measured: #15 vs #18 differed in
   // canvas/webglImage/audio; TEST #35 vs #37 in canvas/webglImage/voices). Copying the noise seeds
@@ -157,7 +171,8 @@ export function configFromMeasurement(fp, { noiseSeeds = false } = {}) {
   // through update in 5 shapes, not through create; AdsPower's server picks the voices per profile).
   const gaps = [
     ...(noiseSeeds ? [] : ['canvas noise seed', 'webgl image noise seed', 'audio noise seed']),
-    'speech voices list',
+    // speech_switch '0': the voices are the computer's, the same on every such profile of this machine.
+    ...(speech === '0' ? [] : ['speech voices list']),
   ];
 
   try {
@@ -201,17 +216,18 @@ const MODE_DEPENDENT = ['screen', 'window', 'clientRects'];
  * Field-by-field comparison of two probe results. Pure.
  * @param {object} source  bundle.fingerprint.measured
  * @param {object} rebuilt probe result of the recreated / restored profile
- * @param {{seedsWritten?: boolean, hintsWritten?: boolean, weak?: object}} [options]
+ * @param {{seedsWritten?: boolean, hintsWritten?: boolean, languagesWritten?: boolean, screenWritten?: boolean, mediaWritten?: boolean, weak?: object}} [options]
  *   hintsWritten: client hints were written, so uaData must match too.
  * @returns {{sameMode:boolean, total:number, equal:string[], different:string[], unexpected:string[], notComparable:string[], notMeasuredAtExport:string[]}}
  *   unexpected = fields that should match (copied, or seed-driven when seeds were written) but differ.
  *   notMeasuredAtExport = uaData keys the rebuilt probe has and the source's did not (not compared).
  */
-export function compareFingerprints(source, rebuilt, { seedsWritten = false, hintsWritten = false, weak = {} } = {}) {
+export function compareFingerprints(source, rebuilt, { seedsWritten = false, hintsWritten = false, languagesWritten = false, screenWritten = false, mediaWritten = false, weak = {} } = {}) {
   const fields = [...new Set([...Object.keys(source), ...Object.keys(rebuilt)])].filter((f) => f !== 'url' && f !== 'mode');
   const sameMode = (source.mode ?? null) === (rebuilt.mode ?? null);
   const notComparable = sameMode ? [] : MODE_DEPENDENT.filter((f) => fields.includes(f));
-  const expected = new Set([...COPIED_FIELDS, ...(seedsWritten ? NOISE_FIELDS : []), ...(hintsWritten ? ['uaData'] : [])]
+  const expected = new Set([...COPIED_FIELDS, ...(seedsWritten ? NOISE_FIELDS : []), ...(hintsWritten ? ['uaData'] : []),
+    ...(languagesWritten ? ['languages'] : []), ...(screenWritten ? ['screen'] : []), ...(mediaWritten ? ['mediaDevices'] : [])]
     .filter((f) => !notComparable.includes(f)));
   const ua = compareUaData(source.uaData, rebuilt.uaData);
   const same = (f) => (f === 'uaData' ? ua.same : JSON.stringify(source[f] ?? null) === JSON.stringify(rebuilt[f] ?? null));
@@ -254,12 +270,17 @@ export async function compareWithBundle(ads, profileId, bundle, options = {}) {
   rebuilt.mode = headless === '1' ? 'hidden' : 'visible';
   const seedsWritten = options.seedsWritten ?? Boolean(bundle.noise?.seeds);
   const hintsWritten = options.hintsWritten ?? (clientHintsComplete(clientHintsForBundle(bundle)) && canWriteClientHints(ads));
+  // importBundle writes these from any bundle that has them.
+  const languagesWritten = options.languagesWritten ?? Boolean(settingsForBundle(bundle).languages);
+  const written = settingsForBundle(bundle).config;
+  const screenWritten = 'screen_resolution' in written;
+  const mediaWritten = 'media_devices' in written;
   return {
     profile_id: profileId,
     source: bundle.source.profile_id,
     mode: rebuilt.mode,
     seedsWritten,
     hintsWritten,
-    ...compareFingerprints(source, rebuilt, { seedsWritten, hintsWritten, weak: weakFieldsForSeeds(bundle.noise?.seeds) }),
+    ...compareFingerprints(source, rebuilt, { seedsWritten, hintsWritten, languagesWritten, screenWritten, mediaWritten, weak: weakFieldsForSeeds(bundle.noise?.seeds) }),
   };
 }
