@@ -198,6 +198,9 @@ export function verifyProfile({
     const id = rules.identity({ probe, gate, seeds });
     const name = rules.identityName;
     // With canvas noise off every profile renders the same canvas, so only audio can tell devices apart.
+    // An identity that could not be read cannot be told apart from another device's.
+    if (noise && id.canvas == null) check('dedupCanvas', false, `noCanvas${name}`);
+    if (noise && id.audio == null) check('dedupAudio', false, `noAudio${name}`);
     if (noise && id.canvas != null && seen.canvas.has(id.canvas)) check('dedupCanvas', false, `duplicateCanvas${name}(${id.canvas})`);
     if (id.audio != null && seen.audio.has(id.audio)) check('dedupAudio', false, `duplicateAudio${name}(${id.audio})`);
   }

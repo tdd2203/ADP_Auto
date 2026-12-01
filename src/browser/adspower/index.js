@@ -342,11 +342,20 @@ export class AdsPower {
       const created = await create(version, 'share draw (TEST, not counted)');
       return finish({ ...created, chrome_version: version, kernel_pick: 'quota-test', ...machine });
     }
+    let made = null; // set once the profile exists: from then on every failure must name it
     const result = await withFileLock(`${this.cfg.kernelLedgerFile}.lock`, async () => {
       const version = draw(); // inside the lock: another process may just have created one
       const created = await create(version, 'share draw');
+      made = { ...created, chrome_version: version, kernel_pick: 'quota', ...machine };
+      if (options.fresh && made.profile_id) this.#fresh.set(made.profile_id, { name: String(body.name ?? ''), account });
       appendLedger(this.cfg.kernelLedgerFile, { profile_id: created?.profile_id, version });
-      return { ...created, chrome_version: version, kernel_pick: 'quota', ...machine };
+      return made;
+    }).catch((err) => {
+      if (made) {
+        err.profile = made;
+        err.message += ` (profile ${made.profile_id} was created and still exists)`;
+      }
+      throw err;
     });
     return finish(result);
   }

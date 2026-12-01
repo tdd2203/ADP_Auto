@@ -139,7 +139,7 @@ if (!args.verify) {
       if (e.profile?.profile_id) leftover++;
       else failed++;
       note({ name: task.record.name, status: e.profile?.profile_id ? 'leftover' : 'failed', profile_id: e.profile?.profile_id, reason: e.message });
-      console.log(`  FAILED ${task.record.name}: ${e.message}`);
+      console.log(`  ${e.profile?.profile_id ? 'LEFTOVER' : 'FAILED'} ${task.record.name}: ${e.message}`);
     }
   }
 } else {

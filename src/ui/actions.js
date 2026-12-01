@@ -704,7 +704,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
               // click does not make a second profile for the same email.
               if (err.profile?.profile_id) {
                 store.link(email, err.profile.profile_id, proxy.id);
-                throw new Error(`Profile ${err.profile.profile_id} đã tạo và đã gắn với ${email}, nhưng chưa lưu đủ cài đặt (ngôn ngữ / màn hình): ${kernelErrorText(err)}. Đừng dùng profile này: bấm "Lưu dữ liệu rồi xóa" rồi tạo lại.`);
+                throw new Error(`Profile ${err.profile.profile_id} đã tạo và đã gắn với ${email}, nhưng chưa lưu đủ cài đặt (ngôn ngữ / màn hình): ${kernelErrorText(err)}. Đừng dùng profile này: bấm "Lưu dữ liệu rồi xóa", rồi "Bỏ gắn", rồi tạo lại (đừng bấm khôi phục).`);
               }
               throw new Error(kernelErrorText(err));
             }

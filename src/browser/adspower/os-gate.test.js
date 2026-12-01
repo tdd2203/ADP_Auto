@@ -628,6 +628,32 @@ test('createProfile: a failed store is an error that names the profile, and that
   }
 });
 
+test('createProfile: a failure after the profile exists (ledger) names it, and a fresh one can still be deleted', async () => {
+  await withFake(async (ads) => {
+    try {
+      const real = ads.cfg.kernelLedgerFile;
+      const call = ads.call.bind(ads);
+      ads.call = async (command, ...rest) => {
+        const res = await call(command, ...rest);
+        if (command === 'create-browser') fs.mkdirSync(real);
+        return res;
+      };
+      const err = await freshCreate(ads, 'real-a').then(() => null, (e) => e);
+      assert.equal(err?.profile?.profile_id, 'id1', String(err));
+      assert.match(err.message, /profile id1 was created and still exists/);
+      await ads.deleteFreshProfiles(['id1']);
+      assert.equal(ads.profiles.length, 0);
+    } finally {
+      fs.rmSync(ads.cfg.kernelLedgerFile, { recursive: true, force: true });
+    }
+  });
+});
+
+test('dedup fails when the identity could not be read', () => {
+  assert.ok(verifyProfile(macArgs({ seen: newSeen(), probe: { ...goodMac().probe, canvas: null } })).fails.includes('noCanvasHash'));
+  assert.ok(verifyProfile(winArgs({ seen: newSeen(), seeds: null })).fails.includes('noAudioSeed'));
+});
+
 test('createProfile: a new profile with an unknown country is refused before anything is created', async () => {
   await withFake(async (ads) => {
     for (const opts of [{}, { country: 'SG' }]) {
