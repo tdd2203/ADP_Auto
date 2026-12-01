@@ -16,8 +16,9 @@
 //
 // Constraints (measured / project rules):
 // - device_memory is W3C/Chromium-capped at 8: every preset reports "8" (never higher).
-// - the `ads` CLI accepts hardware_concurrency only in {2,4,6,8,16,32}; every preset stays inside it.
-//   (Note: 12 — the common 6C/12T mainstream count — is NOT available, so mainstream desktops use 8.)
+// - hardware_concurrency: AdsPower accepts 2,3,4,6,8,10,12,16,20,24,32,64 (measured 2026-12-01: 10, 12
+//   and 24 created and read back as navigator.hardwareConcurrency; 14 refused with exactly that list).
+//   The CLI's own reference page still lists only 2/4/6/8/16/32 - it is out of date.
 // - the GPU is pinned via fingerprint_config.webgl = "2" + webgl_config { unmasked_vendor,
 //   unmasked_renderer } — the exact shape configFromMeasurement (src/session/fingerprint.js) uses.
 // - never sets the kernel or UA (rule 7 stays with createProfile/kernel.js).
@@ -29,8 +30,8 @@
 // host. The FORMAT is proven; the exact hex is not AdsPower-verified. Spot-check against real AdsPower
 // output if exactness matters (see src/adspower/README.md, "Hardware presets").
 
-/** hardware_concurrency values the `ads` CLI create schema accepts. */
-export const CPU_VALUES = ['2', '4', '6', '8', '16', '32'];
+/** hardware_concurrency values AdsPower accepts (the API's own error message, measured 2026-12-01). */
+export const CPU_VALUES = ['2', '3', '4', '6', '8', '10', '12', '16', '20', '24', '32', '64'];
 /** deviceMemory is capped at 8 by the platform; every preset reports this. */
 export const DEVICE_MEMORY = '8';
 
@@ -49,7 +50,7 @@ export const DEVICE_MEMORY = '8';
 const angle = (vendor, model, hex) =>
   `ANGLE (${vendor}, ${model} (0x${hex}) Direct3D11 vs_5_0 ps_5_0, D3D11)`;
 
-function makePreset(key, { label, weight, form, cores, vendor, model, hex }) {
+function makePreset(key, { label, weight, form, cores, vendor, model, hex, arch }) {
   if (!CPU_VALUES.includes(cores)) {
     throw new Error(`hardware preset ${key}: hardware_concurrency ${cores} is not one of ${CPU_VALUES.join('/')}`);
   }
@@ -61,6 +62,12 @@ function makePreset(key, { label, weight, form, cores, vendor, model, hex }) {
     label,
     weight,
     form,
+    os: 'windows',
+    // What the WebGPU adapter must report for this GPU (adapter.info.vendor), so WebGL and WebGPU
+    // describe the same card.
+    gpu_vendor: vendor.toLowerCase(),
+    // adapter.info.architecture AdsPower reports for this card; only where measured (2026-12-01).
+    ...(arch ? { gpu_arch: arch } : {}),
     hardware_concurrency: cores,
     device_memory: DEVICE_MEMORY,
     webgl: '2',
@@ -84,12 +91,12 @@ export const WINDOWS_PRESETS = [
   }),
   makePreset('mainstream_iris_xe', {
     label: 'Mainstream laptop · Intel Iris Xe Graphics', weight: 3, form: 'laptop', cores: '8',
-    vendor: 'Intel', model: 'Intel(R) Iris(R) Xe Graphics', hex: '00009A49',
+    vendor: 'Intel', model: 'Intel(R) Iris(R) Xe Graphics', hex: '00009A49', arch: 'gen-12lp',
   }),
   // Discrete-GPU desktops.
   makePreset('mid_rtx_3060', {
     label: 'Mid gaming desktop · NVIDIA GeForce RTX 3060', weight: 2, form: 'desktop', cores: '8',
-    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 3060', hex: '00002503',
+    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 3060', hex: '00002503', arch: 'ampere',
   }),
   makePreset('high_rtx_4070', {
     label: 'High-end desktop · NVIDIA GeForce RTX 4070', weight: 1, form: 'desktop', cores: '16',
@@ -97,9 +104,78 @@ export const WINDOWS_PRESETS = [
   }),
   makePreset('amd_rx_6600', {
     label: 'AMD gaming desktop · Radeon RX 6600', weight: 1, form: 'desktop', cores: '8',
-    vendor: 'AMD', model: 'AMD Radeon RX 6600', hex: '000073FF',
+    vendor: 'AMD', model: 'AMD Radeon RX 6600', hex: '000073FF', arch: 'rdna-2',
   }),
 ];
+
+// ---- Apple Silicon Mac presets (host = macOS arm64) -------------------------------------------
+//
+// The 14 machines of the reference batch script (chip <-> logical cores <-> oldest macOS that chip
+// shipped with <-> the macOS versions AdsPower may draw for it). One row is one real Mac: the gate
+// (fingerprint-verify.js) rejects a profile whose architecture is not 'arm', whose macOS is older than
+// `min_os`, whose core count or WebGL chip differs, or whose WebGPU adapter is not Apple's.
+//
+// Every core count in the table (8, 10, 12, 16, 24) is accepted by AdsPower (measured on the Windows
+// host 2026-12-01; the reference notes 14 is refused, which was measured here too).
+// NOT MEASURED on a Mac from this repository: the values are the reference's (measured by its author
+// on Apple Silicon). Run `npm run ads:verify` on a Mac to measure them here.
+
+function makeMacPreset(chip, { cores, minOs, uaSys, weight, form }) {
+  if (!CPU_VALUES.includes(cores)) throw new Error(`mac preset ${chip}: hardware_concurrency ${cores} is not accepted by AdsPower`);
+  return {
+    key: `mac_${chip.toLowerCase().replace(/^apple /, '').replace(/\s+/g, '_')}_${cores}c`,
+    label: `${chip} · ${cores} cores`,
+    weight,
+    form,
+    os: 'mac',
+    gpu_vendor: 'apple',
+    chip,
+    min_os: minOs,
+    ua_system_version: uaSys,
+    hardware_concurrency: cores,
+    device_memory: DEVICE_MEMORY,
+    webgl: '2',
+    webgl_config: {
+      unmasked_vendor: 'Google Inc. (Apple)',
+      unmasked_renderer: `ANGLE (Apple, ANGLE Metal Renderer: ${chip}, Unspecified Version)`,
+      webgpu: { webgpu_switch: '1' },
+    },
+  };
+}
+
+const MAC_15_26 = ['Mac OS X 15', 'Mac OS X 26'];
+const MAC_14_15_26 = ['Mac OS X 14', 'Mac OS X 15', 'Mac OS X 26'];
+const MAC_14_15 = ['Mac OS X 14', 'Mac OS X 15'];
+
+/** @type {HardwarePreset[]} */
+export const MAC_PRESETS = [
+  makeMacPreset('Apple M4', { cores: '10', minOs: '15.1.0', uaSys: MAC_15_26, weight: 16, form: 'laptop' }),
+  makeMacPreset('Apple M4 Pro', { cores: '12', minOs: '15.1.0', uaSys: MAC_15_26, weight: 18, form: 'laptop' }),
+  makeMacPreset('Apple M4 Max', { cores: '16', minOs: '15.1.0', uaSys: MAC_15_26, weight: 14, form: 'laptop' }),
+  makeMacPreset('Apple M3', { cores: '8', minOs: '14.1.0', uaSys: MAC_14_15_26, weight: 13, form: 'laptop' }),
+  makeMacPreset('Apple M3 Pro', { cores: '12', minOs: '14.1.0', uaSys: MAC_14_15_26, weight: 12, form: 'laptop' }),
+  makeMacPreset('Apple M3 Max', { cores: '16', minOs: '14.1.0', uaSys: MAC_14_15_26, weight: 9, form: 'laptop' }),
+  makeMacPreset('Apple M2', { cores: '8', minOs: '13.2.0', uaSys: MAC_14_15, weight: 5, form: 'laptop' }),
+  makeMacPreset('Apple M2 Pro', { cores: '10', minOs: '13.2.0', uaSys: MAC_14_15, weight: 3, form: 'laptop' }),
+  makeMacPreset('Apple M2 Pro', { cores: '12', minOs: '13.2.0', uaSys: MAC_14_15, weight: 3, form: 'laptop' }),
+  makeMacPreset('Apple M2 Max', { cores: '12', minOs: '13.2.0', uaSys: MAC_14_15, weight: 2, form: 'laptop' }),
+  makeMacPreset('Apple M2 Ultra', { cores: '24', minOs: '13.4.0', uaSys: MAC_14_15, weight: 1, form: 'desktop' }),
+  makeMacPreset('Apple M1', { cores: '8', minOs: '12.0.0', uaSys: MAC_14_15, weight: 1, form: 'laptop' }),
+  makeMacPreset('Apple M1 Pro', { cores: '10', minOs: '12.0.0', uaSys: MAC_14_15, weight: 1, form: 'laptop' }),
+  makeMacPreset('Apple M1 Max', { cores: '10', minOs: '12.0.0', uaSys: MAC_14_15, weight: 2, form: 'laptop' }),
+];
+
+/**
+ * The presets a host OS may draw from: Windows machines on a Windows host, Apple Silicon Macs on a Mac
+ * host.
+ * @param {'windows'|'mac'} os
+ * @returns {HardwarePreset[]}
+ */
+export function presetsForOs(os) {
+  if (os === 'windows') return WINDOWS_PRESETS;
+  if (os === 'mac') return MAC_PRESETS;
+  throw new Error(`presetsForOs: unknown OS ${JSON.stringify(os)}`);
+}
 
 /**
  * Pick one preset by weight (independent weighted random). Pure apart from `random`.
@@ -153,9 +229,22 @@ export function generateHardwarePlan(count, { presets = WINDOWS_PRESETS, random 
     const base = Math.floor(exact);
     return { preset: p, base, rem: exact - base };
   });
+  // The leftover places go to presets drawn at random in proportion to their remainder, each at most
+  // once. (Handing them to the largest remainders in a fixed order, as the reference does, makes a
+  // 1-profile plan return the SAME machine every run - measured 2026-12-01: five single-row runs, five
+  // times office_intel_uhd.) Every preset still ends within one place of its exact share.
   let assigned = quotas.reduce((s, q) => s + q.base, 0);
-  quotas.sort((a, b) => b.rem - a.rem);
-  for (let i = 0; assigned < n; i++, assigned++) quotas[i % quotas.length].base++;
+  const open = quotas.filter((q) => q.rem > 0);
+  while (assigned < n && open.length) {
+    let r = random() * open.reduce((s, q) => s + q.rem, 0);
+    let pick = open.length - 1;
+    for (let i = 0; i < open.length; i++) {
+      r -= open[i].rem;
+      if (r < 0) { pick = i; break; }
+    }
+    open.splice(pick, 1)[0].base++;
+    assigned++;
+  }
 
   // 2. Greedy anti-adjacent scheduler keyed by preset.key (GPU + cores): prefer a bucket different from
   //    the previous one; if a bucket holds at least half of what is left, place it now or it would be

@@ -28,6 +28,7 @@ import { AdsPower, TEST_PREFIX, PROJECT_ROOT, generateHardwarePlan } from '../sr
 import { evaluateInNewTab } from '../src/adspower/cdp.js';
 import { FINGERPRINT_PROBE } from '../src/adspower/fingerprint-probe.js';
 import { verifyWindowsProfile, rendererOf, newSeen, addSeen } from '../src/adspower/fingerprint-verify.js';
+import { startProbeServer } from '../src/adspower/probe-server.js';
 import { runStep, timestamp } from './lib.mjs';
 
 const argv = process.argv;
@@ -50,6 +51,7 @@ const report = {
 };
 const made = [];
 let exitCode = 0;
+const probeServer = await startProbeServer();
 
 const shortRenderer = (r) => (r ? r.replace(/^ANGLE \([^,]+, /, '').replace(/ \(0x.*$/, '') : '(none)');
 
@@ -64,7 +66,7 @@ async function createAndMeasure(label, preset, proxyIndex, fpOverride = {}) {
   made.push(created.profile_id);
   const m = await ads.withProfile(created.profile_id, async ({ ws }) => {
     const seeds = await ads.readNoiseSeeds(created.profile_id);
-    const fp = await evaluateInNewTab(ws, FINGERPRINT_PROBE, { url: 'https://example.com/' });
+    const fp = await evaluateInNewTab(ws, FINGERPRINT_PROBE, { url: probeServer.url }); // local page: no outside request
     return { seeds, fp };
   }, OPEN);
   return { created, ...m };
@@ -179,7 +181,8 @@ try {
   report.error = err.message;
   console.log(`ERROR: ${err.message}`);
 } finally {
-  if (!KEEP) for (const id of made) await cleanup(id);
+  if (!KEEP) for (const id of [...made]) await cleanup(id);
+  await probeServer.close();
 }
 
 const outFile = path.join(PROJECT_ROOT, 'out', `create-verified-${report.headless ? 'hidden' : 'shown'}-${timestamp()}.json`);

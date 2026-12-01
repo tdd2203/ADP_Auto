@@ -24,6 +24,9 @@
     "ads:noise": "node scripts/adspower-noise-seeds.mjs",
     "ads:presets": "node scripts/adspower-hardware-presets.mjs",
     "ads:verify": "node scripts/adspower-create-verified.mjs",
+    "ads:batch": "node scripts/adspower-batch-create.mjs",
+    "ads:batch-e2e": "node scripts/adspower-batch-e2e.mjs",
+    "ads:gate-measure": "node scripts/adspower-gate-measure.mjs",
     "ads:refresh": "node scripts/cookie-refresh.mjs",
     "ui": "node src/ui/server.js"
   }

@@ -171,6 +171,133 @@ Chrome major phải `=== 155` (luật 7). Profile fail (vd roll `x86`→khác) b
 - Calibration (`--count 1`): xác nhận Windows báo `architecture='x86'`, `bitness='64'` — nên **gate `architecture!=='x86'` kiểu Apple sẽ loại nhầm MỌI profile Windows hợp lệ**; cổng này gate đúng chiều Windows.
 - Lần chạy này cả 3 PASS ngay lần đầu (AdsPower không roll xấu), nên đường **xóa+tạo lại** được bao bởi unit test (`node --test`), chưa kích hoạt live.
 
+## Tạo hàng loạt có cổng kiểm, tự nhận Windows / Mac (`npm run ads:batch`)
+
+Nguồn: bộ hướng dẫn "AdsPower脚本" (2026-11-30, viết cho Mac chip Apple). Mọi mục của hướng dẫn đã được làm ở đây; mục nào khác giữa hai hệ điều hành thì tách riêng. **Phần Windows đo trên máy này 2026-12-01. Phần Mac chỉ có unit test, chưa chạy trên máy Mac nào.**
+
+```
+node scripts/adspower-batch-create.mjs <mẫu.xlsx|.csv|.tsv> "<nhóm>" ["ghi chú nhóm"] [tùy chọn]
+  --dry-run   --limit N   --offset M   --concurrency N (mặc định 8, không vượt số chỗ trống)
+  --max-retries N (10)   --noise-mode batch|clean   --country vn   --no-verify   --headed
+  --allow-duplicate-names   --report <đường dẫn> (mặc định out/batch/<tên mẫu>.report.json)
+```
+
+### Nhận diện máy khi chạy (`host-os.js`)
+
+| Máy đang chạy | Profile được tạo | Bảng máy mẫu |
+|---|---|---|
+| Windows x64 | PC Windows (`architecture` x86, 64-bit) | 5 máy (`WINDOWS_PRESETS`) |
+| macOS chip Apple (arm64) | Mac chip Apple (`architecture` arm) | 14 máy (`MAC_PRESETS`) |
+| Khác (Mac Intel, Windows ARM, Linux) | từ chối, lỗi `UNSUPPORTED_HOST` | không có |
+
+Không có tùy chọn chọn hệ điều hành bằng tay (`--os` chỉ dùng với `--dry-run`). Lý do, đo 2026-12-01: tạo profile "Mac M3" trên máy Windows này ra `architecture` x86, màn hình 800x600, có cả font Windows lẫn font Mac, giọng đọc Microsoft.
+
+### Thứ tự mỗi profile (thứ tự này là điều kiện để được xóa thẳng)
+
+1. Tạo **rỗng**: không cookie, mật khẩu, 2FA, tabs, platform, username (`createProfile(..., { fresh: true })`).
+2. Mở ẩn, đo trên `http://localhost:<cổng>` (trang do tool tự dựng, không gọi ra ngoài), đóng.
+3. Cổng kiểm theo hệ điều hành của máy.
+4. Trượt: `deleteFreshProfiles` xóa thẳng rồi tạo lại (tối đa `--max-retries`). Qua: lúc này mới ghi tabs / cookie / tài khoản.
+
+`deleteFreshProfiles` chỉ xóa profile mà **chính tiến trình này** vừa tạo rỗng và chưa ghi gì vào; gặp profile khác, profile đã `updateProfile`, profile đã được mở bằng lệnh mở nào khác ngoài lần mở của cổng, hay profile bị đổi tên thì từ chối cả lô (`DELETE_REFUSED`). Profile trượt cổng mà xóa không được thì ghi `leftover`, dòng đó không tạo lại (tránh hai profile trùng tên). Với `--headed`, cửa sổ kiểm hiện ra vài giây và profile vẫn được coi là rỗng: đừng gõ gì vào cửa sổ đó. Tool khởi động lại thì danh sách đó trống, profile còn sót không bị xóa ở đây.
+
+### Mặc định của profile mới (`new-profile-defaults.js`)
+
+| Trường | Windows | Mac | Lý do |
+|---|---|---|---|
+| GPU, số nhân, RAM 8, WebGPU | theo máy mẫu | theo máy mẫu | một máy thật |
+| Phiên bản hệ điều hành | CLI tự điền theo máy | danh sách macOS của chip | chip và macOS phải khớp |
+| `screen_resolution` | `none` | `none` | xem bảng màn hình bên dưới |
+| `webrtc` | `forward` | `forward` | chủ dự án 2026-12-01 |
+| `canvas`, `webgl_image`, `client_rects`, `audio` | 1 | 1 | bật nhiễu |
+| `speech_switch` | 0 | 0 | xem bảng giọng đọc |
+| `media_devices`, `mac_address_config.model`, `device_name_switch` | 1 | 1 | theo hướng dẫn |
+
+### Cổng kiểm (`fingerprint-verify.js`)
+
+| Kiểm | Windows | Mac |
+|---|---|---|
+| Phiên bản | UA = UA-CH = nhân | như Windows |
+| Kiến trúc | x86 / 64 | arm / 64 |
+| Tên hệ điều hành | `Windows`, `Win32`, `Windows NT 10.0` | `macOS`, `MacIntel`, `Macintosh` |
+| Bản hệ điều hành | `platformVersion` 1-10 (Win 10) hoặc >= 13 (Win 11) | >= bản macOS đầu tiên của chip |
+| Số nhân, RAM | = máy mẫu, = 8 | như Windows |
+| GPU WebGL | đúng chuỗi D3D11 của máy mẫu | chứa đúng tên chip |
+| GPU WebGL (hãng) | đúng chuỗi hãng của máy mẫu | như Windows |
+| GPU WebGPU | hãng = hãng của máy mẫu; kiến trúc khớp ở 3 máy đã đo | hãng = apple |
+| Màn hình | CSS = JS, cửa sổ nằm trong màn hình, kích thước và tỉ lệ = màn hình máy | mở ẩn: chỉ CSS = JS (như hướng dẫn gốc); hiện cửa sổ: thêm cửa sổ nằm trong màn hình và `availTop` > 0 |
+| Canvas ổn định | **chỉ báo, không loại** | **loại** nếu `diff1b` khác 0 hoặc `sameUrl` sai |
+| Audio ổn định | hai lần ra bằng nhau | như Windows |
+| Giọng đọc | có ít nhất 1 giọng cục bộ | khác 67 giọng |
+| Font | có font Windows, không có font riêng của Mac | ngược lại |
+| Ngôn ngữ | đúng danh sách đã ghim khi dòng có mã nước; không có mã nước thì chỉ báo | như Windows |
+| Không trùng thiết bị | theo số nhiễu canvas / audio | theo hash canvas / giá trị audio |
+
+### Số đo trên máy Windows này (2026-12-01, Chrome 155, profile `TEST-`, `npm run ads:gate-measure`)
+
+Màn hình máy: 2880x1800, phóng 125 % (2304x1440 điểm CSS).
+
+| `screen_resolution` | Mở | Trang thấy | CSS = JS | Cửa sổ vừa màn hình | Kết luận |
+|---|---|---|---|---|---|
+| ghim `1920_1080` | ẩn | 1920x1080, tỉ lệ 1 | có | có | khớp |
+| ghim `1920_1080` | **hiện** | 1536x864, tỉ lệ 1.25 | **không** | **không** (1906) | lộ 3 chỗ |
+| `random` | hiện | 1228x691 | không | không | lộ |
+| `none` | hiện | 2304x1440, tỉ lệ 1.25 | có | có | khớp |
+| `none` | ẩn | 800x600 | có | không | màn hình mặc định của chế độ ẩn |
+| `none` + `--screen-info` | ẩn | 2304x1440, tỉ lệ 1.25 | có | có | khớp, giống lúc hiện |
+
+Vì vậy profile mới dùng `none`, và mỗi lần mở ẩn tool truyền `--screen-info` của màn hình máy (`host-screen.js`). Cái giá: mọi profile trên máy này báo cùng kích thước màn hình của máy. **Phiên khác mở ẩn profile mới mà không truyền tham số này sẽ ra 800x600.**
+
+| Giọng đọc | Số giọng | Giọng cục bộ | Ba giọng Microsoft |
+|---|---|---|---|
+| `speech_switch` 1 hoặc không đặt (6 profile) | 22 | 0 | mỗi profile một bộ khác (Zhiwei/Zofia/Zuri, Sapna/Shruti/Siti, ...) |
+| `speech_switch` 0 (13 profile) | 22 | 3 | David / Mark / Zira (giọng thật của máy) |
+
+| Máy mẫu | WebGPU hãng / kiến trúc | Khớp WebGL |
+|---|---|---|
+| Intel Iris Xe | intel / gen-12lp | có |
+| NVIDIA RTX 3060 | nvidia / ampere | có |
+| AMD RX 6600 | amd / rdna-2 | có |
+| Iris Xe + `webgpu_switch` 2 ("thật") | intel / xe-lpg | không: lộ GPU thật của máy |
+
+| Số đo khác | Giá trị |
+|---|---|
+| Canvas đọc lại, bật nhiễu (18 profile, ẩn và hiện) | `diff1b` 4, `sameUrl` sai |
+| Canvas đọc lại, **tắt** nhiễu (1 profile) | `diff1b` 4, `sameUrl` sai, `decodedDiff` 0 |
+| Audio hai lần liên tiếp (19 profile) | bằng nhau cả 19 |
+| Số nhân AdsPower nhận | 2, 3, 4, 6, 8, 10, 12, 16, 20, 24, 32, 64 (đo 10, 12, 24 ra đúng; 14 bị từ chối) |
+| Tabs ghi bằng `update-browser` | mở hiện: ra đủ 2 tab; mở ẩn: không mở tab nào (ghi lúc tạo cũng vậy) |
+| `media_devices` / MAC / tên máy | API nhận; trang vẫn thấy 1 mic, 1 loa, 1 camera; MAC và tên máy không đọc được từ trang |
+
+### Chạy lại sau khi bị ngắt
+
+Tạo profile có hai pha (tạo rỗng, rồi kiểm và ghi dữ liệu), nên tên đã có trong nhóm chỉ được coi là xong khi **mọi profile mang tên đó** đều có bản ghi `ok` trong báo cáo (so theo mã profile, vì tên có thể bị dùng lại). Còn lại thì in `INCOMPLETE`, không bỏ qua im lặng và không tự xóa (danh sách profile rỗng mất khi tool khởi động lại): người dùng kiểm rồi `retire` hoặc làm nốt bằng tay.
+
+| Mã thoát | Nghĩa |
+|---|---|
+| 0 | xong hết |
+| 2 | có dòng thất bại, ghi dữ liệu thất bại (`fill_failed`), hoặc còn profile trượt cổng chưa xóa được (`leftover`) |
+| 3 | dừng sớm (hết chỗ trống, hoặc 6 lần lỗi tạo / mở / trượt cổng liên tiếp mà chưa cái nào qua) hoặc có `INCOMPLETE` |
+
+### Giới hạn đã biết về độ khớp
+
+- Màn hình, tỉ lệ phóng và thanh tác vụ là của máy đang chạy, giống nhau ở mọi profile, không theo máy mẫu (máy bàn RTX cũng báo màn hình laptop này).
+- Giọng đọc là giọng của máy (David / Mark / Zira) với mọi nước.
+- Kiến trúc WebGPU chỉ kiểm ở 3 máy mẫu đã đo (Iris Xe, RTX 3060, RX 6600); UHD 620 và RTX 4070 chưa đo.
+- Múi giờ và số thiết bị media chỉ ghi vào báo cáo, không kiểm.
+- RTX 3060 và RX 6600 vẫn để 8 luồng (đặt từ lúc tưởng không dùng được 12).
+
+### Thử đầu-cuối (`npm run ads:batch-e2e`)
+
+Chạy trên profile `TEST-`, cần 1 chỗ trống, tự xóa hết. Để lại một nhóm rỗng `TEST-batch-e2e` (CLI không có lệnh xóa nhóm). Các bước: chạy khô, kế hoạch cho hệ kia, từ chối tạo máy hệ kia, dòng không proxy, chế độ `clean`, tạo + kiểm + ghi dữ liệu, đọc lại cookie và tab, hết chỗ trống, chạy lại bỏ qua tên đã có, ép trượt cổng để xóa thẳng và tạo lại, mẫu `.xlsx`, `--no-verify`, `--headed`, chốt xóa.
+
+### Chưa đo
+
+- Mọi thứ trên máy Mac (bảng máy Mac và cột Mac của cổng lấy từ hướng dẫn gốc).
+- Chạy song song nhiều profile một đợt: máy này chỉ còn 1 chỗ trống nên mỗi đợt 1 profile.
+- Profile thật: mọi lần chạy đều dùng profile `TEST-`.
+- Máy Windows có nhiều màn hình khác độ phân giải (`readHostScreen` sẽ báo lỗi thay vì đoán).
+
 ## Số nhiễu canvas / ảnh WebGL / audio / ClientRects
 
 Mỗi profile có bốn số nguyên quyết định nhiễu: `canvas_id`, `webgl_image_id`, `audio_id`, `client_rects_id`. API không trả bốn số này. Phiên "Canvas/WebGL/audio noise" đã tìm ra cách đọc và cách ghi (đo 2026-11-15).
