@@ -143,7 +143,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, runGa
    * A profile rebuilt from one that failed the gate is the same bad machine (the rebuilt gate compares it with that
    * very source): the lock goes with it. Writes the dashboard's record only, never the profile.
    */
-  const lockOf = (bundle) => gateProblem(state.gate, bundle.source?.profile_id, bundle.source ?? {}) ?? undefined;
+  const lockOf = (bundle) => gateProblem(state.gate, bundle.source?.profile_id, bundle.source ?? {}); // null when the dashboard knows it passed
 
   function carryLock(bundle, profileId) {
     const src = bundle.source ?? {};
@@ -340,7 +340,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, runGa
             logHints(ctx, f, res);
             const cc = res.cookieCheck;
             const g = await rebuiltGate(ctx, f, res.profile_id, bundle);
-            if (locked) return ctx.update(f, 'gate-failed', `#${res.profile_no} ${res.name} · ${locked}`);
+            if (locked) return ctx.update(f, 'gate-failed', `#${res.profile_no} ${res.name} · ${locked} · ${gateText(g)}`);
             ctx.update(f, cc.ok && g.verdict === 'pass' ? 'done' : 'warn', `#${res.profile_no} ${res.name} · cookie ${cc.stored}/${cc.sent}${cc.ok ? '' : ` · thiếu ${cc.missing.length}, khác ${cc.valueDiff.length}`} · ${gateText(g)}`);
           });
           monitor.tick({ full: true });
@@ -403,7 +403,9 @@ export function createActions({ ads, jobs, monitor, state, persist, store, runGa
               ctx.log(`${acc.email} giờ gắn với profile mới ${res.profile_id}`, { key: f });
             }
             monitor.tick({ full: true });
-            if (locked) return ctx.update(f, 'gate-failed', `${how} · #${res.profile_no ?? '?'} ${res.name ?? ''} · ${locked}. Bị khóa, đừng dùng.`);
+            // A rebuild is compared and gated like any other (a report); one that is locked is then left alone.
+            const report = locked && res.method === 'recreated' ? (await runFidelity(ctx, f, res.profile_id, f, { hintsWritten: res.clientHints?.written === true }))[1] : '';
+            if (locked) return ctx.update(f, 'gate-failed', `${how} · #${res.profile_no ?? '?'} ${res.name ?? ''} · ${locked}. Bị khóa, đừng dùng.${report ? ` · ${report}` : ''}`);
             if (verify && res.method !== 'already-exists') {
               const [st, detail] = await runFidelity(ctx, f, res.profile_id, f, {
                 hintsWritten: res.method === 'recreated' ? res.clientHints?.written === true : undefined,
