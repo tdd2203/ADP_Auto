@@ -135,7 +135,7 @@ export async function importBundle(ads, bundle, options = {}) {
     }
   }
   // Not create-browser fields (launch args) or dropped by the CLI there (languages): written like the seeds,
-  // before the first open. The source's own list, not a country's: what its sites have been seeing.
+  // before the first open. The source's own list (what its sites have been seeing), minus an injected fr-FR.
   const settings = settingsForBundle(bundle);
   const launchArgs = settings.launch_args
     ? await tryWrite(() => ads.updateProfile(created.profile_id, { launch_args: settings.launch_args }))
@@ -152,6 +152,7 @@ export async function importBundle(ads, bundle, options = {}) {
     clientHints,
     launchArgs,
     languages,
+    languagesCleaned: settings.languagesCleaned && languages.written, // the injected fr-FR was dropped (settingsForBundle)
     cookieCount: cookies.length, cookieCheck,
   };
 }

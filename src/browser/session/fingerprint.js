@@ -271,8 +271,12 @@ export async function compareWithBundle(ads, profileId, bundle, options = {}) {
   const seedsWritten = options.seedsWritten ?? Boolean(bundle.noise?.seeds);
   const hintsWritten = options.hintsWritten ?? (clientHintsComplete(clientHintsForBundle(bundle)) && canWriteClientHints(ads));
   // importBundle writes these from any bundle that has them.
-  const languagesWritten = options.languagesWritten ?? Boolean(settingsForBundle(bundle).languages);
-  const written = settingsForBundle(bundle).config;
+  const settings = settingsForBundle(bundle);
+  const languagesWritten = options.languagesWritten ?? Boolean(settings.languages);
+  // A rebuilt profile must show the cleaned list; one restored from the recycle bin keeps the source's own.
+  const cleaned = settings.languagesCleaned && profileId !== bundle.source.profile_id;
+  const expected = cleaned ? { ...source, languages: settings.languages.join(',') } : source;
+  const written = settings.config;
   const screenWritten = 'screen_resolution' in written;
   const mediaWritten = 'media_devices' in written;
   return {
@@ -281,6 +285,6 @@ export async function compareWithBundle(ads, profileId, bundle, options = {}) {
     mode: rebuilt.mode,
     seedsWritten,
     hintsWritten,
-    ...compareFingerprints(source, rebuilt, { seedsWritten, hintsWritten, languagesWritten, screenWritten, mediaWritten, weak: weakFieldsForSeeds(bundle.noise?.seeds) }),
+    ...compareFingerprints(expected, rebuilt, { seedsWritten, hintsWritten, languagesWritten, screenWritten, mediaWritten, weak: weakFieldsForSeeds(bundle.noise?.seeds) }),
   };
 }
