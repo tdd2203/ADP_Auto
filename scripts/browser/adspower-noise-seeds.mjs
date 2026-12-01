@@ -13,9 +13,11 @@ import path from 'node:path';
 import { AdsPower, TEST_PREFIX, PROJECT_ROOT } from '../../src/browser/adspower/index.js';
 import { evaluateInNewTab } from '../../src/browser/adspower/cdp.js';
 import { FINGERPRINT_PROBE } from '../../src/browser/adspower/fingerprint-probe.js';
+import { startProbeServer } from '../../src/browser/adspower/probe-server.js';
 import { runStep, timestamp } from '../lib.mjs';
 
 const ads = new AdsPower(process.argv.includes('--show') ? { headless: '0' } : {});
+const probeServer = await startProbeServer(); // local page: the probe makes no outside request
 const version = process.argv.find((a) => a.startsWith('--version='))?.slice(10) ?? '155';
 const limit = Number(process.env.UI_PROFILE_LIMIT) || 22;
 const OPEN = { ip_tab: '0', proxy_detection: '0', last_opened_tabs: '0' };
@@ -28,7 +30,7 @@ async function measure(label, id) {
   return runStep(`${label}: open, read seeds, probe, close`, () =>
     ads.withProfile(id, async ({ ws }) => {
       const seeds = await ads.readNoiseSeeds(id); // open -> read from the running browser
-      const fp = await evaluateInNewTab(ws, FINGERPRINT_PROBE, { url: 'https://example.com/' });
+      const fp = await evaluateInNewTab(ws, FINGERPRINT_PROBE, { url: probeServer.url });
       return { seeds, hashes: Object.fromEntries(HASHES.map((k) => [k, fp[k]])), screen: fp.screen };
     }, OPEN),
   );

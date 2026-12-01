@@ -12,11 +12,13 @@ import path from 'node:path';
 import { AdsPower, TEST_PREFIX, PROJECT_ROOT, chromeMajorOfUA } from '../../src/browser/adspower/index.js';
 import { evaluateInNewTab } from '../../src/browser/adspower/cdp.js';
 import { FINGERPRINT_PROBE } from '../../src/browser/adspower/fingerprint-probe.js';
+import { startProbeServer } from '../../src/browser/adspower/probe-server.js';
 import { runStep, timestamp } from '../lib.mjs';
 
 const version = process.argv.find((a) => a.startsWith('--version='))?.slice(10) ?? '155';
 // Always the TEST account: TEST- profiles, test proxy, test key (ADS_TEST_API_KEY).
 const ads = new AdsPower({ account: 'test', ...(process.argv.includes('--show') ? { headless: '0' } : {}) });
+const probeServer = await startProbeServer(); // local page: the probe makes no outside request
 const EXPECTED = ['vi-VN', 'vi', 'en-US', 'en'];
 const limit = Number(process.env.UI_PROFILE_LIMIT) || 22;
 const OPEN = { ip_tab: '0', proxy_detection: '0', last_opened_tabs: '0' };
@@ -35,7 +37,7 @@ const hasFr = (langs) => langs.split(',').some((l) => l.trim().toLowerCase().sta
 async function measure(label) {
   const m = await runStep(`${label}: open, probe languages, close`, () =>
     ads.withProfile(profileId, async ({ ws }) => {
-      const fp = await evaluateInNewTab(ws, FINGERPRINT_PROBE, { url: 'https://example.com/' });
+      const fp = await evaluateInNewTab(ws, FINGERPRINT_PROBE, { url: probeServer.url });
       return {
         languages: fp.languages,
         userAgent: fp.userAgent,

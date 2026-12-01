@@ -56,3 +56,8 @@ export async function runStep(label, fn) {
 export function timestamp() {
   return new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '').replace('T', '-');
 }
+
+/** Country of the TEST proxies' exit IP (ADS_TEST_PROXY_COUNTRY, default VN): createProfile needs it for languages. */
+export function testCountry() {
+  return process.env.ADS_TEST_PROXY_COUNTRY || 'VN';
+}

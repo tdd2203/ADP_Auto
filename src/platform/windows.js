@@ -1,6 +1,7 @@
 // Windows-specific pieces. Everything here was measured on Windows 11 (see CLAUDE.md).
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { describeScreen } from './host-screen.js';
 
 export const name = 'windows';
 
@@ -26,4 +27,28 @@ export function browserProcessCommandLine(profileId) {
       else resolve(stdout.trim() || null);
     });
   });
+}
+
+let hostScreen = null;
+
+/**
+ * This computer's primary screen (cached for the process). Throws when the numbers make no sense
+ * (e.g. several monitors with different modes) instead of guessing.
+ * @returns {Promise<ReturnType<typeof describeScreen>>}
+ */
+export async function readHostScreen() {
+  if (hostScreen) return hostScreen;
+  const script =
+    'Add-Type -AssemblyName System.Windows.Forms; $s=[System.Windows.Forms.Screen]::PrimaryScreen; ' +
+    '$v=Get-CimInstance Win32_VideoController | Where-Object { $_.CurrentHorizontalResolution } | Select-Object -First 1; ' +
+    '"$($s.Bounds.Width) $($s.Bounds.Height) $($s.WorkingArea.Height) $($v.CurrentHorizontalResolution) $($v.CurrentVerticalResolution)"';
+  const out = await new Promise((resolve, reject) => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true }, (err, stdout) => {
+      if (err) reject(new Error(`could not read the host screen: ${err.message.split('\n')[0]}`));
+      else resolve(stdout.trim());
+    });
+  });
+  const [logicalW, logicalH, workH, physW, physH] = out.split(/\s+/).map(Number);
+  hostScreen = describeScreen({ logicalW, logicalH, workH, physW, physH });
+  return hostScreen;
 }

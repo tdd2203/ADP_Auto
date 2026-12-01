@@ -30,3 +30,8 @@ export function browserProcessCommandLine(profileId) {
     });
   });
 }
+
+/** Not known on macOS: the gate keeps the reference behaviour there (--window-size only). */
+export async function readHostScreen() {
+  return null;
+}

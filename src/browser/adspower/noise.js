@@ -50,20 +50,32 @@ function mainProcessCommandLine(profileId) {
   return browserProcessCommandLine(profileId);
 }
 
+/** The launch switches the verify gate compares with what is stored on the profile. Pure. */
+export function screenSwitches(commandLine) {
+  const value = (name) => new RegExp(`(?:^|\\s)"?--${name}=([^\\s"]+)`).exec(String(commandLine ?? ''))?.[1] ?? null;
+  return { scaleFactor: value('force-device-scale-factor'), windowSize: value('window-size') };
+}
+
 /**
- * Read the four seeds of an OPEN profile from its browser process (measured on Windows only;
- * the macOS process lookup in src/platform/macos.js is unverified).
+ * What the gate needs from an OPEN profile's browser process (measured on Windows only; the macOS
+ * process lookup in src/platform/macos.js is unverified): the four seeds and the two screen switches.
+ * The command line itself (proxy credentials) never leaves this module.
  * Retries for up to ~3 s in case the process is still starting.
  */
-export async function readSeedsFromProcess(profileId, { tries = 6 } = {}) {
+export async function readBrowserProcess(profileId, { tries = 6 } = {}) {
   for (let i = 0; i < tries; i++) {
     const line = await mainProcessCommandLine(profileId);
     const m = line && /--extended-parameters=("[^"]*"|\S*)/.exec(line);
-    if (m) return seedsFromExtendedParameters(m[1].replace(/"/g, ''));
+    if (m) return { seeds: seedsFromExtendedParameters(m[1].replace(/"/g, '')), switches: screenSwitches(line) };
     if (line) throw new Error(`profile ${profileId}: browser process found but it has no --extended-parameters`);
     await sleep(500);
   }
   throw new Error(`profile ${profileId}: no SunBrowser main process found (is the profile open on this computer?)`);
+}
+
+/** The four seeds of an OPEN profile (see readBrowserProcess). */
+export async function readSeedsFromProcess(profileId, options) {
+  return (await readBrowserProcess(profileId, options)).seeds;
 }
 
 /**

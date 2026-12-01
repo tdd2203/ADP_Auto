@@ -1,0 +1,340 @@
+// Coherent hardware presets for NEW profiles (Mac machines: src/platform/mac-presets.js), their screen
+// resolution and the launch args of a shown window. Languages: languages.js.
+//
+// Why (measured 2026-12-01, 3 TEST profiles, Chrome 155, hidden, VN test proxy):
+// - AdsPower draws the WebGL renderer (GPU) and `hardware_concurrency` (CPU logical cores)
+//   INDEPENDENTLY, so a new profile came out with WebGL "NVIDIA GeForce RTX 2070" and only 4 cores —
+//   an impossible machine (an RTX 2070 rig does not ship with 4 threads). A site that cross-checks
+//   GPU against core count sees a combination no real PC has.
+// - On a VN proxy `navigator.languages` was "vi-VN,vi,fr-FR,fr,en-US,en": fr-FR is injected and does
+//   not match the IP/timezone.
+//
+// Fix: pick ONE archetype (GPU <-> plausible core count) per new profile and pin all of it together,
+// and pin a clean per-country languages array (languages.js).
+//
+// Scope: NEW profiles only (createProfile with no kernel version requested). The recreate-from-bundle
+// path keeps the source machine's exact hardware and never calls into here.
+//
+// Constraints (measured / project rules):
+// - device_memory is W3C/Chromium-capped at 8: every preset reports "8" (never higher).
+// - hardware_concurrency: AdsPower accepts 2,3,4,6,8,10,12,16,20,24,32,64 (measured 2026-12-01: 10, 12
+//   and 24 created and read back as navigator.hardwareConcurrency; 14 refused with exactly that list).
+//   The CLI's own reference page still lists only 2/4/6/8/16/32 - it is out of date.
+// - the GPU is pinned via fingerprint_config.webgl = "2" + webgl_config { unmasked_vendor,
+//   unmasked_renderer } — the exact shape configFromMeasurement (src/browser/session/fingerprint.js) uses.
+// - never sets the kernel or UA (rule 7 stays with createProfile/kernel.js).
+//
+// Renderer-string format follows the two strings AdsPower generated on this host and the API session
+// measured (RTX 2070 "0x00001F14", Intel Arc 140T "0x00007D51"):
+//   ANGLE (<vendor>, <model> (0x<8 hex device id>) Direct3D11 vs_5_0 ps_5_0, D3D11)
+// The device-id hex of the models below are real PCI ids from public databases, NOT measured on this
+// host. The FORMAT is proven; the exact hex is not AdsPower-verified. Spot-check against real AdsPower
+// output if exactness matters (see src/browser/adspower/README.md, "Hardware presets").
+
+import { MAC_PRESETS } from '../../platform/index.js';
+
+export { MAC_PRESETS };
+
+/** hardware_concurrency values AdsPower accepts (the API's own error message, measured 2026-12-01). */
+export const CPU_VALUES = ['2', '3', '4', '6', '8', '10', '12', '16', '20', '24', '32', '64'];
+/** deviceMemory is capped at 8 by the platform; every preset reports this. */
+export const DEVICE_MEMORY = '8';
+
+/**
+ * @typedef {Object} HardwarePreset
+ * @property {string} key    stable id, returned by createProfile as `hardware_preset`
+ * @property {string} label  human description
+ * @property {number} weight relative share in the weighted draw (0 = never picked)
+ * @property {'laptop'|'desktop'} form  machine form factor; decides the screen-resolution pool
+ * @property {'windows'|'mac'} os
+ * @property {string} gpu_vendor what the WebGPU adapter must report (adapter.info.vendor)
+ * @property {string} [gpu_arch] same for adapter.info.architecture; only where measured
+ * @property {string} hardware_concurrency one of CPU_VALUES
+ * @property {string} device_memory always DEVICE_MEMORY
+ * @property {'2'} webgl
+ * @property {{unmasked_vendor:string, unmasked_renderer:string}} webgl_config
+ */
+
+const angle = (vendor, model, hex) =>
+  `ANGLE (${vendor}, ${model} (0x${hex}) Direct3D11 vs_5_0 ps_5_0, D3D11)`;
+
+function makePreset(key, { label, weight, form, cores, vendor, model, hex, arch }) {
+  if (!CPU_VALUES.includes(cores)) {
+    throw new Error(`hardware preset ${key}: hardware_concurrency ${cores} is not one of ${CPU_VALUES.join('/')}`);
+  }
+  if (form !== 'laptop' && form !== 'desktop') {
+    throw new Error(`hardware preset ${key}: form must be 'laptop' or 'desktop', got ${JSON.stringify(form)}`);
+  }
+  return {
+    key,
+    label,
+    weight,
+    form,
+    os: 'windows',
+    // What the WebGPU adapter must report for this GPU (adapter.info.vendor), so WebGL and WebGPU
+    // describe the same card.
+    gpu_vendor: vendor.toLowerCase(),
+    // adapter.info.architecture AdsPower reports for this card; only where measured (2026-12-01).
+    ...(arch ? { gpu_arch: arch } : {}),
+    hardware_concurrency: cores,
+    device_memory: DEVICE_MEMORY,
+    webgl: '2',
+    webgl_config: {
+      unmasked_vendor: `Google Inc. (${vendor})`,
+      unmasked_renderer: angle(vendor, model, hex),
+    },
+  };
+}
+
+/**
+ * Curated coherent Windows machines. Weights bias the mix toward the commonest real PCs (integrated-
+ * GPU laptops), but every machine is internally consistent. Sum of weights is arbitrary.
+ * @type {HardwarePreset[]}
+ */
+// Owner 2026-12-01: NOT too cheap ("đừng đểu quá") but also NOT too high-end ("máy tầm trung thôi là
+// được đừng cao quá") — a MID-RANGE fleet. No weak 4-core/old-iGPU specs, and no flagship 4080/32-core
+// builds: mainstream 1080p/1440p gaming GPUs (RTX 3060 / 4060 / 4060 Ti, RX 7600) with 8–16 logical
+// cores, plus a decent ultrabook as the floor. GPU<->cores stay coherent ("rà tính hợp lý"). NOTE
+// device_memory stays '8': the W3C/Chromium cap every browser reports (a 16/32 GB PC also reports 8),
+// NOT a cheap spec — raising it would leak the real machine, so RAM is bounded by the platform.
+// `arch` = the WebGPU architecture, set only where it was measured (2026-12-01: Iris Xe, RTX 3060). The
+// gate checks vendor AND architecture on those two, vendor only on the others.
+export const WINDOWS_PRESETS = [
+  // Decent thin-and-light laptop (integrated) — the floor of the fleet, an 8-thread CPU.
+  makePreset('ultrabook_iris_xe', {
+    label: 'Ultrabook · Intel Iris Xe Graphics', weight: 2, form: 'laptop', cores: '8',
+    vendor: 'Intel', model: 'Intel(R) Iris(R) Xe Graphics', hex: '00009A49', arch: 'gen-12lp',
+  }),
+  // Mainstream gaming laptop (discrete).
+  makePreset('gaming_laptop_rtx4060', {
+    label: 'Gaming laptop · NVIDIA GeForce RTX 4060 Laptop GPU', weight: 2, form: 'laptop', cores: '16',
+    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4060 Laptop GPU', hex: '000028E0',
+  }),
+  // Mid-range desktops (the commonest real gaming builds).
+  makePreset('desktop_rtx3060', {
+    label: 'Mid desktop · NVIDIA GeForce RTX 3060', weight: 3, form: 'desktop', cores: '8',
+    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 3060', hex: '00002503', arch: 'ampere',
+  }),
+  makePreset('desktop_rtx4060', {
+    label: 'Mid desktop · NVIDIA GeForce RTX 4060', weight: 3, form: 'desktop', cores: '16',
+    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4060', hex: '00002882',
+  }),
+  makePreset('desktop_rtx4060ti', {
+    label: 'Upper-mid desktop · NVIDIA GeForce RTX 4060 Ti', weight: 2, form: 'desktop', cores: '16',
+    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4060 Ti', hex: '00002803',
+  }),
+  makePreset('desktop_rx7600', {
+    label: 'Mid AMD desktop · Radeon RX 7600', weight: 2, form: 'desktop', cores: '16',
+    vendor: 'AMD', model: 'AMD Radeon RX 7600', hex: '00007480',
+  }),
+];
+
+for (const p of MAC_PRESETS) {
+  if (!CPU_VALUES.includes(p.hardware_concurrency)) throw new Error(`mac preset ${p.key}: hardware_concurrency ${p.hardware_concurrency} is not accepted by AdsPower`);
+}
+
+/**
+ * The presets a host OS may draw from: Windows machines on a Windows host, Apple Silicon Macs on a Mac
+ * host.
+ * @param {'windows'|'mac'} os
+ * @returns {HardwarePreset[]}
+ */
+export function presetsForOs(os) {
+  if (os === 'windows') return WINDOWS_PRESETS;
+  if (os === 'mac') return MAC_PRESETS;
+  throw new Error(`presetsForOs: unknown OS ${JSON.stringify(os)}`);
+}
+
+/**
+ * Pick one preset by weight (independent weighted random). Pure apart from `random`.
+ *
+ * Deliberately NOT balanced across profiles (unlike the kernel share-draw in kernel.js): each new
+ * profile is an independent machine, and a fixed cross-profile ratio would itself be a detectable
+ * pattern. Variety is the goal; the weights only bias which machines are common.
+ * @param {HardwarePreset[]} [presets]
+ * @param {() => number} [random] returns a float in [0,1); default Math.random
+ * @returns {HardwarePreset}
+ */
+export function pickPreset(presets = WINDOWS_PRESETS, random = Math.random) {
+  const pool = presets.filter((p) => p.weight > 0);
+  if (!pool.length) throw new Error('no hardware preset has a weight above 0');
+  const total = pool.reduce((s, p) => s + p.weight, 0);
+  let r = random() * total;
+  for (const p of pool) {
+    r -= p.weight;
+    if (r < 0) return p;
+  }
+  return pool[pool.length - 1]; // float rounding fallback
+}
+
+/**
+ * Plan `count` coherent Windows machines with NO two ADJACENT profiles sharing the same preset
+ * (GPU + core count), distilled from the reference batch script's `generateHardwarePlan`:
+ * largest-remainder quotas by weight (so the batch's mix is exact), then a greedy anti-adjacent
+ * scheduler. Unlike pickPreset's independent per-profile draw, this is for creating a BATCH in one
+ * run: it both holds the per-weight mix and removes the one cross-profile tell a random draw leaves —
+ * the same machine appearing twice back-to-back on one host. Pure apart from `random`.
+ *
+ * Adjacency is avoided whenever feasible; with a single weighted preset and count > 1 it is
+ * impossible and the plan repeats (documented limit, not an error).
+ * @param {number} count how many profiles to plan (a positive integer)
+ * @param {{presets?:HardwarePreset[], random?:() => number}} [opts] random: float in [0,1), default Math.random
+ * @returns {HardwarePreset[]} length === count, each item one of `presets`
+ */
+export function generateHardwarePlan(count, { presets = WINDOWS_PRESETS, random = Math.random } = {}) {
+  const n = Math.floor(count);
+  if (!Number.isFinite(n) || n < 1) {
+    throw new Error(`generateHardwarePlan: count must be a positive integer, got ${JSON.stringify(count)}`);
+  }
+  const pool = presets.filter((p) => p.weight > 0);
+  if (!pool.length) throw new Error('generateHardwarePlan: no hardware preset has a weight above 0');
+  const totalWeight = pool.reduce((s, p) => s + p.weight, 0);
+
+  // 1. Largest-remainder quotas: floor each share, then hand out the leftover to the biggest remainders
+  //    so the per-weight mix is exact for this batch (sum of quotas === n).
+  const quotas = pool.map((p) => {
+    const exact = (n * p.weight) / totalWeight;
+    const base = Math.floor(exact);
+    return { preset: p, base, rem: exact - base };
+  });
+  // The leftover places go to presets drawn at random in proportion to their remainder, each at most
+  // once. (Handing them to the largest remainders in a fixed order, as the reference does, makes a
+  // 1-profile plan return the SAME machine every run - measured 2026-12-01: five single-row runs, five
+  // times office_intel_uhd.) Every preset still ends within one place of its exact share.
+  let assigned = quotas.reduce((s, q) => s + q.base, 0);
+  const open = quotas.filter((q) => q.rem > 0);
+  while (assigned < n && open.length) {
+    let r = random() * open.reduce((s, q) => s + q.rem, 0);
+    let pick = open.length - 1;
+    for (let i = 0; i < open.length; i++) {
+      r -= open[i].rem;
+      if (r < 0) { pick = i; break; }
+    }
+    open.splice(pick, 1)[0].base++;
+    assigned++;
+  }
+
+  // 2. Greedy anti-adjacent scheduler keyed by preset.key (GPU + cores): prefer a bucket different from
+  //    the previous one; if a bucket holds at least half of what is left, place it now or it would be
+  //    forced adjacent later; otherwise weighted-random by remaining quota.
+  const buckets = quotas.filter((q) => q.base > 0).map((q) => ({ preset: q.preset, remaining: q.base }));
+  const plan = [];
+  let prevKey = '';
+  while (plan.length < n) {
+    const remainingTotal = n - plan.length;
+    const differ = buckets.filter((b) => b.remaining > 0 && b.preset.key !== prevKey);
+    const avail = (differ.length ? differ : buckets.filter((b) => b.remaining > 0)).sort((a, b) => b.remaining - a.remaining);
+    let chosen;
+    if (avail[0].remaining * 2 >= remainingTotal) {
+      chosen = avail[0];
+    } else {
+      let r = random() * avail.reduce((s, b) => s + b.remaining, 0);
+      chosen = avail[avail.length - 1];
+      for (const b of avail) {
+        r -= b.remaining;
+        if (r <= 0) { chosen = b; break; }
+      }
+    }
+    plan.push(chosen.preset);
+    chosen.remaining--;
+    prevKey = chosen.preset.key;
+  }
+  return plan;
+}
+
+/** fingerprint_config fields a hardware preset sets. */
+export const PRESET_FIELDS = ['hardware_concurrency', 'device_memory', 'webgl', 'webgl_config'];
+
+/**
+ * Merge a preset's hardware fields into a fingerprint_config WITHOUT overriding anything the caller
+ * already set (caller values win, so tests and the recreate path can still force specifics). Pure;
+ * returns a new object and never mutates `fp`. Touches only PRESET_FIELDS — never kernel, UA or
+ * language fields.
+ * @param {object} fp caller's fingerprint_config
+ * @param {HardwarePreset} preset
+ * @returns {object}
+ */
+export function applyHardwarePreset(fp = {}, preset) {
+  const out = { ...fp };
+  for (const key of PRESET_FIELDS) {
+    if (out[key] === undefined) out[key] = preset[key];
+  }
+  return out;
+}
+
+// ---- screen resolution per machine form -----------------------------------------------------
+//
+// Why (measured 2026-12-01): with fingerprint_config.screen_resolution left at its default 'none'
+// ("follow computer") an API profile opened HIDDEN reports screen 800x600 — a headless/automation
+// tell. The `ads` CLI DOES forward screen_resolution (measured: '1920_1080' came out 1920x1080 even
+// hidden), so each new profile is pinned to a realistic resolution. It is drawn from a pool that fits
+// the preset's form factor (one real machine's screen), and NOT fixed across profiles — a single
+// shared resolution would itself correlate profiles on one host. Format is AdsPower's '<w>_<h>'.
+// 1920x1080 is weighted highest in both pools (the commonest real desktop/laptop resolution).
+
+/** Realistic screen-resolution pools (AdsPower '<w>_<h>'), weighted toward 1920x1080. */
+export const LAPTOP_SCREENS = [
+  { res: '1920_1080', weight: 5 },
+  { res: '1366_768', weight: 3 },
+  { res: '1536_864', weight: 2 },
+];
+export const DESKTOP_SCREENS = [
+  { res: '1920_1080', weight: 3 },
+  { res: '2560_1440', weight: 2 },
+];
+
+/** The screen pool for a preset's form factor (laptop by default). */
+export function screenPoolFor(preset) {
+  return preset?.form === 'desktop' ? DESKTOP_SCREENS : LAPTOP_SCREENS;
+}
+
+/**
+ * Pick one screen resolution for a preset, weighted toward 1920x1080. Pure apart from `random`.
+ * @param {HardwarePreset} preset
+ * @param {() => number} [random] float in [0,1); default Math.random
+ * @returns {string} AdsPower screen_resolution, e.g. '1920_1080'
+ */
+export function pickScreenResolution(preset, random = Math.random) {
+  const pool = screenPoolFor(preset);
+  const total = pool.reduce((s, p) => s + p.weight, 0);
+  let r = random() * total;
+  for (const p of pool) {
+    r -= p.weight;
+    if (r < 0) return p.res;
+  }
+  return pool[pool.length - 1].res; // float rounding fallback
+}
+
+// ---- launch args for a SHOWN window (screen coherence) --------------------------------------
+//
+// Measured 2026-12-01 (TEST, Chrome 155, WINDOW SHOWN, host 2880x1800 @125%, screen_resolution
+// 1920_1080): opening shown at the host's 125% scale made JS screen (1536x864, dpr 1.25) disagree with
+// CSS device-width/height (1920x1080) and the outer window (1906x1073) was larger than the screen — three
+// detectable mismatches. Opening with --force-device-scale-factor=1 (dpr 1, so JS screen == CSS device ==
+// the pinned resolution) AND --window-size smaller than the avail area (outer <= avail) made everything
+// coherent; a 1.5 factor stayed mismatched, only 1 matched. Hidden windows are already coherent, so the
+// hidden verify gate does not see this — a SHOWN profile needs these args. The window size varies per
+// profile (a single shared size across profiles on one host would itself correlate them).
+
+/** Window-size fractions of the screen resolution; each keeps outer well under avail. Varied per profile. */
+export const WINDOW_FRACTIONS = [0.60, 0.66, 0.72, 0.78];
+
+/**
+ * Launch args that make a SHOWN window coherent for a profile pinned to `screenResolution`
+ * (AdsPower '<w>_<h>'): force device scale 1 (dpr 1, JS screen == CSS device) and a --window-size
+ * smaller than the screen (outer <= avail), drawn from WINDOW_FRACTIONS so it varies per profile. Pure
+ * apart from `random`. The width/height are always strictly below the screen, so outer <= avail holds.
+ * @param {string} screenResolution e.g. '1920_1080'
+ * @param {() => number} [random] float in [0,1); default Math.random
+ * @returns {string[]} ['--force-device-scale-factor=1', '--window-size=W,H']
+ */
+export function screenLaunchArgs(screenResolution, random = Math.random) {
+  const m = /^(\d{3,4})_(\d{3,4})$/.exec(String(screenResolution ?? ''));
+  if (!m) throw new Error(`screenLaunchArgs: bad screen_resolution ${JSON.stringify(screenResolution)} (want '<w>_<h>')`);
+  const W = Number(m[1]);
+  const H = Number(m[2]);
+  const frac = WINDOW_FRACTIONS[Math.min(WINDOW_FRACTIONS.length - 1, Math.floor(random() * WINDOW_FRACTIONS.length))];
+  const w = Math.round((W * frac) / 2) * 2;
+  const h = Math.round((H * frac) / 2) * 2;
+  return ['--force-device-scale-factor=1', `--window-size=${w},${h}`];
+}

@@ -14,7 +14,7 @@
 // email (removeEmail) is the end of the account: its profile is retired with it and its saved data
 // is deleted for good REMOVE_GRACE_DAYS later.
 import path from 'node:path';
-import { TEST_PREFIX } from '../browser/adspower/index.js';
+import { TEST_PREFIX, languagesForCountry } from '../browser/adspower/index.js';
 import {
   exportProfile, importBundle, retireProfile, restoreProfile, saveBundle, loadBundle,
   findInRecycleBin, restoreFromRecycleBin, restoreCache,
@@ -667,6 +667,11 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
       if (!accs.length) throw new HttpError(400, 'Chưa chọn email');
       // Chrome version (rule 7): createProfile with no version named picks it by the saved ratio,
       // counted across every process (src/browser/adspower/). Nothing to pick here.
+      // A new profile needs the country of its proxy (languages); AdsPower's proxy list does not carry one.
+      const country = process.env.UI_NEW_PROFILE_COUNTRY;
+      if (!languagesForCountry(country)) {
+        throw new HttpError(400, `Chưa biết nước của proxy${country ? ` (UI_NEW_PROFILE_COUNTRY="${country}" không có trong bảng ngôn ngữ)` : ''}: đặt UI_NEW_PROFILE_COUNTRY trong .env (ví dụ VN) rồi chạy lại dashboard.`);
+      }
       requireSlots(accs.length);
       return jobs.create({
         kind: 'create',
@@ -693,7 +698,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
             const newOnProxy = acc.proxyId !== proxy.id; // read before link() sets it
             let created;
             try {
-              created = await ads.createProfile({ name: profileNameFor(email), group_id: String(groupId || '0'), proxyid: proxy.id, remark: 'Tạo từ kho tài khoản (dashboard)' });
+              created = await ads.createProfile({ name: profileNameFor(email), group_id: String(groupId || '0'), proxyid: proxy.id, remark: 'Tạo từ kho tài khoản (dashboard)' }, { country });
             } catch (err) {
               throw new Error(kernelErrorText(err));
             }

@@ -6,10 +6,12 @@
 import { AdsPower, TEST_PREFIX } from '../../src/browser/adspower/index.js';
 import { evaluateInNewTab } from '../../src/browser/adspower/cdp.js';
 import { FINGERPRINT_PROBE } from '../../src/browser/adspower/fingerprint-probe.js';
-import { runStep, timestamp } from '../lib.mjs';
+import { startProbeServer } from '../../src/browser/adspower/probe-server.js';
+import { runStep, timestamp, testCountry } from '../lib.mjs';
 
 const keep = process.argv.includes('--keep');
 const ads = new AdsPower(process.argv.includes('--show') ? { headless: '0' } : {});
+const probeServer = await startProbeServer(); // local page: the probe makes no outside request
 const name = `${TEST_PREFIX}-smoke-${timestamp()}`;
 let profileId = null;
 let opened = false;
@@ -23,7 +25,7 @@ try {
 
   const proxy = ads.testProxy(); // throws when ADS_TEST_PROXY_IDS is empty: never test on the real IP
   const created = await runStep(`create (test proxy id ${proxy.proxyid})`, () =>
-    ads.createProfile({ name, remark: 'Created by scripts/browser/adspower-smoke.mjs - safe to delete', ...proxy }),
+    ads.createProfile({ name, remark: 'Created by scripts/browser/adspower-smoke.mjs - safe to delete', ...proxy }, { country: testCountry() }),
   );
   profileId = created.profile_id;
   console.log(`  profile_id=${profileId} profile_no=${created.profile_no}`);
@@ -59,8 +61,8 @@ try {
   const seen = await ads.getProfile(profileId);
   console.log(`  AdsPower ip_country: ${seen?.ip_country || '(empty)'}`);
 
-  const fp = await runStep('fingerprint probe at https://example.com', () =>
-    evaluateInNewTab(session.ws, FINGERPRINT_PROBE, { url: 'https://example.com/' }),
+  const fp = await runStep('fingerprint probe on the local page', () =>
+    evaluateInNewTab(session.ws, FINGERPRINT_PROBE, { url: probeServer.url }),
   );
   for (const k of ['userAgent', 'webdriver', 'screen', 'window', 'plugins', 'webgl', 'languages', 'timezone', 'hardwareConcurrency', 'deviceMemory', 'mediaDevices', 'voices']) {
     console.log(`  ${k}: ${String(fp[k]).slice(0, 140)}`);

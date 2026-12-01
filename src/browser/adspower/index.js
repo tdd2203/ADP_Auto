@@ -12,13 +12,20 @@ import { requestedChromeVersion, pinChromeVersion, pickByShare, shareStatus, isC
 import {
   readKernelSettings, writeKernelSettings, validateKernelVersions, readLedgerVersions, appendLedger, withFileLock,
 } from './kernel-settings.js';
-import { readSeedsFromProcess, seedsForWrite } from './noise.js';
+import { readBrowserProcess, readSeedsFromProcess, seedsForWrite } from './noise.js';
 import { clientHintsForWrite } from './client-hints.js';
-import { languagesForWrite, LANGUAGE_FIELDS } from './languages.js';
+import { languagesForWrite, languagesForNewProfile } from './languages.js';
+import { pickPreset, presetsForOs, screenLaunchArgs } from './hardware-presets.js';
+import { newProfileFingerprint } from './new-profile-defaults.js';
+import { newProfileVersions, parseResolution } from './fingerprint-verify.js';
+import { detectHostOs, assertHostOs, HOST_TRAITS } from '../../platform/index.js';
 
 export { AdsCliError, KernelVersionError };
 export { clientHintsFromUaData, CLIENT_HINT_FIELDS, REQUIRED_CLIENT_HINTS } from './client-hints.js';
-export { LANGUAGE_FIELDS } from './languages.js';
+export { LANGUAGE_FIELDS, COUNTRY_LANGUAGES, languagesForCountry, languagesForNewProfile } from './languages.js';
+export { WINDOWS_PRESETS, MAC_PRESETS, presetsForOs, pickPreset, generateHardwarePlan, applyHardwarePreset, pickScreenResolution, screenLaunchArgs } from './hardware-presets.js';
+export { newProfileFingerprint } from './new-profile-defaults.js';
+export { detectHostOs, HOST_OS_LABEL } from '../../platform/index.js';
 export { PROJECT_ROOT } from './config.js';
 export { chromeMajorOfUA, requestedChromeVersion } from './kernel.js';
 export { DEFAULT_KERNEL_VERSIONS } from './kernel-settings.js';
@@ -31,6 +38,9 @@ const SLOW_COMMANDS = new Set(['get-browser-list', 'get-group-list', 'get-profil
 const RATE_LIMIT_MSG = /too many request|rate limit|频繁/i;
 const KERNEL_LIST_TTL_MS = 10 * 60_000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Fields that put data into a profile; a { fresh: true } create must not carry any of them. */
+const FRESH_FORBIDDEN = ['cookie', 'tabs', 'username', 'password', 'fakey', 'platform', 'platform_account'];
 
 function refuseDelete(why) {
   const err = new Error(`Refusing to delete: ${why}`);
@@ -64,6 +74,9 @@ function checkRetireBundle(ids, retire) {
 }
 
 export class AdsPower {
+  /** profile_id -> { name, account }, for profiles created EMPTY by this process and not yet written to (rule 1). */
+  #fresh = new Map();
+
   /** @param {Partial<ReturnType<typeof loadConfig>> & {account?:'real'|'test'}} [options] */
   constructor(options = {}) {
     this.cfg = loadConfig(options);
@@ -229,9 +242,29 @@ export class AdsPower {
    * e.g. when recreating a source whose audio_id was null.
    * Note: when fingerprint_config.random_ua.ua_system_version is missing, the CLI fills it
    * with this computer's OS (e.g. "Windows 11") before calling the API.
-   * @returns {Promise<{profile_id:string, profile_no:string, chrome_version:string, kernel_pick:'named'|'quota'|'quota-test'}>}
+   *
+   * NEW profiles only (no version named; the recreate path keeps the source's own settings untouched):
+   * - one coherent machine of THIS host's OS (hardware-presets.js): GPU, cores, memory together.
+   * - every default in new-profile-defaults.js (noise on, webrtc forward, speech_switch 0, pinned screen on
+   *   Windows ...). A value the caller set in fingerprint_config always wins.
+   * - languages: from options.languages, else options.country (languages.js). Neither known -> throws
+   *   (COUNTRY_UNKNOWN) before anything is created: AdsPower's own by-IP list injects fr-FR. Written with the
+   *   direct update after create and before the first open, because the CLI drops the fields at create.
+   * - pinned screen: launch args that keep a SHOWN window coherent (screenLaunchArgs) are stored on the
+   *   profile, so any later open uses them, the AdsPower window included. create-browser does not take them.
+   * When a step after the create fails, the profile exists: it is attached as err.profile for cleanup.
+   * @param {object} [options]
+   *   country:   ISO-3166 alpha-2 of the proxy's exit IP, e.g. 'VN'
+   *   languages: explicit navigator.languages list (wins over country)
+   *   preset:    force one machine (from generateHardwarePlan) instead of a random one
+   *   fresh:     the caller promises to create it EMPTY (verify-gate flow), so that a gate failure may delete
+   *              it directly (deleteFreshProfiles). Anything that would put data in it is refused.
+   *   os:        host OS override, tests only
+   * @returns {Promise<{profile_id:string, profile_no:string, chrome_version:string, kernel_pick:'named'|'quota'|'quota-test',
+   *   hardware_preset:string|null, host_os:string|null, screen_resolution:string|null, launch_args:string[]|null,
+   *   languages:string[]|null, fingerprint_config:object|null}>} the last six are null on the recreate path
    */
-  async createProfile(params = {}) {
+  async createProfile(params = {}, options = {}) {
     const body = { group_id: '0', ...params };
     if (!body.proxyid && !body.user_proxy_config) {
       throw new Error('createProfile: pass proxyid or user_proxy_config (no default: without a proxy the profile uses the real IP)');
@@ -241,8 +274,27 @@ export class AdsPower {
     if (noProxy && isTest) {
       throw new Error(`createProfile: TEST profile "${body.name}" without a proxy refused. Use a test proxy: { ...ads.testProxy() }`);
     }
-    const fp = body.fingerprint_config ?? {};
+    let fp = body.fingerprint_config ?? {};
     const requested = requestedChromeVersion(fp);
+    if (options.fresh) {
+      const filled = FRESH_FORBIDDEN.filter((k) => body[k] !== undefined && body[k] !== '' && !(Array.isArray(body[k]) && !body[k].length));
+      if (filled.length) throw new Error(`createProfile: { fresh: true } profiles must be created empty; remove ${filled.join(', ')} and write them after the gate passes`);
+      if (requested.version) throw new Error('createProfile: { fresh: true } is for NEW profiles only, not for a recreate with a named Chrome version');
+    }
+
+    let machine = { hardware_preset: null, host_os: null, screen_resolution: null, launch_args: null, languages: null, fingerprint_config: null };
+    if (!requested.version) {
+      const hostOs = assertHostOs(options.os ?? detectHostOs());
+      const preset = options.preset ?? pickPreset(presetsForOs(hostOs));
+      if (preset.os !== hostOs) throw new Error(`createProfile: preset ${preset.key} is a ${preset.os} machine but this host is ${hostOs}`);
+      const languages = languagesForNewProfile(options); // throws COUNTRY_UNKNOWN
+      fp = newProfileFingerprint(fp, preset, hostOs);
+      const pinned = HOST_TRAITS[hostOs].screen === 'pinned' && parseResolution(fp.screen_resolution);
+      machine = {
+        hardware_preset: preset.key, host_os: hostOs, languages, fingerprint_config: fp,
+        screen_resolution: fp.screen_resolution, launch_args: pinned ? screenLaunchArgs(fp.screen_resolution) : null,
+      };
+    }
 
     // TEST profiles go to the TEST account, real profiles to the real account. Confirm that account is
     // the one logged into AdsPower before creating anything (two keys share the port, one active).
@@ -261,8 +313,26 @@ export class AdsPower {
 
     if (requested.version) {
       const created = await create(requested.version, requested.source);
-      return { ...created, chrome_version: requested.version, kernel_pick: 'named' };
+      return { ...created, chrome_version: requested.version, kernel_pick: 'named', ...machine };
     }
+    // Steps that need the profile to exist. They write settings, not data, so they do not go through the
+    // public updateProfile / writeLanguages: those end freshness, and a profile that then failed the gate
+    // could never be deleted directly.
+    const finish = async (result) => {
+      if (options.fresh && result.profile_id) this.#fresh.set(result.profile_id, { name: String(body.name ?? ''), account });
+      try {
+        if (machine.launch_args) {
+          await this.call('update-browser', { profile_id: result.profile_id, launch_args: machine.launch_args }, { account });
+        }
+        const fields = languagesForWrite({ language: machine.languages, language_switch: '0', page_language_switch: '1' });
+        await this.#directFingerprintUpdate(result.profile_id, fields, 'languages', { account });
+      } catch (err) {
+        err.profile = result;
+        err.message += ` (profile ${result.profile_id} was created and still exists)`;
+        throw err;
+      }
+      return result;
+    };
     const draw = () => {
       const settings = readKernelSettings(this.cfg.kernelSettingsFile);
       return pickByShare(settings.versions, readLedgerVersions(this.cfg.kernelLedgerFile, settings.updated_at));
@@ -270,14 +340,20 @@ export class AdsPower {
     if (isTest) {
       const version = draw();
       const created = await create(version, 'share draw (TEST, not counted)');
-      return { ...created, chrome_version: version, kernel_pick: 'quota-test' };
+      return finish({ ...created, chrome_version: version, kernel_pick: 'quota-test', ...machine });
     }
-    return withFileLock(`${this.cfg.kernelLedgerFile}.lock`, async () => {
+    const result = await withFileLock(`${this.cfg.kernelLedgerFile}.lock`, async () => {
       const version = draw(); // inside the lock: another process may just have created one
       const created = await create(version, 'share draw');
       appendLedger(this.cfg.kernelLedgerFile, { profile_id: created?.profile_id, version });
-      return { ...created, chrome_version: version, kernel_pick: 'quota' };
+      return { ...created, chrome_version: version, kernel_pick: 'quota', ...machine };
     });
+    return finish(result);
+  }
+
+  /** Chrome versions rule 7 allows for NEW profiles: the kernel list entries with a weight above 0. */
+  newProfileVersions() {
+    return newProfileVersions(this.getKernelSettings());
   }
 
   // ---- kernel list (rule 7) -------------------------------------------------
@@ -371,7 +447,64 @@ export class AdsPower {
         { code: 'UPDATE_FINGERPRINT_UNSUPPORTED' },
       );
     }
+    // Any write means the profile is no longer provably empty: it leaves the fresh registry first.
+    this.#fresh.delete(profileId);
     return this.call('update-browser', { ...fields, profile_id: profileId });
+  }
+
+  /** True while `profileId` was created empty by this process and nothing has been written to it. */
+  isFresh(profileId) {
+    return this.#fresh.has(profileId);
+  }
+
+  /**
+   * Delete profiles that were created EMPTY by this process and failed the verify gate. Owner decision
+   * 2026-12-01 ("xoa luon"): such a profile holds nothing worth a retire bundle. All checked before
+   * anything is deleted:
+   *   - every id is in this process's fresh registry (createProfile(..., { fresh: true })): created
+   *     without cookie, password, 2FA key, tabs, platform or username, never written to since (the launch
+   *     args and languages createProfile itself stores are settings, not data), and never opened except by
+   *     the gate itself (openProfile with gateOpen: true);
+   *   - the profile still exists under the name it was created with.
+   * A profile that fails any guard refuses the whole batch (DELETE_REFUSED); real profiles with data go
+   * through retire. After a process restart the registry is empty, so leftovers are never deleted here.
+   * @param {string|string[]} profileIds
+   * @throws {Error} err.code = 'DELETE_REFUSED'
+   */
+  async deleteFreshProfiles(profileIds) {
+    const ids = [...new Set([].concat(profileIds))];
+    if (!ids.length) throw refuseDelete('no profile id given');
+    const unknown = ids.filter((id) => !this.#fresh.has(id));
+    if (unknown.length) {
+      throw refuseDelete(`not freshly-created empty profiles of this run: ${unknown.join(', ')}. Profiles with data are deleted only through retire (rule 1).`);
+    }
+    const accounts = [...new Set(ids.map((id) => this.#fresh.get(id).account))];
+    if (accounts.length !== 1) throw refuseDelete('the profiles belong to different AdsPower accounts: delete them separately');
+    const account = await this.assertAccount(accounts[0]);
+    const found = await this.listProfiles({ profile_id: ids }, { account });
+    const bad = ids.filter((id) => !found.some((p) => p.profile_id === id && String(p.name ?? '') === this.#fresh.get(id)?.name));
+    if (bad.length) throw refuseDelete(`fresh profiles not found or renamed since creation: ${bad.join(', ')}`);
+    // Something may have been written or opened while the list call ran: look at the registry once more.
+    const changed = ids.filter((id) => !this.#fresh.has(id));
+    if (changed.length) throw refuseDelete(`written to or opened meanwhile: ${changed.join(', ')}`);
+    const res = await this.call('delete-browser', { profile_id: ids }, { account });
+    for (const id of ids) this.#fresh.delete(id);
+    return res;
+  }
+
+  /**
+   * The id of the group called `name`, creating the group when it does not exist.
+   * @returns {Promise<{group_id:string, created:boolean}>}
+   */
+  async ensureGroup(name, remark = '') {
+    const groupName = String(name ?? '').trim();
+    if (!groupName) throw new Error('ensureGroup: group name is empty');
+    const hit = (await this.listGroups()).find((g) => g.group_name === groupName);
+    if (hit) return { group_id: String(hit.group_id), created: false };
+    const made = await this.call('create-group', { group_name: groupName, ...(remark ? { remark } : {}) });
+    const id = made?.group_id ?? (await this.listGroups()).find((g) => g.group_name === groupName)?.group_id;
+    if (id === undefined || id === null) throw new Error(`ensureGroup: created "${groupName}" but could not read its id`);
+    return { group_id: String(id), created: true };
   }
 
   /**
@@ -422,8 +555,12 @@ export class AdsPower {
    *          ws = CDP websocket for Puppeteer (connect) / Playwright (connectOverCDP)
    */
   async openProfile(profileId, options = {}) {
+    // An open can put data in a profile (a person logs in), so it ends "freshly created and empty",
+    // except the verify gate's own open (gateOpen: true), which only loads the local probe page.
+    const { gateOpen, ...openOptions } = options;
+    if (!gateOpen) this.#fresh.delete(profileId);
     // headless defaults to this.cfg.headless ("1" = hidden, from ADS_HEADLESS); options.headless wins.
-    const data = await this.call('open-browser', { headless: this.cfg.headless, ...options, profile_id: profileId });
+    const data = await this.call('open-browser', { headless: this.cfg.headless, ...openOptions, profile_id: profileId });
     return {
       ws: data?.ws?.puppeteer,
       selenium: data?.ws?.selenium,
@@ -528,6 +665,11 @@ export class AdsPower {
     });
   }
 
+  /** Seeds and screen launch switches of an OPEN profile's browser process (noise.js), for the verify gate. */
+  async readBrowserProcess(profileId) {
+    return readBrowserProcess(profileId);
+  }
+
   /**
    * Write the four noise seeds of a profile (e.g. the source's, onto the profile recreated from it).
    * One of the two calls that bypass the `ads` CLI (owner-approved exception, CLAUDE.md): the CLI
@@ -541,6 +683,7 @@ export class AdsPower {
    * @returns {Promise<object>} API data
    */
   async writeNoiseSeeds(profileId, seeds) {
+    this.#fresh.delete(profileId);
     return this.#directFingerprintUpdate(profileId, seedsForWrite(seeds), 'noise seeds');
   }
 
@@ -559,6 +702,7 @@ export class AdsPower {
    * @returns {Promise<object>} API data
    */
   async writeClientHints(profileId, hints) {
+    this.#fresh.delete(profileId);
     return this.#directFingerprintUpdate(profileId, { client_hints: clientHintsForWrite(hints) }, 'client hints');
   }
 
@@ -578,6 +722,7 @@ export class AdsPower {
    * @returns {Promise<object>} API data
    */
   async writeLanguages(profileId, fields) {
+    this.#fresh.delete(profileId);
     return this.#directFingerprintUpdate(profileId, languagesForWrite(fields), 'languages');
   }
 

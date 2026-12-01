@@ -19,7 +19,7 @@ import { randomBytes } from 'node:crypto';
 import { AdsPower, TEST_PREFIX, PROJECT_ROOT } from '../../src/browser/adspower/index.js';
 import { connectCdp, evaluateInNewTab } from '../../src/browser/adspower/cdp.js';
 import { FINGERPRINT_PROBE } from '../../src/browser/adspower/fingerprint-probe.js';
-import { diff, runStep, timestamp } from '../lib.mjs';
+import { diff, runStep, timestamp, testCountry } from '../lib.mjs';
 
 const argv = process.argv.slice(2);
 const bulk = Number(argv.find((a) => a.startsWith('--bulk='))?.split('=')[1] ?? 300);
@@ -109,7 +109,7 @@ try {
   const sName = `${TEST_PREFIX}-e2e-src-${ts}`;
   const S = (
     await runStep(`create S with ${bulk} bulk cookies`, () =>
-      ads.createProfile({ name: sName, remark: 'e2e transfer test - safe to delete', cookie: JSON.stringify(BULK), ...ads.testProxy() }),
+      ads.createProfile({ name: sName, remark: 'e2e transfer test - safe to delete', cookie: JSON.stringify(BULK), ...ads.testProxy() }, { country: testCountry() }),
     )
   ).profile_id;
   created.add(S);

@@ -10,9 +10,11 @@ import path from 'node:path';
 import { AdsPower, TEST_PREFIX, PROJECT_ROOT, chromeMajorOfUA } from '../../src/browser/adspower/index.js';
 import { connectCdp, evaluateInNewTab } from '../../src/browser/adspower/cdp.js';
 import { findCacheDir } from '../../src/browser/session/cache.js'; // read-only: where AdsPower keeps the profile's data folder
+import { startProbeServer } from '../../src/browser/adspower/probe-server.js';
 import { runStep, timestamp } from '../lib.mjs';
 
 const ads = new AdsPower(process.argv.includes('--show') ? { headless: '0' } : {});
+const probeServer = await startProbeServer(); // local page: the probe makes no outside request
 const arg = process.argv.find((a) => a.startsWith('--versions='));
 const versions = arg ? arg.slice(11).split(',').map((s) => s.trim()).filter(Boolean) : ads.getKernelSettings().versions.map((v) => v.version);
 const limit = Number(process.env.UI_PROFILE_LIMIT) || 22;
@@ -65,7 +67,7 @@ try {
         ads.openProfile(created.profile_id, { ip_tab: '0', proxy_detection: '0', last_opened_tabs: '0' }),
       );
       current.opened = true;
-      const seen = await runStep(`[${v}] read UA in the browser`, () => evaluateInNewTab(session.ws, PROBE, { url: 'https://example.com/' }));
+      const seen = await runStep(`[${v}] read UA in the browser`, () => evaluateInNewTab(session.ws, PROBE, { url: probeServer.url }));
       Object.assign(row, { browserUa: seen.ua, fullVersionList: seen.fullVersionList, platformVersion: seen.platformVersion });
       const cdp = await connectCdp(session.ws);
       try {

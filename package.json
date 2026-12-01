@@ -23,7 +23,14 @@
     "ads:noise": "node scripts/browser/adspower-noise-seeds.mjs",
     "ads:hints": "node scripts/browser/adspower-client-hints.mjs",
     "ads:lang": "node scripts/browser/adspower-language-check.mjs",
+    "ads:presets": "node scripts/browser/adspower-hardware-presets.mjs",
+    "ads:verify": "node scripts/browser/adspower-create-verified.mjs",
+    "ads:screen": "node scripts/browser/adspower-screen-coherence.mjs",
+    "ads:batch": "node scripts/browser/adspower-batch-create.mjs",
+    "ads:batch-e2e": "node scripts/browser/adspower-batch-e2e.mjs",
+    "ads:gate-measure": "node scripts/browser/adspower-gate-measure.mjs",
     "ads:refresh": "node scripts/tasks/claude/cookie-refresh.mjs",
+    "test": "node --test \"src/**/*.test.js\"",
     "ui": "node src/ui/server.js"
   }
 }
