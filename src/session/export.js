@@ -133,6 +133,7 @@ export async function exportProfile(ads, profileId, options = {}) {
   let measured = null;
   let seeds = null;
   let measuredConfig = {};
+  let clientHints = null;
   let gaps = [];
   if (options.measure) {
     if ((await ads.getActive(profileId)).active) {
@@ -149,7 +150,7 @@ export async function exportProfile(ads, profileId, options = {}) {
       return probeFingerprint(session.ws);
     }, openOptions);
     measured.mode = (openOptions.headless ?? ads.cfg.headless) === '1' ? 'hidden' : 'visible';
-    ({ config: measuredConfig, gaps } = configFromMeasurement(measured, { noiseSeeds: Boolean(seeds) }));
+    ({ config: measuredConfig, clientHints, gaps } = configFromMeasurement(measured, { noiseSeeds: Boolean(seeds) }));
   }
 
   // Read cookies after the measurement run: closing the browser is what saves its latest cookies.
@@ -171,7 +172,8 @@ export async function exportProfile(ads, profileId, options = {}) {
       user_proxy_config: pickProxyConfig(profile.user_proxy_config),
       fingerprint_config: { ...fingerprintFromUA(ua, engineVersion, { allowed }), ...measuredConfig },
     },
-    fingerprint: measured || gaps.length ? { measured, gaps } : null,
+    // client_hints: from the measured uaData; importBundle writes them after create (ads.writeClientHints).
+    fingerprint: measured || gaps.length ? { measured, client_hints: clientHints, gaps } : null,
     // canvas / webgl image / audio / client rects seeds of the source (only with measure, and only
     // once the wrapper can copy them); importBundle writes them into the new profile.
     noise: seeds ? { seeds, read_at: new Date().toISOString() } : null,

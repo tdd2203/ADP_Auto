@@ -12,7 +12,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { PROJECT_ROOT } from '../adspower/index.js';
-import { probeFingerprint, findCacheDir, pickProxyConfig, NOISE_FIELDS, seedsProblem, weakFieldsForSeeds } from '../session/index.js';
+import {
+  probeFingerprint, findCacheDir, pickProxyConfig, NOISE_FIELDS, seedsProblem, weakFieldsForSeeds,
+  canWriteClientHints,
+} from '../session/index.js';
+import { hasClientHints } from './bundles.js';
 
 /**
  * Fingerprint values the Local API cannot copy into a NEW profile (measured, see
@@ -23,13 +27,18 @@ import { probeFingerprint, findCacheDir, pickProxyConfig, NOISE_FIELDS, seedsPro
  * there is then a real failure, not "known". A null canvas / webgl image seed (the kernel ran
  * without it) cannot be copied. A null audio_id means the source ran without audio noise, and the
  * recreate turns it off too, so audio must still match.
+ * Same for uaData.platformVersion once the recreate wrote the source's client hints (noise session,
+ * measured 2026-11-15, TEST, Chrome 156, hidden, one pair: the whole uaData then equals the source).
+ * Without that write AdsPower derives it from the UA (Windows: 10.0.0 whatever the source had).
  */
 export const NOT_COPYABLE = new Set(['canvas', 'webglImage', 'audio', 'voices', 'uaData.platformVersion']);
 const SEED_OF = { canvas: 'canvas_id', webglImage: 'webgl_image_id' };
+const HINTS_FIELD = 'uaData.platformVersion';
 
-/** Field a recreate is known not to reproduce, given the bundle's noise seeds. */
-function knownDiff(field, seeds) {
+/** Field a recreate is known not to reproduce, given the bundle's noise seeds and the client-hints write. */
+function knownDiff(field, seeds, hintsWritten) {
   if (!NOT_COPYABLE.has(field)) return false;
+  if (field === HINTS_FIELD) return !hintsWritten;
   if (!NOISE_FIELDS.includes(field)) return true;
   if (!seeds || seedsProblem(seeds)) return true;
   return Boolean(SEED_OF[field]) && seeds[SEED_OF[field]] === null;
@@ -55,6 +64,7 @@ const FP_LABELS = {
   'uaData.bitness': 'Bitness',
   'uaData.model': 'Model thiết bị',
   'uaData.mobile': 'Mobile',
+  'uaData.wow64': 'WoW64',
   'uaData.brands': 'Brands',
   'uaData.fullVersionList': 'Bản Chrome đầy đủ',
   platform: 'navigator.platform',
@@ -177,7 +187,7 @@ async function checkCookies(ads, profileId, bundle) {
 
 // ---- 3. fingerprint -----------------------------------------------------------------------
 
-async function checkFingerprint(ads, profileId, bundle, recreated) {
+async function checkFingerprint(ads, profileId, bundle, recreated, hintsWritten) {
   const base = bundle.fingerprint?.measured;
   if (!base) {
     return {
@@ -193,9 +203,16 @@ async function checkFingerprint(ads, profileId, bundle, recreated) {
   const fields = [...new Set([...Object.keys(a), ...Object.keys(b)])];
   const seeds = bundle.noise?.seeds ?? null;
   const weak = weakFields(seeds);
-  const known = (f) => recreated && knownDiff(f, seeds);
+  const known = (f) => recreated && knownDiff(f, seeds, hintsWritten);
+  const hasHints = hasClientHints(bundle);
   const note = (f) => {
     if (!recreated) return '';
+    if (f === HINTS_FIELD) {
+      if (hintsWritten) return 'Chép từ uaData đã lưu: phải khớp';
+      return hasHints
+        ? 'Chưa ghi được uaData đã lưu sang profile mới: lấy theo UA (đã biết)'
+        : 'uaData đã lưu thiếu khóa cần để ghi sang profile mới: lấy theo UA (đã biết)';
+    }
     if (known(f)) return 'Không chép được sang profile mới (đã biết)';
     if (NOT_COPYABLE.has(f) && NOISE_FIELDS.includes(f)) return 'Chép bằng số nhiễu đã lưu: phải khớp';
     return '';
@@ -207,6 +224,10 @@ async function checkFingerprint(ads, profileId, bundle, recreated) {
       fields.map((f) => {
         const expected = a[f] ?? '(không có)';
         const actual = b[f] ?? '(không có)';
+        // Measured now but not when the data was saved (the probe gained it later: uaData.wow64 on
+        // 2026-11-15): nothing to compare against, so shown and not counted. The reverse (saved, now
+        // missing) still counts as a difference.
+        const unmeasured = !(f in a) && f in b;
         // Equal but meaningless: shown, not counted as a match. A difference still counts.
         const proofless = weak[f] && expected === actual;
         return {
@@ -215,8 +236,8 @@ async function checkFingerprint(ads, profileId, bundle, recreated) {
           expected,
           actual,
           known: known(f),
-          info: Boolean(proofless),
-          note: proofless ? weak[f] : note(f),
+          info: Boolean(unmeasured || proofless),
+          note: unmeasured ? 'Lúc lưu chưa đo trường này: không có gì để so' : proofless ? weak[f] : note(f),
         };
       }),
     ),
@@ -271,17 +292,21 @@ function checkFolder(profileId, bundle) {
  * @param {import('../adspower/index.js').AdsPower} ads
  * @param {string} profileId profile to check (the restored or recreated one)
  * @param {object} bundle baseline (loadBundle)
- * @param {{bundleFile?:string, step?:(name:string)=>void}} [opts]
+ * @param {{bundleFile?:string, step?:(name:string)=>void, hintsWritten?:boolean}} [opts]
+ *   hintsWritten: the recreate wrote the source's client hints (restoreProfile's clientHints.written).
+ *   Default, as compareWithBundle: the bundle has them (all keys the API requires) and the wrapper can
+ *   write them.
  */
-export async function fidelityReport(ads, profileId, bundle, { bundleFile = '', step = () => {} } = {}) {
+export async function fidelityReport(ads, profileId, bundle, { bundleFile = '', step = () => {}, hintsWritten } = {}) {
   const recreated = profileId !== bundle.source.profile_id;
+  hintsWritten ??= hasClientHints(bundle) && canWriteClientHints(ads);
   const started = Date.now();
   step('settings');
   const settings = await checkSettings(ads, profileId, bundle, recreated);
   step('cookies');
   const cookies = await checkCookies(ads, profileId, bundle);
   step('fingerprint');
-  const fp = await checkFingerprint(ads, profileId, bundle, recreated);
+  const fp = await checkFingerprint(ads, profileId, bundle, recreated, hintsWritten);
   step('storage');
   const storage = checkFolder(profileId, bundle);
   const rows = [...settings, ...cookies, ...fp.rows, ...storage];
@@ -295,6 +320,7 @@ export async function fidelityReport(ads, profileId, bundle, { bundleFile = '', 
     bundleFile,
     exportedAt: bundle.exported_at,
     recreated,
+    hintsWritten: recreated ? hintsWritten : null,
     mode: fp.mode,
     at: Date.now(),
     seconds: Math.round((Date.now() - started) / 1000),

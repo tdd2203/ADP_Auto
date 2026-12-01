@@ -24,7 +24,7 @@ import { AdsPower } from '../adspower/index.js';
 import {
   exportProfile, importBundle, retireProfile, restoreProfile, verifyProfile,
   saveBundle, loadBundle, summarizeCookies, kernelCheck, allowedKernels, compareWithBundle, proxyProblem,
-  seedsProblem, emptySeeds,
+  seedsProblem, emptySeeds, clientHintsForBundle,
 } from '../session/index.js';
 
 const USAGE = `Usage:
@@ -92,6 +92,8 @@ function describeBundle(bundle, file, site) {
     noiseSeeds: bundle.noise?.seeds
       ? { copied: true, read_at: bundle.noise.read_at, notLaunchedWith: emptySeeds(bundle.noise.seeds), problem: seedsProblem(bundle.noise.seeds) }
       : null,
+    // Which client hint fields the recreate will write (values are the source's uaData).
+    clientHints: clientHintsForBundle(bundle) ? Object.keys(clientHintsForBundle(bundle)) : null,
     cache: bundle.cache ? { backup_dir: bundle.cache.backup_dir, mb: Math.round(bundle.cache.bytes / 1e5) / 10, files: bundle.cache.files } : null,
     cookies: summarizeCookies(bundle.cookies, { site }),
   };
@@ -108,6 +110,11 @@ function warnOnNoise(result) {
   if (result.noiseSeeds?.written === false) {
     console.error(`Warning: noise seeds were not written (${result.noiseSeeds.error}); canvas/webgl image/audio will differ.`);
     process.exitCode = 1;
+  }
+  if (result.clientHints?.written === false) {
+    console.error(`Warning: client hints were not written (${result.clientHints.error}); uaData (platformVersion) follows the UA.`);
+    // A wrapper without the writer is a known gap; a write that was tried and failed is an error.
+    if (!/no writeClientHints/.test(result.clientHints.error)) process.exitCode = 1;
   }
 }
 

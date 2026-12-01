@@ -201,6 +201,7 @@ export async function restoreProfile(ads, bundle, options = {}) {
         : []),
       ...(bundle.fingerprint?.gaps ?? []),
       ...(created.noiseSeeds?.written === false ? [`noise seeds NOT written (${created.noiseSeeds.error}): canvas/webgl image/audio will differ`] : []),
+      ...(created.clientHints?.written === false ? [`client hints NOT written (${created.clientHints.error}): uaData (platformVersion) follows the UA`] : []),
     ],
   };
 }

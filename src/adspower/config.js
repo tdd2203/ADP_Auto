@@ -47,16 +47,31 @@ function num(value, fallback) {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
+/** 'test' only when asked for explicitly (option or ADS_DEFAULT_ACCOUNT=test); anything else -> 'real'. */
+function normalizeAccount(value) {
+  return String(value ?? '').trim().toLowerCase() === 'test' ? 'test' : 'real';
+}
+
 /**
  * @param {object} [overrides] values that win over .env
- * @returns {{port:string, apiKey:string, cliPath:string, minGapMs:number, slowGapMs:number, timeoutMs:number, headless:'0'|'1', testProxyIds:string[], kernelSettingsFile:string, kernelLedgerFile:string}}
+ * @returns {{port:string, apiKey:string, testApiKey:string, defaultAccount:'real'|'test', cliPath:string, minGapMs:number, slowGapMs:number, timeoutMs:number, headless:'0'|'1', testProxyIds:string[], kernelSettingsFile:string, kernelLedgerFile:string}}
  */
 export function loadConfig(overrides = {}) {
   loadDotEnv();
   const rps = num(process.env.ADS_RPS, 5); // 0-200 profiles: 5 req/s (AdsPower docs)
   const cfg = {
     port: String(overrides.port ?? process.env.ADS_PORT ?? '50325'),
+    // Two AdsPower accounts share this port, one logged in at a time (CLAUDE.md, memory two-api-keys-same-port):
+    //   apiKey     = real/production account  (ADS_API_KEY,      "key 502")
+    //   testApiKey = TEST account             (ADS_TEST_API_KEY, "key 52")
+    // The wrapper picks the key by operation (TEST- -> testApiKey, otherwise apiKey) and checks the
+    // matching account is the one logged into AdsPower before it mutates anything.
     apiKey: overrides.apiKey ?? process.env.ADS_API_KEY ?? '',
+    testApiKey: overrides.testApiKey ?? process.env.ADS_TEST_API_KEY ?? '',
+    // Which account `new AdsPower()` targets for un-classified calls (list, open, read, ...).
+    // 'real' by default; set ADS_DEFAULT_ACCOUNT=test (or { account: 'test' }) while the TEST account
+    // is the one logged in, so plain scripts keep working against it.
+    defaultAccount: normalizeAccount(overrides.account ?? process.env.ADS_DEFAULT_ACCOUNT),
     cliPath: overrides.cliPath ?? findCliPath(),
     minGapMs: overrides.minGapMs ?? Math.ceil(1000 / rps),
     // list / group list / cookies / download-kernel: fixed 1 req/s. Keep a margin.

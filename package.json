@@ -21,6 +21,8 @@
     "ads:kernels": "node scripts/adspower-kernel-match.mjs",
     "ads:quota": "node scripts/adspower-kernel-quota.mjs",
     "ads:noise": "node scripts/adspower-noise-seeds.mjs",
+    "ads:hints": "node scripts/adspower-client-hints.mjs",
+    "ads:lang": "node scripts/adspower-language-check.mjs",
     "ads:refresh": "node scripts/cookie-refresh.mjs",
     "ui": "node src/ui/server.js"
   }

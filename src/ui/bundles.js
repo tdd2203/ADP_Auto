@@ -3,7 +3,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { BUNDLE_DIR, loadBundle } from '../session/bundle.js';
+import { clientHintsForBundle, clientHintsComplete } from '../session/index.js';
 import { HttpError } from './jobs.js';
+
+/**
+ * The bundle holds the source's uaData with every key the API needs to write it (REQUIRED_CLIENT_HINTS:
+ * platform, platform_version, architecture, model, mobile), so a recreate can copy platformVersion.
+ */
+export function hasClientHints(bundle) {
+  return clientHintsComplete(clientHintsForBundle(bundle)); // same test as the cookie session's compareWithBundle
+}
 
 function summarize(file) {
   const bundle = loadBundle(file);
@@ -36,6 +45,7 @@ function summarize(file) {
     cache: bundle.cache ? { mb: Math.round(bundle.cache.bytes / 1e5) / 10, files: bundle.cache.files } : null,
     measured: Boolean(bundle.fingerprint?.measured),
     seeds: Boolean(bundle.noise?.seeds), // noise seeds saved: a recreate keeps canvas / WebGL image / audio
+    hints: hasClientHints(bundle), // source's uaData saved: a recreate can keep platformVersion
     gaps: bundle.fingerprint?.gaps ?? [],
   };
 }

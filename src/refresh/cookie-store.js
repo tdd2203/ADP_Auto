@@ -1,10 +1,14 @@
-// Persist a profile's cookies, keyed by claude.ai sessionKey change detection.
-// claude.ai uses an ABSOLUTE session expiry (~1 month from login) — visiting the
-// site does NOT extend it (measured 2026-11-15). So the sessionKey only changes on
-// a fresh login. On each login/refresh we read the current cookies, compare the
-// sessionKey to what's stored, and re-save a full snapshot when it changed.
+// Persist a profile's cookies, re-saving when the claude.ai login changes.
+// We export the WHOLE claude.ai cookie set (not a single chosen cookie) — the owner
+// decides how to use it. claude.ai carries the login in `sessionKey` and, since
+// ~Nov 2026, also `sessionKeyV3`; we watch BOTH for change detection so a fresh login
+// is never missed, while everything (routingHint, lastActiveOrg, cf_*, …) is exported.
+// claude.ai uses an ABSOLUTE session expiry (~1 month) — visiting does NOT extend it
+// (measured 2026-11-15) — so the session cookies only change on a fresh login.
 //
-// Files live in data/cookies/<profile_id>.json (data/ is git-ignored).
+// Files: data/cookies/<profile_id>.json (full snapshot) and data/cookies/sessions.txt
+// (one line per email: email------<JSON array of that account's claude.ai cookies>).
+// data/ is git-ignored.
 import { connectCdp } from '../adspower/cdp.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,10 +28,29 @@ export async function readAllCookies(ws, { timeoutMs = 30_000 } = {}) {
   }
 }
 
-/** The claude.ai session token value, or null if absent (logged out). */
+const isClaudeDomain = (c) => /(^|\.)claude\.ai$/.test(c.domain);
+
+/** Every claude.ai cookie — the full set we export (the owner decides how to use it). */
+export function getClaudeCookies(cookies) {
+  return cookies.filter(isClaudeDomain);
+}
+
+// The login lives in sessionKey and (since ~Nov 2026) sessionKeyV3; watch both.
+const SESSION_NAMES = ['sessionKey', 'sessionKeyV3'];
+
+/** Signature of the claude.ai session cookies — same signature ⇒ same login. */
+export function sessionSignature(cookies) {
+  return getClaudeCookies(cookies)
+    .filter((c) => SESSION_NAMES.includes(c.name))
+    .map((c) => `${c.name}=${c.value}`)
+    .sort()
+    .join('|');
+}
+
+/** The claude.ai session token value (sessionKey, else sessionKeyV3), or null. Kept for reference. */
 export function getSessionKey(cookies) {
-  const c = cookies.find((x) => x.name === 'sessionKey' && /(^|\.)claude\.ai$/.test(x.domain));
-  return c ? c.value : null;
+  const pick = (name) => cookies.find((x) => x.name === name && isClaudeDomain(x))?.value ?? null;
+  return pick('sessionKey') ?? pick('sessionKeyV3');
 }
 
 export function storePath(profileId) {
@@ -63,15 +86,24 @@ export function loadStored(profileId) {
   try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; }
 }
 
-/** Write a full cookie snapshot for a profile. */
+/** Write a full cookie snapshot for a profile (all cookies, plus a claude.ai session signature). */
 export function saveCookies(profileId, cookies, extra = {}) {
   fs.mkdirSync(DIR, { recursive: true });
-  const sk = cookies.find((x) => x.name === 'sessionKey' && /(^|\.)claude\.ai$/.test(x.domain));
+  const claude = getClaudeCookies(cookies);
+  const find = (name) => claude.find((x) => x.name === name) ?? null;
+  const expIso = (c) => (c && c.expires > 0 ? new Date(c.expires * 1000).toISOString() : null);
+  const sk = find('sessionKey');
+  const skV3 = find('sessionKeyV3');
   const record = {
     profileId,
     savedAt: new Date().toISOString(),
-    sessionKey: sk ? sk.value : null,
-    sessionKeyExpires: sk?.expires > 0 ? new Date(sk.expires * 1000).toISOString() : null,
+    // For reference only; the full set lives in `cookies` below.
+    sessionKey: sk?.value ?? null,
+    sessionKeyExpires: expIso(sk),
+    sessionKeyV3: skV3?.value ?? null,
+    sessionKeyV3Expires: expIso(skV3),
+    sessionSignature: sessionSignature(cookies),
+    claudeCookieCount: claude.length,
     cookieCount: cookies.length,
     cookies,
     ...extra,
@@ -81,24 +113,26 @@ export function saveCookies(profileId, cookies, extra = {}) {
 }
 
 /**
- * Read current cookies for an open profile, compare the sessionKey to what's
- * stored, and re-save a full snapshot when it changed (or on the first save).
- * When `email` is given, also keep its line in sessions.txt (email------sessionKey)
- * current.
- * @returns {Promise<{status:'saved-new'|'updated'|'unchanged'|'no-session', sessionKey:string|null}>}
+ * Read current cookies for an open profile and re-save a full snapshot when the
+ * claude.ai login changed (sessionKey or sessionKeyV3), or on the first save.
+ * The WHOLE claude.ai cookie set is exported — the owner decides how to use it.
+ * With `email`, sessions.txt carries that account's full claude.ai cookie set as
+ * JSON on one line (email------<json array>), kept current every sync.
+ * @returns {Promise<{status:'saved-new'|'updated'|'unchanged'|'no-session', claudeCookieCount:number}>}
  */
 export async function syncSessionCookies(ws, profileId, { email, log = () => {} } = {}) {
   const cookies = await readAllCookies(ws);
-  const current = getSessionKey(cookies);
-  if (!current) {
-    log(`  ${profileId}: no claude.ai sessionKey (logged out?) — nothing saved`);
-    return { status: 'no-session', sessionKey: null };
+  const claude = getClaudeCookies(cookies);
+  if (!claude.length) {
+    log(`  ${profileId}: no claude.ai cookies (logged out?) — nothing saved`);
+    return { status: 'no-session', claudeCookieCount: 0 };
   }
   const stored = loadStored(profileId);
-  const changed = !stored || stored.sessionKey !== current;
+  const changed = !stored || stored.sessionSignature !== sessionSignature(cookies);
   if (changed) saveCookies(profileId, cookies, email ? { email } : {});
-  if (email) upsertSessionLine(email, current); // keep email------sessionKey line current
+  // sessions.txt holds the FULL claude.ai cookie set for this email (owner's to use).
+  if (email) upsertSessionLine(email, JSON.stringify(claude));
   const status = changed ? (stored ? 'updated' : 'saved-new') : 'unchanged';
-  log(`  ${profileId}: sessionKey ${status}${email ? ' (+ sessions.txt)' : ''}`);
-  return { status, sessionKey: current };
+  log(`  ${profileId}: claude cookies ${status} (${claude.length})${email ? ' (+ sessions.txt)' : ''}`);
+  return { status, claudeCookieCount: claude.length };
 }

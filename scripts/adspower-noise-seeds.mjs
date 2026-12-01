@@ -7,7 +7,7 @@
 // A hash that does not vary proves nothing about copying.
 // --probe-update: also call updateProfile(R, { fingerprint_config }) and record the answer.
 // Seeds are per-profile noise numbers, not secrets; the browser command line is never printed.
-// Usage: node scripts/adspower-noise-seeds.mjs [--version=157] [--show] [--probe-update]
+// Usage: node scripts/adspower-noise-seeds.mjs [--version=155] [--show] [--probe-update]
 import fs from 'node:fs';
 import path from 'node:path';
 import { AdsPower, TEST_PREFIX, PROJECT_ROOT } from '../src/adspower/index.js';
@@ -16,7 +16,7 @@ import { FINGERPRINT_PROBE } from '../src/adspower/fingerprint-probe.js';
 import { runStep, timestamp } from './lib.mjs';
 
 const ads = new AdsPower(process.argv.includes('--show') ? { headless: '0' } : {});
-const version = process.argv.find((a) => a.startsWith('--version='))?.slice(10) ?? '157';
+const version = process.argv.find((a) => a.startsWith('--version='))?.slice(10) ?? '155';
 const limit = Number(process.env.UI_PROFILE_LIMIT) || 22;
 const OPEN = { ip_tab: '0', proxy_detection: '0', last_opened_tabs: '0' };
 const HASHES = ['canvas', 'webglImage', 'audio', 'clientRects'];

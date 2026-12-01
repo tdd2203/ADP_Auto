@@ -330,13 +330,14 @@ function proxyCell(p) {
 const canSave = (p) => Boolean(p.linked || p.isTest);
 // Vault row (account or unlinked profile) that "Gia hạn" can handle: it ends in save-then-delete.
 const canRenew = (x) => Boolean(x.email || x.isTest);
-// Fingerprint fields a recreate from saved data does not reproduce (measured 2026-11-15): voices and
-// platformVersion always; canvas / WebGL image / audio too when the data has no noise seeds.
-// b = bundle summary.
+// Fingerprint fields a recreate from saved data does not reproduce (measured 2026-11-15): voices always;
+// canvas / WebGL image / audio when the data has no noise seeds; platformVersion unless the data has the
+// source's uaData AND the server can write it (S.config.clientHints). b = bundle summary.
 function recreateDiffs(b) {
   const d = [];
   if (!b.seeds) d.push('nhiễu canvas', 'ảnh WebGL', 'audio');
-  d.push('giọng đọc', 'platformVersion');
+  d.push('giọng đọc');
+  if (!(b.hints && S.config.clientHints)) d.push('platformVersion');
   return d.join(', ') + (b.seeds ? '' : ' (dữ liệu này không có số nhiễu)');
 }
 

@@ -7,11 +7,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { KernelVersionError, isChromeDownloaded } from './kernel.js';
 
-/** Used until the list is saved once (measured 2026-11-15: 155, 156, 157 downloaded). */
+/**
+ * Used until the list is saved once (the dashboard edits it). Owner, 2026-12-01: new profiles use
+ * Chrome 155 only. 156 and 157 stay at weight 0 so bundles of those versions can still be recreated.
+ */
 export const DEFAULT_KERNEL_VERSIONS = Object.freeze([
-  { version: '157', weight: 5 },
-  { version: '156', weight: 3 },
-  { version: '155', weight: 2 },
+  { version: '155', weight: 1 },
+  { version: '156', weight: 0 },
+  { version: '157', weight: 0 },
 ]);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

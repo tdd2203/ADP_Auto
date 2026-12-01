@@ -11,7 +11,7 @@ Lấy toàn bộ dữ liệu giữ đăng nhập của một profile ra **bundle
 Một bundle chứa tối đa ba lớp, dừng ở lớp đầu đủ giữ đăng nhập:
 
 1. **Cookie** — `get-profile-cookies` để xuất, `create-browser` tham số `cookie` để nạp. AdsPower trả mọi cookie với `session:true` và hạn +365 ngày, nên `cookies.js` giữ `expires` làm hạn khi nạp, nếu không cookie đăng nhập biến thành cookie phiên và mất khi đóng.
-2. **User-Agent + proxy** — đọc từ profile cũ, ghim UA vào `fingerprint_config.ua`, giữ proxy. `fingerprint_config` **API không đọc lại được** (chỉ `ua` đọc lại qua `get-profile-ua`), nên nhiễu canvas/WebGL/audio của profile mới là seed mới. Lớp này còn có thể kèm **đo fingerprint trong trình duyệt** (`export --measure`): chép được WebGL vendor/renderer, CPU, RAM; không chép được seed nhiễu và `platformVersion`.
+2. **User-Agent + proxy** — đọc từ profile cũ, ghim UA vào `fingerprint_config.ua`, giữ proxy. `fingerprint_config` **API không đọc lại được** (chỉ `ua` đọc lại qua `get-profile-ua`), nên nhiễu canvas/WebGL/audio của profile mới là seed mới. Lớp này còn có thể kèm **đo fingerprint trong trình duyệt** (`export --measure`): chép được WebGL vendor/renderer, CPU, RAM, bốn số nhiễu, và `client_hints` (uaData: platformVersion, architecture…) — `client_hints` chỉ ghi được khi wrapper có `ads.writeClientHints`. Không chép được danh sách giọng đọc.
 3. **localStorage, IndexedDB, …** — API không có lệnh xuất. `retire` sao lưu **nguyên thư mục dữ liệu trình duyệt** (`cache.js`) rồi chép lại khi restore. Đây là lớp 3 trên thực tế.
 
 ## CLI `src/cli` — `node src/cli/index.js <lệnh>`
@@ -47,7 +47,15 @@ Profile dựng lại dùng **đúng bản của profile gốc**: UA = nhân = b�
 
 ## Dựng lại được gì, không được gì
 
-Giống: cookie, UA, proxy, và — khi có `--measure` — WebGL vendor/renderer, `hardwareConcurrency`, `deviceMemory`, cùng bốn số nhiễu (`bundle.noise`, đọc bằng `ads.readNoiseSeeds` khi đo, ghi bằng `ads.writeNoiseSeeds` ngay sau khi tạo). Không chép được: danh sách giọng đọc; `userAgentData.platformVersion` (không có trường API, suy từ UA). **Khôi phục từ thùng rác** cho fingerprint y hệt.
+Giống: cookie, UA, proxy, và — khi có `--measure` — WebGL vendor/renderer, `hardwareConcurrency`, `deviceMemory`, cùng bốn số nhiễu (`bundle.noise`, đọc bằng `ads.readNoiseSeeds` khi đo, ghi bằng `ads.writeNoiseSeeds` ngay sau khi tạo). Không chép được: danh sách giọng đọc (AdsPower cấp ngẫu nhiên cho từng profile; phiên noise đo: không ghi được qua update — 5 dạng — lẫn create). **Khôi phục từ thùng rác** cho fingerprint y hệt.
+
+**uaData / client hints.** UA ghim thì AdsPower suy `platformVersion` từ chuỗi UA (Windows ra 10.0.0 dù gốc là 15.0.0). Phiên noise đo 2026-11-15 (TEST, Chrome 156, ẩn, một cặp): ghi `fingerprint_config.client_hints` lấy từ uaData đã đo của gốc, sau khi tạo, thì toàn bộ uaData của profile mới bằng gốc. Code ở đây:
+- `export --measure` lưu `bundle.fingerprint.client_hints` = { platform, platform_version, architecture, model, mobile, wow64, bitness } (`clientHintsFromMeasurement`; boolean thành '1'/'0'). Trường probe không trả thì bỏ và ghi vào `fingerprint.gaps` — hiện là `wow64`, vì probe chưa xin nó (đã nhờ phiên API thêm).
+- `importBundle` ghi chúng ngay sau khi tạo, trước lần mở đầu, bằng `ads.writeClientHints`. Wrapper chưa có hàm đó thì vẫn dựng lại, kết quả có `clientHints: {written:false}` và `fingerprintGaps` ghi rõ; CLI cảnh báo.
+- `compare`: khi đã ghi client hints, `uaData` vào nhóm phải khớp (lệch là `unexpected`). So theo từng khóa, chỉ trên các khóa số đo gốc có: gói đo trước khi probe xin `wow64` không bị báo lệch vì bản dựng lại có thêm `wow64` (các khóa đó nằm trong `notMeasuredAtExport`).
+- Ghi bằng `ads.writeClientHints` (phiên API): API bắt buộc platform, platform_version, architecture, model, mobile; ghi là thay cả bộ (khóa không gửi về mặc định: wow64 0, bitness 64). Ánh xạ uaData → client_hints dùng `clientHintsFromUaData` của wrapper.
+- Đã chạy thật một lần (phiên noise, 2026-11-15, profile thật #16 theo yêu cầu chủ dự án, nhân 157, ẩn, `export --measure` → `import --test`): gói có 6 trường (đủ, trừ `wow64`), `mobile` có sẵn trong uaData; import báo `clientHints.written: false` vì wrapper chưa có `writeClientHints`. Kiểm offline 20/20 (gồm kiểm hints qua `clientHintsForWrite` thật).
+- Giọng đọc: profile UA Windows được 3 giọng Microsoft ngẫu nhiên, không ghi được; profile UA macOS #16 thì danh sách giọng **khớp** (67 giọng, một profile). `compare` không coi giọng đọc là phải khớp, nhưng khớp thì vẫn hiện là khớp.
 
 **Dựng lại giữ được cả số nhiễu lẫn thư mục dữ liệu** nhờ một lần "mở mồi" (`restoreProfile` → `restoreCacheIntoNew` trong `cache.js`):
 1. tạo profile, ghi số nhiễu;
@@ -55,7 +63,17 @@ Giống: cookie, UA, proxy, và — khi có `--measure` — WebGL vendor/rendere
 3. xóa những gì lần mở đó ghi, trừ file của trình khởi chạy AdsPower;
 4. chép bản sao lưu vào, **trừ** file trình khởi chạy của gốc (`isLauncherFile`): `<hex32>`, `<hex32>_Other`, `<hex32>.ico`, `sf_*.txt`, `*_updated_time`, `lockfile`, `DevToolsActivePort`, `BrowserMessage`. Theo phiên API, đây là các file StaticConfig / DynamicConfig / WebGLFP / CookiesFile / CustomIcon mà AdsPower ghi mỗi lần mở.
 
-Đo 2026-11-15 (TEST, Chrome 156, ẩn, proxy thử, nhiễu audio bật): bản dựng lại khớp gốc ở canvas, ảnh WebGL, audio, WebGL, CPU, RAM, màn hình và font; bốn số nhiễu khớp; localStorage ghi ở gốc còn nguyên; cookie đủ. Chỉ lệch `uaData` (platformVersion) và danh sách giọng đọc. Mới đo một lần, trên một bản nhân, ở chế độ ẩn.
+Đo 2026-11-15 (TEST, Chrome 156, ẩn, proxy thử, nhiễu audio bật): bản dựng lại khớp gốc ở canvas, ảnh WebGL, audio, WebGL, CPU, RAM, màn hình và font; bốn số nhiễu khớp; localStorage ghi ở gốc còn nguyên; cookie đủ. Chỉ lệch `uaData` (platformVersion) và danh sách giọng đọc. (Lần đo này chưa ghi client hints.)
+
+**Nghiệm thu 2026-11-15** (theo phiên điều phối; TEST, proxy thử, mỗi nhân một lần): gốc có nhiễu audio bật, một cookie, localStorage và IndexedDB trên example.com → `retire` → `restoreProfile --recreate --test` (số nhiễu + client hints + mở mồi + thư mục dữ liệu) → `fidelityReport` của src/ui → mở bản dựng lại đọc localStorage / IndexedDB trong trang và so bốn số nhiễu.
+
+| Lần | Mục tính | Khớp | Lệch | Đã biết | localStorage / IndexedDB trong trang | Bốn số nhiễu |
+|---|---|---|---|---|---|---|
+| Chrome 155, hiện cửa sổ | 54 | 51 | 0 | 3 | còn / còn | bằng gốc |
+| Chrome 156, ẩn | 54 | 51 | 0 | 3 | còn / còn | bằng gốc |
+| Chrome 157, ẩn | 54 | 51 | 0 | 3 | còn / còn | bằng gốc |
+
+Ba mục "đã biết" giống nhau ở cả ba lần: profile ID và ghi chú (dựng lại là profile mới, ghi nguồn vào ghi chú), giọng đọc (UA Windows: 3 giọng Microsoft ngẫu nhiên). Khớp cả `uaData.platformVersion` (15.0.0 = 15.0.0), canvas, ảnh WebGL, audio, font, màn hình, cửa sổ, 10 khóa uaData, 5 mục cookie, 5 mục thư mục dữ liệu. Không tính: hạn cookie (AdsPower trả bây giờ + 365 ngày), clientRects (giống nhau trên mọi profile). Chưa đo: profile thật, máy / GPU khác, 156 và 157 hiện cửa sổ.
 
 Các cách đã thử trước khi ra cách trên (mỗi dòng là một profile thử dựng lại từ cùng một gói):
 

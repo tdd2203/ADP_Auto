@@ -7,7 +7,9 @@ Lớp bọc mỏng quanh CLI `ads` (npm `adspower-browser` 2.1.5, cài toàn má
 1. AdsPower đang chạy và đã bật Local API (AdsPower → Automation → API).
 2. Chép `.env.example` thành `.env` rồi điền:
    - `ADS_PORT`: cổng hiển thị trên màn hình API của AdsPower. Cổng có thể đổi. Ngày 2026-11-14 nó từng là 50326, sau đó quay về 50325 (mặc định), nên luôn kiểm tra lại.
-   - `ADS_API_KEY`: API key trên cùng màn hình đó. Khi thiếu key, mọi lệnh trừ `status` đều trả "Require api-key".
+   - `ADS_API_KEY`: API key của tài khoản **thật/production** ("key 502"). Khi thiếu key, mọi lệnh thật trừ `status` đều trả "Require api-key".
+   - `ADS_TEST_API_KEY`: API key của tài khoản **TEST** ("key 52") — tài khoản chạy profile `TEST-`. Dùng một tài khoản thì để trống.
+   - `ADS_DEFAULT_ACCOUNT` (`real` | `test`, mặc định `real`): tài khoản mà `new AdsPower()` dùng cho các lệnh **không phân loại** (list/mở/đọc). Để `test` khi tài khoản TEST đang đăng nhập; đổi sang `real` khi chạy production. Xem mục "Hai tài khoản, một cổng".
 3. Chạy `node scripts/adspower-inventory.mjs` để kiểm tra (chỉ đọc).
 
 ## Chế độ ẩn (mặc định)
@@ -20,6 +22,19 @@ Lớp bọc mỏng quanh CLI `ads` (npm `adspower-browser` 2.1.5, cài toàn má
 - với script: thêm cờ `--show` (`npm run ads:smoke -- --show`, `npm run ads:e2e -- --show`).
 
 Đo 2026-11-14 (smoke, chế độ ẩn): mở, CDP và đóng đều chạy bình thường. UA không có "HeadlessChrome", `webdriver` = false, có 5 plugin. Ngôn ngữ, múi giờ, CPU, RAM và thiết bị media giống khi hiện cửa sổ. **Khác: màn hình báo `800×600`, DPR 1** (cửa sổ `762×571`, vùng trang `762×484`), trong khi profile cùng cấu hình mặc định khi hiện cửa sổ báo `2304×1440`, DPR 1.25. Phiên cookie đã so trên **cùng một profile TEST**: chế độ ẩn và hiện cửa sổ khác nhau **3/21 trường**, gồm `screen` (800×600 so với 2304×1440), `window` và hash `clientRects`. WebGL, CPU và RAM giống nhau. Vì vậy, khi đo fingerprint của profile, hay khi kiểm đăng nhập trên trang thật mà màn hình có ý nghĩa, nên hiện cửa sổ. Bước đo fingerprint trong export của phiên cookie vẫn hiện cửa sổ vì lý do này.
+
+## Hai tài khoản AdsPower, một cổng
+
+Chủ dự án chạy **hai tài khoản AdsPower**, cùng một cổng Local API (50325), mỗi tài khoản một API key, **chỉ một tài khoản đăng nhập mỗi lúc** (đổi tài khoản trong app thì key của tài khoản kia trả "API Key mismatch"). Phân biệt bằng **key/tài khoản, không bằng cổng** (bộ nhớ `two-api-keys-same-port`).
+
+- **Hai key trong `.env`**: `ADS_API_KEY` = tài khoản thật ("key 502"), `ADS_TEST_API_KEY` = tài khoản TEST ("key 52"). `config.js` đọc cả hai (`cfg.apiKey`, `cfg.testApiKey`).
+- **Lớp bọc chọn key theo thao tác**, không theo cổng:
+  - `createProfile` tên bắt đầu `TEST` → tài khoản TEST; tên khác → tài khoản thật.
+  - `deleteProfiles` không `retire` (chỉ `TEST-`) và `deleteTestProfiles` → TEST; `deleteProfiles({ retire })` (profile thật) → thật.
+  - Các lệnh **không phân loại** (list, open, read, write, cookies, UA…) dùng **tài khoản mặc định của instance**: `new AdsPower()` lấy từ `ADS_DEFAULT_ACCOUNT` (mặc định `real`); `new AdsPower({ account: 'test' })` ép TEST. Script `TEST-` nên tạo instance `{ account: 'test' }`, hoặc đặt `ADS_DEFAULT_ACCOUNT=test`.
+- **Kiểm tài khoản đang đăng nhập trước khi đổi gì**: trước mỗi create/delete, lớp bọc gọi `assertAccount(account)` — một lệnh keyed (`get-opened-browser`) với key của tài khoản cần. Code 0 → đúng tài khoản; "API Key mismatch" → ném lỗi rõ ("switch to the … account in AdsPower, then retry"). Key rỗng → ném lỗi nêu tên biến env.
+- `activeAccount()` (chỉ đọc): thử lần lượt key thật rồi key TEST, trả `'real'` / `'test'` / `null` (không key nào đáp).
+- **Trạng thái hiện tại** (đo 2026-12-01): tài khoản TEST đang đăng nhập; `ADS_API_KEY` để trống (chưa có "key 502"), `ADS_TEST_API_KEY` = key cũ `ac82…`, `ADS_DEFAULT_ACCOUNT=test`. Vì vậy mọi flow thật sẽ ném "ADS_API_KEY is empty" tới khi chủ dự án điền key thật và đổi `ADS_DEFAULT_ACCOUNT=real`. Luồng TEST (profile `TEST-`, proxy thử) chạy bình thường. Chưa đo được đường "API Key mismatch" vì chưa có key thật để bật tài khoản thật.
 
 ## Proxy cho profile thử (bắt buộc)
 
@@ -38,7 +53,7 @@ Chủ dự án yêu cầu (2026-11-15): bản Chrome trong UA phải bằng bả
 
 **Cách ghim nhân.** CLI 2.1.5 (bản mới nhất trên npm, kiểm 2026-11-15) chỉ nhận `browser_kernel_config.version` tới Chrome 144, cộng thêm `ua_auto` và `latest`, nên **không gửi được số 155/156/157**. Vì vậy lớp bọc luôn gửi `ua_auto` (AdsPower chạy nhân cùng bản với UA) và ghim bản của UA: giữ `ua` nếu người gọi đưa, hoặc đặt `random_ua.ua_version = ["<bản>"]`. Lớp bọc không bao giờ gửi `latest`, và lời gọi nào nhờ "latest" thì bị từ chối.
 
-**Danh sách và tỉ lệ** nằm trong `data/kernel-settings.json` (git-ignored, mỗi máy một danh sách vì nhân tải về theo máy). Chưa lưu lần nào thì dùng mặc định **157 : 156 : 155 = 5 : 3 : 2**. Đọc bằng `getKernelSettings()`, ghi bằng `saveKernelSettings({ versions })`; dashboard là nơi sửa, không sửa tay. Quy tắc khi lưu:
+**Danh sách và tỉ lệ** nằm trong `data/kernel-settings.json` (git-ignored, mỗi máy một danh sách vì nhân tải về theo máy). Chưa lưu lần nào thì dùng mặc định **chỉ 155** (155 tỉ lệ 1; 156 và 157 tỉ lệ 0; chủ dự án 2026-12-01). Đọc bằng `getKernelSettings()`, ghi bằng `saveKernelSettings({ versions })`; dashboard là nơi sửa, không sửa tay. Quy tắc khi lưu:
 - Mỗi bản phải có trong `get-kernel-list` và **phải ghi trọng số**: số nguyên từ 0 trở lên. Thêm bản mới mà không đặt tỉ lệ thì không lưu được.
 - **Trọng số 0**: bản vẫn nằm trong danh sách, nên gói có bản đó vẫn tạo lại được (nếu nhân đã tải), nhưng profile mới không bao giờ nhận bản này.
 - Bản có trọng số lớn hơn 0 phải **đã tải về**.
@@ -75,7 +90,7 @@ Sổ `data/kernel-ledger.jsonl` có khóa thì giữ tỉ lệ đúng như trên
   - Thiếu `browser_kernel_config` thì CLI tự điền `latest`, đổi nhân của profile.
   - Schema của CLI chặn số 155–157.
   - `ua_auto` thì lệnh update của API từ chối: "browser_kernel_config->version value error, value must be one of ua_auto or latest or 157 or 156 … or 92". Lệnh create thì vẫn nhận `ua_auto`.
-  - Muốn chép số nhiễu thì dùng `writeNoiseSeeds`. Muốn đổi trường khác của fingerprint thì tạo lại profile.
+  - Muốn chép số nhiễu thì dùng `writeNoiseSeeds`, client hints thì `writeClientHints`. Muốn đổi trường khác của fingerprint thì tạo lại profile.
   - Sửa tên, ghi chú, nhóm, proxy hay cookie vẫn chạy như cũ.
 - Kiểm nhân đã tải bằng `get-kernel-list` (lưu tạm 10 phút, chưa thấy thì hỏi lại một lần). Lớp bọc không tự tải nhân. `get-kernel-list` có thể trả một bản hai lần (đo 2026-11-15: Chrome 152 có hai dòng). `chromeKernels()` trả nguyên như vậy, nên muốn hiển thị thì tự lọc trùng.
 - **Profile TEST được nhận diện bằng tên bắt đầu đúng chữ hoa `TEST`** (có phân biệt hoa thường). Cách này có chủ ý: email thật viết thường kiểu `testuser@…` thì không bị coi là TEST, nên vẫn được ghi vào sổ đếm và vẫn bị chặn khi tạo không proxy. Profile thử phải đặt tên với tiền tố viết hoa `TEST`; dashboard đã làm vậy.
@@ -95,7 +110,7 @@ Bản chính khớp ở cả ba. **Số build trong `fullVersionList` có thể 
 Mỗi profile có bốn số nguyên quyết định nhiễu: `canvas_id`, `webgl_image_id`, `audio_id`, `client_rects_id`. API không trả bốn số này. Phiên "Canvas/WebGL/audio noise" đã tìm ra cách đọc và cách ghi (đo 2026-11-15).
 
 - **Đọc (`readNoiseSeeds`)**: AdsPower truyền fingerprint cho trình duyệt qua tham số khởi động `--extended-parameters`. Đó là base64 của một JSON, viết bằng bảng chữ cái đã hoán vị. Hàm đọc dòng lệnh của tiến trình `SunBrowser.exe` chính của profile (Win32_Process qua PowerShell), giải mã, rồi **chỉ trả bốn số**. JSON đó còn chứa user và password của proxy ở dạng chữ thường, nên dòng lệnh và JSON không bao giờ được in, trả về hay lưu lại.
-- **Ghi (`writeNoiseSeeds`)**: CLI `ads` bỏ các trường `fingerprint_config` mà nó không biết, còn `create-browser` nhận bốn trường này rồi bỏ qua. Vì vậy phải tạo profile trước, rồi ghi bằng `POST /api/v2/browser-profile/update`, gọi **thẳng** Local API. Đây là **ngoại lệ duy nhất** của luật "không tự viết client HTTP": chủ dự án duyệt 2026-11-15 (trả lời trực tiếp ở phiên API), và đã ghi trong `CLAUDE.md`. Lệnh vẫn đi qua hàng đợi giới hạn tốc độ. Key gửi trong header `Authorization`, chỉ tới `127.0.0.1`. Thân lệnh chỉ gồm `profile_id` và bốn số, không có `browser_kernel_config`, nên nhân và UA giữ nguyên.
+- **Ghi (`writeNoiseSeeds`)**: CLI `ads` bỏ các trường `fingerprint_config` mà nó không biết, còn `create-browser` nhận bốn trường này rồi bỏ qua. Vì vậy phải tạo profile trước, rồi ghi bằng `POST /api/v2/browser-profile/update`, gọi **thẳng** Local API. Đây là ngoại lệ của luật "không tự viết client HTTP": chủ dự án duyệt 2026-11-15 (trả lời trực tiếp ở phiên API), và đã ghi trong `CLAUDE.md`. Ngoại lệ gồm bốn số nhiễu, `client_hints` (mục dưới) và ba trường ngôn ngữ (`language`/`language_switch`/`page_language_switch`, mục "Ngôn ngữ"); cả ba đi qua cùng một hàm nội bộ `#directFingerprintUpdate` (keyed theo tài khoản của instance). Lệnh vẫn đi qua hàng đợi giới hạn tốc độ. Key gửi trong header `Authorization`, chỉ tới `127.0.0.1`. Thân lệnh chỉ gồm `profile_id` và bốn số, không có `browser_kernel_config`, nên nhân và UA giữ nguyên.
 - **AdsPower còn đặt fingerprint vào file trong thư mục dữ liệu.** Đo 2026-11-15 (Chrome 156, profile TEST, chỉ đọc tên khóa, kích thước và tên file, không đọc nội dung):
   - `--extended-parameters` có 28 khóa. Năm khóa trong đó là đường dẫn tới file mà AdsPower ghi vào thư mục dữ liệu của profile mỗi lần mở:
     - `WebGLFP` → `<hex32>_Other` (255 byte);
@@ -141,6 +156,52 @@ Một hash "**có khác**" nghĩa là C khác S, tức số nhiễu có tác d�
 - `client_rects_id` có thể **âm** (đã gặp −938 và −2894), nên hàm ghi nhận số nguyên có dấu.
 - Chưa đo: Chrome 155 ở chế độ hiện cửa sổ, máy khác.
 
+## Client hints (uaData: platformVersion, architecture…)
+
+`navigator.userAgentData.getHighEntropyValues()` của profile lấy từ `fingerprint_config.client_hints`. API không trả trường này, CLI `ads` bỏ nó. Không ghi thì profile dựng lại có `platformVersion` khác gốc.
+
+- **Ghi (`writeClientHints(id, hints)`)**: cùng đường gọi thẳng `POST /api/v2/browser-profile/update` như số nhiễu (chủ dự án thêm `client_hints` vào ngoại lệ 2026-11-15, đã ghi trong `CLAUDE.md`). Thân lệnh chỉ gồm `profile_id` và `fingerprint_config.client_hints`. Có hiệu lực từ lần mở sau.
+- `hints` gồm các khóa `platform`, `platform_version`, `architecture`, `model`, `mobile` (`'0'`/`'1'`), `wow64` (`'0'`/`'1'`), `bitness`, đều là chuỗi. `true`/`false` và số 32/64 được đổi sang chuỗi. Khóa `undefined`/`null` bị bỏ; khóa lạ bị từ chối (kể cả `ua_full_version`: phiên noise đo thấy không có tác dụng).
+- **Năm khóa bắt buộc**: `platform`, `platform_version`, `architecture`, `model`, `mobile` (`REQUIRED_CLIENT_HINTS`). Thiếu khóa nào thì API trả "client_hints must have <khóa> field"; hàm từ chối trước, nêu hết các khóa thiếu. Chỉ `wow64` và `bitness` được bỏ. Chuỗi rỗng được nhận cho `model`, `architecture`, `bitness`.
+- **Ghi là thay cả bộ, không gộp**: khóa không gửi không giữ giá trị lần ghi trước. Vì vậy luôn gửi đủ bảy khóa khi có.
+- `clientHintsFromUaData(uaData)` đổi `uaData` mà probe đo được (object hoặc chuỗi JSON) sang đầu vào của `writeClientHints`.
+- **Probe đo thêm `wow64`** (2026-11-15). Gói làm trước ngày này có `uaData` thiếu `wow64`: ghi thì bỏ `wow64` (API nhận), còn khi đối chiếu, chuỗi `uaData` của profile dựng lại có thêm khóa `wow64` mà gốc không có.
+- Đọc từ máy: không làm. `uaData` của gốc đã có trong số đo fingerprint của gói. File `StaticConfig` trong thư mục dữ liệu có chứa client hints, nhưng cũng chứa user/password proxy và khóa ở dạng rõ.
+
+**Đo 2026-11-15** (`npm run ads:hints`, Chrome 157, ẩn, một profile TEST qua proxy thử 13, xong thì xóa):
+
+| Bước | Ghi | Trang thấy (platform / platform_version / architecture / model / mobile / wow64 / bitness) | UA, fullVersionList, số nhiễu |
+|---|---|---|---|
+| A | (chưa ghi) | Windows / 15.0.0 / x86 / "" / 0 / 0 / 64 | — |
+| B | đủ 7 khóa, đổi 6 khóa | Windows / **19.0.0** / **arm** / **TestModel** / **1** / **1** / **32**: cả 7 khóa đúng như ghi | không đổi |
+| C | chỉ 5 khóa bắt buộc, platform_version 17.0.0 | Windows / **17.0.0** / arm / TestModel / 1 / **0** / **64** | không đổi |
+| D | đủ 7 khóa = giá trị của A | toàn bộ chuỗi `uaData` (gồm brands, fullVersionList) **bằng A** | không đổi |
+
+- Bước C: `wow64` và `bitness` không gửi thì về `0` / `64`, trùng giá trị của A, nên chưa phân biệt được đó là mặc định hay giá trị ban đầu của profile.
+- Dò khóa bắt buộc (cùng ngày, Chrome 157, chỉ gọi API, không mở): thiếu `platform`, `platform_version`, `architecture`, `model` hay `mobile` thì bị từ chối; thiếu `wow64` hay `bitness` thì nhận.
+- Phiên noise đo trước đó (Chrome 156, ẩn): ghi `platform_version` 15.0.0 và 19.0.0 thì trang thấy đúng.
+- Chưa đo: Chrome 155; hiện cửa sổ; máy khác; dựng lại từ gói thật (phiên noise sẽ chạy nghiệm thu 155/156/157).
+
+## Ngôn ngữ (`fr-FR` leak)
+
+`navigator.languages` của profile lấy từ `fingerprint_config.language` (mảng), `language_switch` và `page_language_switch`. CLI `ads` **bỏ ba trường này lúc create** (đo 2026-12-01), nên profile Windows mới tạo qua proxy VN bị AdsPower chèn `fr-FR`.
+
+- **Ghi (`writeLanguages(id, { language, language_switch, page_language_switch })`)**: cùng đường gọi thẳng `POST /api/v2/browser-profile/update` như số nhiễu và client hints (chủ dự án thêm ba trường ngôn ngữ vào ngoại lệ 2026-12-01, đã ghi trong `CLAUDE.md`). Thân lệnh chỉ gồm `profile_id` và các trường ngôn ngữ đã cho, không có `browser_kernel_config`, nên nhân và UA giữ nguyên. Có hiệu lực từ lần mở sau.
+- **Khóa đúng là `language`** (số ít), giá trị là **mảng** `["vi-VN","vi","en-US","en"]`; gửi `languages` (số nhiều) bị API bỏ qua (đo 2026-12-01). `language_switch` / `page_language_switch` là chuỗi `"0"`/`"1"` (`true`/`false` được đổi sang chuỗi). Trường `undefined`/`null` bị bỏ; khóa lạ bị từ chối; rỗng thì ném lỗi. Mảng `language` phải là tag BCP-47 hợp lệ, bỏ trùng, tối đa 20 tag. Code: `languagesForWrite` trong `languages.js`.
+- `language_switch: '1'` = khớp ngôn ngữ theo IP (AdsPower chèn `fr-FR`). Đặt `language_switch: '0'` cùng một danh sách cố định để thay bằng danh sách sạch.
+
+**Đo 2026-12-01** (`npm run ads:lang`, Chrome 155, ẩn, một profile TEST qua proxy VN, xong thì xóa; PASS):
+
+| Bước | Ghi | `navigator.languages` | `fr-*`? |
+|---|---|---|---|
+| A | (mặc định sau create, CLI bỏ trường ngôn ngữ) | `vi-VN,vi,fr-FR,fr,en-US,en` | **có** |
+| B | `language_switch: '1'` (khớp theo IP) | `vi-VN,vi,fr-FR,fr,en-US,en` | **có** |
+| C | `language: ['vi-VN','vi','en-US','en']`, `language_switch: '0'`, `page_language_switch: '1'` | `vi-VN,vi,en-US,en` | **không** |
+
+- `fr-FR` lộ **ngay ở mặc định** (A), không chỉ khi `language_switch:'1'`: tức AdsPower bật khớp-theo-IP sẵn. Danh sách cố định với `language_switch:'0'` (C) xóa sạch.
+- Ghi `language` **không đụng** nhân/UA: Chrome major vẫn 155, `platform` vẫn `Win32`.
+- Chưa đo: Chrome 156/157; hiện cửa sổ; proxy nước khác; profile thật; header `Accept-Language` (probe chỉ đọc `navigator.languages`).
+
 ## Cách gọi
 
 ```js
@@ -170,6 +231,11 @@ await ads.withProfile(id, async ({ ws }) => { /* ... */ });
 | `updateProfile(id, fields)` | `update-browser` | dữ liệu API; có `fingerprint_config` thì ném lỗi `UPDATE_FINGERPRINT_UNSUPPORTED` |
 | `readNoiseSeeds(id, { open? })` | `get-browser-active` + đọc tiến trình | `{ canvas_id, webgl_image_id, audio_id, client_rects_id }`, mỗi trường là số hoặc `null`; profile phải đang mở trên máy này, trừ khi truyền `open: true` (khi đó mở ẩn, đọc, rồi đóng). Chỉ chạy trên Windows |
 | `writeNoiseSeeds(id, seeds)` | **gọi thẳng** `POST /api/v2/browser-profile/update` | dữ liệu API; chỉ gửi bốn số nhiễu (trường `null` thì bỏ qua), không gửi gì khác; có hiệu lực từ lần mở sau |
+| `writeClientHints(id, hints)` | **gọi thẳng** `POST /api/v2/browser-profile/update` | dữ liệu API; chỉ gửi `client_hints`. Bắt buộc `platform`, `platform_version`, `architecture`, `model`, `mobile`; `wow64`, `bitness` được bỏ. Ghi là thay cả bộ. Có hiệu lực từ lần mở sau |
+| `writeLanguages(id, { language, language_switch, page_language_switch })` | **gọi thẳng** `POST /api/v2/browser-profile/update` | dữ liệu API; chỉ gửi ba trường ngôn ngữ (xem mục "Ngôn ngữ"). `language` là mảng tag; `language_switch`/`page_language_switch` là `"0"`/`"1"`. Sửa rò rỉ `fr-FR`. Có hiệu lực từ lần mở sau |
+| `assertAccount(account)` | `get-opened-browser` (keyed) | ném lỗi nếu `account` (`'real'`/`'test'`) **không** phải tài khoản đang đăng nhập (hoặc key rỗng). Mỗi create/delete tự gọi trước khi đổi gì |
+| `activeAccount()` | `get-opened-browser` (keyed) | `'real'` / `'test'` / `null`: thử lần lượt key thật rồi key TEST, tài khoản nào đáp code 0 |
+| `clientHintsFromUaData(uaData)` | (không gọi API) | đầu vào cho `writeClientHints` từ `uaData` của probe |
 | `getKernelSettings()` | — (đọc file) | `{ versions: [{ version, weight }], updated_at, is_default }` |
 | `saveKernelSettings({ versions })` | `get-kernel-list` | danh sách đã lưu; sai thì ném `KernelVersionError` có `.code` |
 | `kernelQuotaStatus()` | — (đọc file) | `{ versions, counted, used, share, chances }`: `counted` là số profile mới đã ghi sổ từ lần lưu danh sách gần nhất; `used` là số theo từng bản; `share` là tỉ lệ đặt (0..1); `chances` là xác suất của từng bản ở lần bốc tiếp theo (0..1), chỉ liệt kê bản có thể ra. Không còn `next`, vì bản chỉ biết lúc tạo |
@@ -185,13 +251,18 @@ await ads.withProfile(id, async ({ ws }) => { /* ... */ });
 | `getProfileConfig(id)` | list + UA | `{ profile, fingerprint_config, user_proxy_config, ua }`; trường nào API không trả thì là `null` |
 | `deleteProfiles(ids, { retire? })` | list + `delete-browser` | profile vào thùng rác 30 ngày. **Luật 1**: không có `retire` thì chỉ xóa profile tên bắt đầu bằng `TEST-` (gặp id khác hoặc không tìm thấy thì từ chối cả lô). `retire: { bundleFile }` chỉ dành cho luồng retire (`src/session/lifecycle.js`): đúng một id, và lớp bọc tự kiểm file gói nằm trong `data/bundles/`, là gói của chính profile đó, chưa từng dùng để xóa (chưa có `deleted_at`), và có thư mục sao lưu dữ liệu trên đĩa. Từ chối thì ném lỗi `err.code = 'DELETE_REFUSED'` trước khi xóa |
 | `deleteTestProfiles(ids)` | list + `delete-browser` | chỉ xóa profile có tên bắt đầu bằng `TEST-auto-xoa-duoc`, gặp profile khác thì từ chối cả lô (`DELETE_REFUSED`) |
-| `call(command, params)` | bất kỳ | gọi thẳng một lệnh `ads` qua hàng đợi |
+| `call(command, params, { account? })` | bất kỳ | gọi thẳng một lệnh `ads` qua hàng đợi, với key của `account` (mặc định tài khoản của instance) |
 
 Lỗi API ném ra `AdsCliError`, với `err.apiMessage` là thông điệp gốc của AdsPower.
 
 **Ai đang dùng lớp bọc** (đổi chữ ký hàm nào thì báo phiên đó):
-- `src/session/`, `src/cli/` (phiên cookie): `getProfileConfig`, `getCookies`, `getUAString`, `createProfile` (đọc `chrome_version`, `kernel_pick`; CLI của họ báo lỗi khi `kernel_pick` khác `'named'`), `getKernelSettings().versions[].version`, `assertChromeKernelDownloaded`, `readNoiseSeeds`, `writeNoiseSeeds`, `deleteProfiles(…, { retire: { bundleFile } })` (lifecycle.js), `testProxy`, `withProfile`, `closeAndConfirm`, `deleteTestProfiles`, `PROJECT_ROOT`, `TEST_PREFIX`, `cdp.js`.
-- `src/ui/` (phiên giao diện, `npm run ui`, 127.0.0.1:8790): `status`, `listProfiles`, `listGroups`, `getProfile`, `call('get-opened-browser')` (đọc `list[].user_id`), `openProfile`, `closeAndConfirm`, `getActive`, `deleteTestProfiles` (nút xóa của dashboard chỉ dành cho profile TEST), `testProxy`, `createProfile` (không nêu bản, để lớp bọc bốc theo tỉ lệ), `getKernelSettings`, `saveKernelSettings`, `kernelQuotaStatus`, `chromeKernels`. Dashboard dùng một đối tượng `AdsPower` duy nhất, nên hàng đợi giới hạn tốc độ áp dụng cho nó.
+- `src/session/`, `src/cli/` (phiên cookie): `getProfileConfig`, `getCookies`, `getUAString`, `createProfile` (đọc `chrome_version`, `kernel_pick`; CLI của họ báo lỗi khi `kernel_pick` khác `'named'`), `getKernelSettings().versions[].version`, `assertChromeKernelDownloaded`, `readNoiseSeeds`, `writeNoiseSeeds`, `writeClientHints` (import.js), `clientHintsFromUaData` + `CLIENT_HINT_FIELDS` (fingerprint.js, import thẳng từ `client-hints.js`), `deleteProfiles(…, { retire: { bundleFile } })` (lifecycle.js), `testProxy`, `withProfile`, `closeAndConfirm`, `deleteTestProfiles`, `PROJECT_ROOT`, `TEST_PREFIX`, `cdp.js`.
+- `src/ui/` (phiên giao diện, `npm run ui`, 127.0.0.1:8790): `status`, `listProfiles`, `listGroups`, `getProfile`, `call('get-opened-browser')` (đọc `list[].user_id`), `openProfile`, `closeAndConfirm`, `getActive`, `deleteTestProfiles` (nút xóa của dashboard chỉ dành cho profile TEST), `testProxy`, `createProfile` (không nêu bản, để lớp bọc bốc theo tỉ lệ), `getKernelSettings`, `saveKernelSettings`, `kernelQuotaStatus`, `chromeKernels`, `REQUIRED_CLIENT_HINTS` (bundles.js: gói có đủ năm khóa thì dựng lại ghi được client hints), có hay không có `writeClientHints` (qua `canWriteClientHints`). Dashboard dùng một đối tượng `AdsPower` duy nhất, nên hàng đợi giới hạn tốc độ áp dụng cho nó.
+
+**Đổi 2026-12-01 (hai key, một cổng — xem mục "Hai tài khoản").** Tương thích ngược: các chữ ký cũ không đổi, chỉ thêm tùy chọn `{ account }` ở cuối (`call`, `listProfiles`, `chromeKernels`, `assertChromeKernelDownloaded`). Nhưng hành vi đổi theo tài khoản:
+- `new AdsPower()` nay mặc định dùng tài khoản của `ADS_DEFAULT_ACCOUNT` (hiện là `test`). Phiên giao diện (`src/ui`) tạo `new AdsPower()` nên **sẽ chạy trên tài khoản TEST** tới khi đổi `ADS_DEFAULT_ACCOUNT=real` và điền `ADS_API_KEY` thật. Muốn ép rõ thì `new AdsPower({ account: 'test' | 'real' })`.
+- `createProfile`, `deleteProfiles`, `deleteTestProfiles` nay tự gọi `assertAccount` trước khi đổi gì: nếu tài khoản cần (TEST cho `TEST`, thật cho còn lại) **không** phải tài khoản đang đăng nhập, hoặc key của nó rỗng, thì **ném lỗi rõ** trước khi tạo/xóa. Mỗi create/delete tốn thêm một lệnh keyed `get-opened-browser`.
+- Script `TEST-` (ads:noise/hints/kernels/smoke/e2e/lang) nên tạo instance `{ account: 'test' }` (ads:lang đã làm vậy) hoặc dựa vào `ADS_DEFAULT_ACCOUNT=test`.
 
 ## Những điều cần biết (đọc từ mã nguồn CLI và đo trên máy)
 
@@ -231,7 +302,7 @@ Lỗi API ném ra `AdsCliError`, với `err.apiMessage` là thông điệp gốc
 ## Tiện ích phụ
 
 - `cdp.js`: client CDP tối thiểu, dùng WebSocket có sẵn của Node 24. `evaluateInNewTab(ws, expr, { url })` mở tab mới, chờ trang tải xong, chạy JS, rồi đóng tab. Đủ để đọc dữ liệu trong trang. Thao tác thật (bấm, điền form) nên dùng Puppeteer hoặc Playwright.
-- `fingerprint-probe.js` (không bắt buộc; việc đo fingerprint trong trình duyệt thuộc phiên cookie, phiên đó dùng hay bỏ tùy ý): biểu thức `FINGERPRINT_PROBE` đọc những gì website thấy được: UA, userAgentData, ngôn ngữ, màn hình, múi giờ, và hash của canvas, webgl, webgl image, audio, font, clientRects, mediaDevices, voices. Chạy được qua Playwright `page.evaluate(FINGERPRINT_PROBE)` hoặc `evaluateInNewTab`. Nên đo trên trang https, vì `about:blank` không phải secure context nên sẽ thiếu userAgentData, deviceMemory và mediaDevices. Probe đã thử trên Edge headless (chưa thử trên AdsPower): hai lần đo trên cùng trình duyệt cho kết quả giống hệt.
+- `fingerprint-probe.js` (không bắt buộc; việc đo fingerprint trong trình duyệt thuộc phiên cookie, phiên đó dùng hay bỏ tùy ý): biểu thức `FINGERPRINT_PROBE` đọc những gì website thấy được: UA, userAgentData (kể cả `wow64` từ 2026-11-15), ngôn ngữ, màn hình, múi giờ, và hash của canvas, webgl, webgl image, audio, font, clientRects, mediaDevices, voices. Chạy được qua Playwright `page.evaluate(FINGERPRINT_PROBE)` hoặc `evaluateInNewTab`. Nên đo trên trang https, vì `about:blank` không phải secure context nên sẽ thiếu userAgentData, deviceMemory và mediaDevices. Probe đã thử trên Edge headless (chưa thử trên AdsPower): hai lần đo trên cùng trình duyệt cho kết quả giống hệt.
 
 ## Scripts (`scripts/`)
 
@@ -242,7 +313,9 @@ Lỗi API ném ra `AdsCliError`, với `err.apiMessage` là thông điệp gốc
 | `npm run ads:e2e -- [--bulk=300]` | chạy đầu-cuối luồng chuyển profile của phiên cookie (`src/cli` export → xóa → import → verify) trên profile TEST, so cookie qua từng chặng và so fingerprint nguồn với bản dựng lại. Báo cáo không chứa giá trị cookie, lưu ở `out/` |
 | `npm run ads:kernels -- [--versions=155,156]` | với mỗi bản trong danh sách nhân: tạo 1 profile TEST (nêu bản, không ghi sổ đếm), mở ẩn qua proxy thử, kiểm UA, `fullVersionList`, CDP và `Last Version` cùng bản, rồi xóa. Báo cáo lưu ở `out/` |
 | `npm run ads:quota -- [--runs=10,20] [--trials=10000] [--mix=157:5,156:3,155:2]` | không gọi API, không tạo profile, không đụng sổ thật: mô phỏng cách bốc bản cho profile mới (danh sách đã lưu, hoặc `--mix`). In một dãy ví dụ, rồi chạy lặp `--trials` lần để kiểm: số đếm khớp đúng khi tỉ lệ nhân số profile ra số nguyên, không lúc nào lệch từ 2 profile trở lên, và thứ tự có thay đổi. Đo 2026-11-15: 10 profile ra 5/3/2 trong 100% số lần (421 thứ tự khác nhau), 20 profile ra 10/6/4 trong 100%, lệch lớn nhất 1,5 |
-| `npm run ads:noise -- [--version=157] [--show] [--probe-update]` | tạo 3 profile TEST cùng bản Chrome: S (nguồn), C (đối chứng), R (ghi số nhiễu của S). Mở từng cái để đọc số nhiễu và hash canvas / ảnh WebGL / audio / clientRects. Với mỗi hash, báo nó có khác giữa các profile không (C so với S) và có chép được không (R so với S). Xong thì xóa cả ba. `--probe-update` thử thêm `updateProfile` với `fingerprint_config`. Báo cáo lưu ở `out/` |
+| `npm run ads:noise -- [--version=155] [--show] [--probe-update]` | tạo 3 profile TEST cùng bản Chrome: S (nguồn), C (đối chứng), R (ghi số nhiễu của S). Mở từng cái để đọc số nhiễu và hash canvas / ảnh WebGL / audio / clientRects. Với mỗi hash, báo nó có khác giữa các profile không (C so với S) và có chép được không (R so với S). Xong thì xóa cả ba. `--probe-update` thử thêm `updateProfile` với `fingerprint_config`. Báo cáo lưu ở `out/` |
+| `npm run ads:hints -- [--version=155] [--show]` | một profile TEST, bốn lần mở: A đo `uaData` gốc; B ghi đủ 7 khóa (đổi 6) và kiểm từng khóa; C ghi 5 khóa bắt buộc, ghi nhận `wow64`/`bitness` thành gì; D ghi lại giá trị A và kiểm cả chuỗi `uaData` bằng A. Lần nào cũng kiểm UA, fullVersionList, số nhiễu không đổi. Xong thì xóa. Báo cáo lưu ở `out/` |
+| `npm run ads:lang -- [--version=155] [--show]` | một profile TEST (tài khoản TEST, proxy VN), ba lần mở: A đo `navigator.languages` mặc định; B ghi `language_switch:'1'` (khớp theo IP) → đo lại; C ghi danh sách sạch `['vi-VN','vi','en-US','en']` + `language_switch:'0'` → đo lại. PASS khi C đúng danh sách và không còn `fr-*`, UA/nhân không đổi. Xong thì xóa. Báo cáo lưu ở `out/` |
 | `npm run ads:fields -- [profile_id]` | chỉ đọc: liệt kê trường API trả về cho một profile (tên và kiểu, không in giá trị), và cho biết trường nào của `fingerprint_config` đọc lại được, trường nào chỉ ghi được |
 
 ## Kết quả chạy đầu-cuối (2026-11-14, `npm run ads:e2e`, chỉ profile TEST, không proxy; chạy trước khi có luật proxy, nay script dùng `ADS_TEST_PROXY_IDS`)

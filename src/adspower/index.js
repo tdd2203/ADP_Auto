@@ -13,8 +13,12 @@ import {
   readKernelSettings, writeKernelSettings, validateKernelVersions, readLedgerVersions, appendLedger, withFileLock,
 } from './kernel-settings.js';
 import { readSeedsFromProcess, seedsForWrite } from './noise.js';
+import { clientHintsForWrite } from './client-hints.js';
+import { languagesForWrite, LANGUAGE_FIELDS } from './languages.js';
 
 export { AdsCliError, KernelVersionError };
+export { clientHintsFromUaData, CLIENT_HINT_FIELDS, REQUIRED_CLIENT_HINTS } from './client-hints.js';
+export { LANGUAGE_FIELDS } from './languages.js';
 export { PROJECT_ROOT } from './config.js';
 export { chromeMajorOfUA, requestedChromeVersion } from './kernel.js';
 export { DEFAULT_KERNEL_VERSIONS } from './kernel-settings.js';
@@ -60,20 +64,40 @@ function checkRetireBundle(ids, retire) {
 }
 
 export class AdsPower {
-  /** @param {Partial<ReturnType<typeof loadConfig>>} [options] */
+  /** @param {Partial<ReturnType<typeof loadConfig>> & {account?:'real'|'test'}} [options] */
   constructor(options = {}) {
     this.cfg = loadConfig(options);
+    // Which account un-classified calls use: 'real' (ADS_API_KEY) by default, 'test' (ADS_TEST_API_KEY)
+    // when asked for (option `account`, or ADS_DEFAULT_ACCOUNT=test). createProfile/delete pick their
+    // own account from the operation and override this.
+    this.account = this.cfg.defaultAccount;
     this.schedule = createLimiter(this.cfg);
   }
 
-  /** Run any `ads` command through the rate-limited queue. Returns parsed JSON (or text). */
-  async call(command, params) {
-    if (!this.cfg.apiKey && command !== 'check-status') {
-      throw new Error('ADS_API_KEY is empty. Copy .env.example to .env and fill in the AdsPower API key.');
+  /**
+   * The API key for an account, or a clear error naming the env var when it is empty.
+   * @param {'real'|'test'} account
+   */
+  #keyFor(account) {
+    const key = account === 'test' ? this.cfg.testApiKey : this.cfg.apiKey;
+    if (!key) {
+      const env = account === 'test' ? 'ADS_TEST_API_KEY' : 'ADS_API_KEY';
+      throw new Error(`${env} is empty: this operation needs the ${account === 'test' ? 'TEST' : 'real'} AdsPower account key. Set ${env} in .env.`);
     }
+    return key;
+  }
+
+  /**
+   * Run any `ads` command through the rate-limited queue, keyed for `account`. Returns parsed JSON (or text).
+   * @param {'real'|'test'} [options.account] defaults to this.account (the instance default)
+   */
+  async call(command, params, { account = this.account } = {}) {
+    // check-status needs no key (it only pings the Local API); everything else is keyed per account.
+    const key = command === 'check-status' ? (this.cfg.apiKey || this.cfg.testApiKey || '') : this.#keyFor(account);
+    const cfg = key === this.cfg.apiKey ? this.cfg : { ...this.cfg, apiKey: key };
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this.schedule(SLOW_COMMANDS.has(command), () => runCli(this.cfg, command, params));
+        return await this.schedule(SLOW_COMMANDS.has(command), () => runCli(cfg, command, params));
       } catch (err) {
         if (attempt < 2 && err instanceof AdsCliError && RATE_LIMIT_MSG.test(err.apiMessage)) {
           await sleep(1500 * (attempt + 1));
@@ -81,6 +105,50 @@ export class AdsPower {
         }
         throw err;
       }
+    }
+  }
+
+  // ---- account (two keys, one port) -----------------------------------------
+
+  /**
+   * Which AdsPower account is logged in right now, by trying a keyed call with each key in turn.
+   * Two accounts share the Local API port; only one is logged in at a time, and the other account's
+   * key returns "API Key mismatch" (memory two-api-keys-same-port).
+   * @returns {Promise<'real'|'test'|null>} null when neither key answers (API down, both empty, ...)
+   */
+  async activeAccount() {
+    for (const account of ['real', 'test']) {
+      const key = account === 'test' ? this.cfg.testApiKey : this.cfg.apiKey;
+      if (!key) continue;
+      if (await this.#accountKeyWorks(account)) return account;
+    }
+    return null;
+  }
+
+  /**
+   * Throw unless `account` is the one logged into AdsPower. A keyed probe is expected to return code 0;
+   * "API Key mismatch" means the other account is active (or the key is wrong). Called before any mutate.
+   * @param {'real'|'test'} account
+   */
+  async assertAccount(account) {
+    this.#keyFor(account); // empty key -> clear error naming the env var
+    if (await this.#accountKeyWorks(account)) return account;
+    const env = account === 'test' ? 'ADS_TEST_API_KEY' : 'ADS_API_KEY';
+    throw new Error(
+      `AdsPower account mismatch: this operation needs the ${account === 'test' ? 'TEST' : 'real'} account ` +
+      `(${env}), but that key is not the one logged into AdsPower right now (API Key mismatch). ` +
+      `Switch to the ${account === 'test' ? 'TEST' : 'real'} account in AdsPower, then retry.`,
+    );
+  }
+
+  /** One lightweight keyed call (get-opened-browser); true on code 0, false on "API Key mismatch". */
+  async #accountKeyWorks(account) {
+    try {
+      await this.call('get-opened-browser', undefined, { account });
+      return true;
+    } catch (err) {
+      if (err instanceof AdsCliError && /api[- ]?key mismatch|不匹配/i.test(err.apiMessage)) return false;
+      throw err; // a different failure (API down, bad request) is not an account answer
     }
   }
 
@@ -103,11 +171,11 @@ export class AdsPower {
    * All profiles matching the filters, across every page (200 per page).
    * @param {object} [filters] group_id, name, name_filter, tag_ids, profile_id[], profile_no[], sort_type, sort_order
    */
-  async listProfiles(filters = {}) {
+  async listProfiles(filters = {}, { account } = {}) {
     const limit = 200;
     const all = [];
     for (let page = 1; ; page++) {
-      const data = await this.call('get-browser-list', { ...filters, page, limit });
+      const data = await this.call('get-browser-list', { ...filters, page, limit }, { account });
       const list = data?.list ?? [];
       all.push(...list);
       const totalPages = Number(data?.total_pages ?? 0);
@@ -151,7 +219,7 @@ export class AdsPower {
    *   It must be in the kernel list and downloaded; otherwise this throws (rule 7: stop and ask).
    *   Not counted in the quota.
    * - Nothing named (new profile): the version is drawn at random following the shares of the
-   *   kernel list (default 157:156:155 = 5:3:2 = 50/30/20 %), never more than about 1.5 profiles
+   *   kernel list (default: 155 only, 156 and 157 at weight 0), never more than about 1.5 profiles
    *   off its share (see shareStatus in kernel.js). The created profile is recorded in the ledger,
    *   under a lock shared by every process, so the shares hold across callers. TEST* profiles get
    *   a draw too but are not counted.
@@ -176,14 +244,19 @@ export class AdsPower {
     const fp = body.fingerprint_config ?? {};
     const requested = requestedChromeVersion(fp);
 
+    // TEST profiles go to the TEST account, real profiles to the real account. Confirm that account is
+    // the one logged into AdsPower before creating anything (two keys share the port, one active).
+    const account = isTest ? 'test' : 'real';
+    await this.assertAccount(account);
+
     const create = async (version, source) => {
       const settings = readKernelSettings(this.cfg.kernelSettingsFile);
       body.fingerprint_config = pinChromeVersion(fp, version, settings.versions.map((v) => v.version), source);
       // Audio noise on unless the caller says otherwise (owner, 2026-11-15). Without audio: '1'
       // AdsPower passes no audio seed and every profile has the same audio hash (measured).
       if (body.fingerprint_config.audio === undefined) body.fingerprint_config.audio = '1';
-      await this.assertChromeKernelDownloaded(version);
-      return this.call('create-browser', body);
+      await this.assertChromeKernelDownloaded(version, { account });
+      return this.call('create-browser', body, { account });
     };
 
     if (requested.version) {
@@ -210,7 +283,7 @@ export class AdsPower {
   // ---- kernel list (rule 7) -------------------------------------------------
 
   /**
-   * The kernel list with weights. Defaults (157:5, 156:3, 155:2) until saved once.
+   * The kernel list with weights. Defaults (155:1, 156:0, 157:0) until saved once.
    * @returns {{versions:{version:string, weight:number}[], updated_at:string|null, is_default:boolean}}
    */
   getKernelSettings() {
@@ -218,11 +291,12 @@ export class AdsPower {
   }
 
   /**
-   * Save the kernel list. Every version must be offered by get-kernel-list AND downloaded, with a
-   * whole-number weight above 0; a version without a weight is not allowed, leave it out instead.
+   * Save the kernel list. Every version must be offered by get-kernel-list and have a whole-number
+   * weight, 0 or more (0 = never given to a new profile). A weight above 0 needs a downloaded kernel.
+   * At least one weight must be above 0.
    * Saving a different list restarts the quota count.
    * @param {{versions:{version:string, weight:number}[]}} settings
-   * @throws {KernelVersionError} .code EMPTY | BAD_VERSION | DUPLICATE | BAD_WEIGHT | NOT_LISTED | NOT_DOWNLOADED, .version
+   * @throws {KernelVersionError} .code EMPTY | BAD_VERSION | DUPLICATE | BAD_WEIGHT | ZERO_TOTAL | NOT_LISTED | NOT_DOWNLOADED, .version
    */
   async saveKernelSettings({ versions } = {}) {
     const clean = validateKernelVersions(versions, await this.chromeKernels({ refresh: true }));
@@ -247,18 +321,19 @@ export class AdsPower {
    * get-kernel-list for Chrome, cached for 10 minutes.
    * @returns {Promise<{kernel_type:string, kernel:string, is_downloaded:boolean}[]>}
    */
-  async chromeKernels({ refresh = false } = {}) {
+  async chromeKernels({ refresh = false, account } = {}) {
     if (refresh || !this.kernelCache || Date.now() - this.kernelCache.at > KERNEL_LIST_TTL_MS) {
-      const data = await this.call('get-kernel-list', { kernel_type: 'Chrome' });
+      // The kernel list is per-machine (same for either account), so the cache is shared.
+      const data = await this.call('get-kernel-list', { kernel_type: 'Chrome' }, { account });
       this.kernelCache = { at: Date.now(), list: data?.list ?? [] };
     }
     return this.kernelCache.list;
   }
 
   /** Throws when AdsPower has not downloaded Chrome `version`. Never downloads it. */
-  async assertChromeKernelDownloaded(version) {
-    if (isChromeDownloaded(await this.chromeKernels(), version)) return;
-    if (isChromeDownloaded(await this.chromeKernels({ refresh: true }), version)) return;
+  async assertChromeKernelDownloaded(version, { account } = {}) {
+    if (isChromeDownloaded(await this.chromeKernels({ account }), version)) return;
+    if (isChromeDownloaded(await this.chromeKernels({ refresh: true, account }), version)) return;
     throw new KernelVersionError(
       `Chrome kernel ${version} is not downloaded in AdsPower (get-kernel-list). Download it in AdsPower first; this tool does not download kernels.`,
       { code: 'NOT_DOWNLOADED', version },
@@ -286,12 +361,13 @@ export class AdsPower {
    *   - the CLI schema rejects "155".."157" (accepts up to 144);
    *   - "ua_auto" is rejected by the update endpoint ("browser_kernel_config->version value error"),
    *     although create accepts it.
-   * Noise seeds: use writeNoiseSeeds. Anything else in fingerprint_config: recreate the profile.
+   * Noise seeds: use writeNoiseSeeds. Client hints: writeClientHints. Anything else in
+   * fingerprint_config: recreate the profile.
    */
   async updateProfile(profileId, fields = {}) {
     if (fields.fingerprint_config) {
       throw new KernelVersionError(
-        'updateProfile: fingerprint_config cannot be updated safely through the ads CLI (kernel would become "latest" or the API refuses ua_auto). Use writeNoiseSeeds for noise seeds; recreate the profile for other fingerprint fields.',
+        'updateProfile: fingerprint_config cannot be updated safely through the ads CLI (kernel would become "latest" or the API refuses ua_auto). Use writeNoiseSeeds for noise seeds, writeClientHints for client hints; recreate the profile for other fingerprint fields.',
         { code: 'UPDATE_FINGERPRINT_UNSUPPORTED' },
       );
     }
@@ -311,25 +387,29 @@ export class AdsPower {
   async deleteProfiles(profileIds, { retire } = {}) {
     const ids = [].concat(profileIds);
     if (!ids.length) throw refuseDelete('no profile id given');
+    // retire deletes a real profile -> real account; a plain TEST- delete -> TEST account.
+    const account = retire ? 'real' : 'test';
+    await this.assertAccount(account);
     if (retire) {
       checkRetireBundle(ids, retire);
-      return this.call('delete-browser', { profile_id: ids });
+      return this.call('delete-browser', { profile_id: ids }, { account });
     }
-    const found = await this.listProfiles({ profile_id: ids });
+    const found = await this.listProfiles({ profile_id: ids }, { account });
     const bad = ids.filter((id) => !found.some((p) => p.profile_id === id && String(p.name).startsWith('TEST-')));
     if (bad.length) {
       throw refuseDelete(`not TEST- profiles (or not found): ${bad.join(', ')}. Real profiles are deleted only through retire (rule 1).`);
     }
-    return this.call('delete-browser', { profile_id: ids });
+    return this.call('delete-browser', { profile_id: ids }, { account });
   }
 
   /** Delete only profiles whose current name starts with TEST_PREFIX. Throws before deleting anything otherwise. */
   async deleteTestProfiles(profileIds) {
     const ids = [].concat(profileIds);
-    const found = await this.listProfiles({ profile_id: ids });
+    await this.assertAccount('test');
+    const found = await this.listProfiles({ profile_id: ids }, { account: 'test' });
     const bad = ids.filter((id) => !found.some((p) => p.profile_id === id && String(p.name).startsWith(TEST_PREFIX)));
     if (bad.length) throw refuseDelete(`not test profiles (or not found): ${bad.join(', ')}`);
-    return this.call('delete-browser', { profile_id: ids });
+    return this.call('delete-browser', { profile_id: ids }, { account: 'test' });
   }
 
   // ---- open / close ---------------------------------------------------------
@@ -450,8 +530,8 @@ export class AdsPower {
 
   /**
    * Write the four noise seeds of a profile (e.g. the source's, onto the profile recreated from it).
-   * The ONLY call that bypasses the `ads` CLI (owner-approved exception, CLAUDE.md): the CLI drops
-   * these fields, and create-browser ignores them, so create first, then call this.
+   * One of the two calls that bypass the `ads` CLI (owner-approved exception, CLAUDE.md): the CLI
+   * drops these fields, and create-browser ignores them, so create first, then call this.
    * Sends POST /api/v2/browser-profile/update with { profile_id, fingerprint_config: { <seeds> } }
    * and nothing else (no browser_kernel_config: kernel and UA stay as they are). Goes through the
    * same rate-limit queue. Takes effect at the next open.
@@ -461,14 +541,62 @@ export class AdsPower {
    * @returns {Promise<object>} API data
    */
   async writeNoiseSeeds(profileId, seeds) {
-    if (!this.cfg.apiKey) throw new Error('ADS_API_KEY is empty. Copy .env.example to .env and fill in the AdsPower API key.');
-    const body = { profile_id: profileId, fingerprint_config: seedsForWrite(seeds) };
-    const command = 'POST /api/v2/browser-profile/update (noise seeds)';
+    return this.#directFingerprintUpdate(profileId, seedsForWrite(seeds), 'noise seeds');
+  }
+
+  /**
+   * Write the client hints (navigator.userAgentData high-entropy values) of a profile, e.g. the
+   * source's onto the profile recreated from it, so uaData.platformVersion matches.
+   * The other call that bypasses the `ads` CLI (owner-approved exception, CLAUDE.md): the CLI drops
+   * fingerprint_config.client_hints. Sends POST /api/v2/browser-profile/update with
+   * { profile_id, fingerprint_config: { client_hints: { <given fields> } } } and nothing else.
+   * Same rate-limit queue. Takes effect at the next open.
+   * Turn a probe's uaData into this input with clientHintsFromUaData.
+   * @param {string} profileId
+   * @param {{platform?:string, platform_version?:string, architecture?:string, model?:string,
+   *          mobile?:'0'|'1', wow64?:'0'|'1', bitness?:string}} hints
+   *        strings; undefined/null fields are left out; unknown fields and an empty set are refused
+   * @returns {Promise<object>} API data
+   */
+  async writeClientHints(profileId, hints) {
+    return this.#directFingerprintUpdate(profileId, { client_hints: clientHintsForWrite(hints) }, 'client hints');
+  }
+
+  /**
+   * Write the language settings of a profile: fingerprint_config.language (the navigator.languages
+   * list), language_switch and page_language_switch. Third owner-approved call that bypasses the `ads`
+   * CLI (CLAUDE.md, 2026-12-01): the CLI drops these fields at create, so a fresh Windows profile over a
+   * VN proxy with language_switch:'1' leaks fr-FR ("vi-VN,vi,fr-FR,fr,en-US,en"). Write an explicit list
+   * with language_switch:'0' to replace it, e.g.
+   *   writeLanguages(id, { language: ['vi-VN','vi','en-US','en'], language_switch: '0', page_language_switch: '1' })
+   * Sends POST /api/v2/browser-profile/update with { profile_id, fingerprint_config: { <given fields> } }
+   * and nothing else (no browser_kernel_config: kernel and UA stay). Same rate-limit queue. Takes effect
+   * at the next open. The field key is `language` (singular) holding an array; `languages` is ignored.
+   * @param {string} profileId
+   * @param {{language?:string[], language_switch?:'0'|'1', page_language_switch?:'0'|'1'}} fields
+   *        null/undefined fields are left out; unknown fields and an empty set are refused
+   * @returns {Promise<object>} API data
+   */
+  async writeLanguages(profileId, fields) {
+    return this.#directFingerprintUpdate(profileId, languagesForWrite(fields), 'languages');
+  }
+
+  /**
+   * The direct Local API update behind writeNoiseSeeds / writeClientHints / writeLanguages. Never logs
+   * the key. Keyed for `account` (defaults to this.account), so TEST-account writes use ADS_TEST_API_KEY.
+   */
+  async #directFingerprintUpdate(profileId, fingerprintConfig, what, { account = this.account } = {}) {
+    const key = this.#keyFor(account);
+    if (typeof profileId !== 'string' || !/^[A-Za-z0-9]+$/.test(profileId)) {
+      throw new Error(`${what}: profile id must be letters and digits, got ${JSON.stringify(profileId)}`);
+    }
+    const body = { profile_id: profileId, fingerprint_config: fingerprintConfig };
+    const command = `POST /api/v2/browser-profile/update (${what})`;
     for (let attempt = 0; ; attempt++) {
       const res = await this.schedule(false, async () => {
         const r = await fetch(`http://127.0.0.1:${this.cfg.port}/api/v2/browser-profile/update`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.cfg.apiKey}` },
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
           body: JSON.stringify(body),
           signal: AbortSignal.timeout(this.cfg.timeoutMs),
         });

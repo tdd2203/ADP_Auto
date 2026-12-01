@@ -11,7 +11,11 @@ import { evaluateInNewTab } from '../adspower/cdp.js';
 import { EmailClient } from '../refresh/email-client.js';
 import { CancelledError } from './jobs.js';
 
-const OPEN = { ip_tab: '0', proxy_detection: '0', last_opened_tabs: '0' };
+// proxy_detection '1' keeps AdsPower's start page (start.adspower.net, shows the exit IP / proxy) as
+// the first tab, so the owner can see the proxy is in use. Measured 2026-12-01 on a TEST- profile,
+// hidden: proxy_detection '0' is what turns the first tab into about:blank; ip_tab and
+// last_opened_tabs do not. The site check runs in its own new tab and leaves the first tab alone.
+const OPEN = { proxy_detection: '1', last_opened_tabs: '0' };
 
 let mailClient;
 let mailError = null;

@@ -3,7 +3,7 @@ import { TEST_PREFIX } from '../adspower/index.js';
 import { toImportCookies, parseExportedCookies } from './cookies.js';
 import { validateBundle } from './bundle.js';
 import { kernelCheck, allowedKernels, proxyProblem } from './export.js';
-import { canCopySeeds, writeSeeds } from './fingerprint.js';
+import { canCopySeeds, writeSeeds, canWriteClientHints, clientHintsForBundle } from './fingerprint.js';
 
 /**
  * Rule 7 (CLAUDE.md): kernel for a profile recreated from this bundle = the source's own version, or throw.
@@ -41,7 +41,8 @@ export function audioModeForSeeds(seeds) {
  *                                   and uses a test proxy (ads.testProxy()) instead of the source's proxy
  * @param {string} [options.name]   default: the source profile's name
  * @param {string} [options.groupId] default: the source profile's group
- * @returns {Promise<{profile_id:string, profile_no:string, name:string, cookieCount:number, cookieCheck:object}>}
+ * @returns {Promise<{profile_id:string, profile_no:string, name:string, noiseSeeds:object|null, clientHints:object|null, cookieCount:number, cookieCheck:object}>}
+ *   clientHints: null (bundle has no uaData), or {written:true, fields} / {written:false, error}.
  */
 export async function importBundle(ads, bundle, options = {}) {
   validateBundle(bundle);
@@ -95,12 +96,30 @@ export async function importBundle(ads, bundle, options = {}) {
       noiseSeeds = { written: false, error: err.message };
     }
   }
+  // Client hints (uaData: platformVersion, architecture...): without them a pinned UA gives the UA's
+  // platformVersion (noise session, 2026-11-15). Written after create like the seeds. Unlike the seeds, a
+  // wrapper without the writer does not stop the recreate: the result says they were not written.
+  const hints = clientHintsForBundle(bundle);
+  let clientHints = null;
+  if (hints) {
+    if (!canWriteClientHints(ads)) {
+      clientHints = { written: false, error: 'the wrapper has no writeClientHints yet' };
+    } else {
+      try {
+        await ads.writeClientHints(created.profile_id, hints);
+        clientHints = { written: true, fields: Object.keys(hints) };
+      } catch (err) {
+        clientHints = { written: false, error: err.message };
+      }
+    }
+  }
   const cookieCheck = await checkStoredCookies(ads, created.profile_id, cookies);
   return {
     profile_id: created.profile_id, profile_no: created.profile_no, name,
     kernel: created.chrome_version ?? kernel.version,
     kernel_pick: created.kernel_pick ?? null, // 'named' expected: a recreate never takes the new-profile quota
     noiseSeeds,
+    clientHints,
     cookieCount: cookies.length, cookieCheck,
   };
 }

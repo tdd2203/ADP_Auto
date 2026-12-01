@@ -10,15 +10,16 @@
 //   canvas, webgl image and audio hashes match the source. Reading/writing is the wrapper's job
 //   (API session); readSeeds/writeSeeds below are the only places that call it. Without seeds in the
 //   bundle these values may differ, as before.
-// - userAgentData.platformVersion (e.g. 13.4.1) has no fingerprint_config field; with a fixed `ua`
-//   AdsPower derives it from the UA string (10.15.7) and ignores random_ua. The API session measured
-//   the alternative (no `ua`, random_ua {ua_version:["157"], ua_system_version:["Mac OS X 13"]}):
-//   platformVersion becomes 13.x with a random minor and the Chrome build is random too, and
-//   ua_version only takes a major version. We keep the fixed `ua` (exact UA string and Chrome build);
-//   only the recycle-bin restore gives an exact platformVersion.
+// - userAgentData: with a fixed `ua` AdsPower derives platformVersion from the UA string (Windows: 10.0.0
+//   even when the source showed 15.0.0) and ignores random_ua. The noise session measured 2026-11-15 (TEST,
+//   Chrome 156, hidden, one pair): writing fingerprint_config.client_hints {platform, platform_version,
+//   architecture, model, mobile, wow64, bitness} taken from the source's measured uaData, after create,
+//   makes the whole uaData of the new profile equal to the source. clientHintsFromMeasurement builds it;
+//   the write is the wrapper's job (ads.writeClientHints, API session).
 // - hardware_concurrency only accepts default/2/4/6/8/16/32 in the CLI schema.
 import { evaluateInNewTab } from '../adspower/cdp.js';
 import { FINGERPRINT_PROBE } from '../adspower/fingerprint-probe.js';
+import { clientHintsFromUaData, CLIENT_HINT_FIELDS, REQUIRED_CLIENT_HINTS } from '../adspower/client-hints.js';
 
 const PROBE_URL = 'https://example.com/'; // neutral https page: secure context, touches no account
 const CPU_VALUES = ['2', '4', '6', '8', '16', '32'];
@@ -82,18 +83,78 @@ export function emptySeeds(seeds) {
   return seeds ? SEED_KEYS.filter((k) => seeds[k] === null) : [];
 }
 
+// ---- client hints (uaData) -------------------------------------------------------------------
+
+/** true when the wrapper can write client hints into a profile. */
+export function canWriteClientHints(ads) {
+  return typeof ads.writeClientHints === 'function';
+}
+
+/**
+ * fingerprint_config.client_hints for a recreated profile, from the source's measured uaData. Pure.
+ * The mapping is the wrapper's (clientHintsFromUaData, API session): booleans become '1' / '0', model
+ * may be ''. Fields the probe did not return are left out and named in `missing` (wow64 in bundles
+ * measured before the probe asked for it). The API needs platform, platform_version, architecture,
+ * model and mobile (REQUIRED_CLIENT_HINTS); writeClientHints refuses a set without them.
+ * @param {object} fp result of probeFingerprint
+ * @returns {{hints: object|null, missing: string[]}}
+ */
+export function clientHintsFromMeasurement(fp) {
+  let hints = null;
+  try {
+    hints = clientHintsFromUaData(fp?.uaData);
+  } catch {
+    hints = null; // uaData missing or "ERR: ..." from the probe
+  }
+  const all = Object.keys(CLIENT_HINT_FIELDS);
+  if (!hints || !Object.keys(hints).length) return { hints: null, missing: all };
+  return { hints, missing: all.filter((k) => !(k in hints)) };
+}
+
+/**
+ * uaData equality, key by key over what the SOURCE measured: a key the source's probe did not record
+ * (wow64 before the probe asked for it) is not compared. Returns the skipped keys.
+ */
+function compareUaData(a, b) {
+  let x;
+  let y;
+  try {
+    x = JSON.parse(a);
+    y = JSON.parse(b);
+  } catch {
+    return { same: JSON.stringify(a ?? null) === JSON.stringify(b ?? null), skipped: [] };
+  }
+  if (!x || !y || typeof x !== 'object' || typeof y !== 'object') return { same: JSON.stringify(x) === JSON.stringify(y), skipped: [] };
+  const skipped = Object.keys(y).filter((k) => !(k in x));
+  const same = Object.keys(x).every((k) => JSON.stringify(x[k]) === JSON.stringify(y[k]));
+  return { same, skipped };
+}
+
+/** true when `hints` has every field the API requires (writeClientHints refuses the set otherwise). */
+export function clientHintsComplete(hints) {
+  return Boolean(hints) && REQUIRED_CLIENT_HINTS.every((k) => typeof hints[k] === 'string');
+}
+
+/** Client hints to write for this bundle: the ones saved at export, else derived from its measurement. */
+export function clientHintsForBundle(bundle) {
+  if (bundle?.fingerprint?.client_hints) return bundle.fingerprint.client_hints;
+  const measured = bundle?.fingerprint?.measured;
+  return measured ? clientHintsFromMeasurement(measured).hints : null;
+}
+
 /**
  * fingerprint_config fields that reproduce what was measured, plus the list of things that cannot be reproduced.
  * @param {object} fp result of probeFingerprint
  * @param {object} [options]
  * @param {boolean} [options.noiseSeeds] the bundle also carries the source's noise seeds
- * @returns {{config: object, gaps: string[]}}
+ * @returns {{config: object, clientHints: object|null, gaps: string[]}}
  */
 export function configFromMeasurement(fp, { noiseSeeds = false } = {}) {
   const config = {};
   // Per-profile values that MAY differ after a recreate (measured: #15 vs #18 differed in
   // canvas/webglImage/audio; TEST #35 vs #37 in canvas/webglImage/voices). Copying the noise seeds
-  // closes the first three; the speech voices list has no seed.
+  // closes the first three. The speech voices list has no writable field (noise session 2026-11-15: not
+  // through update in 5 shapes, not through create; AdsPower's server picks the voices per profile).
   const gaps = [
     ...(noiseSeeds ? [] : ['canvas noise seed', 'webgl image noise seed', 'audio noise seed']),
     'speech voices list',
@@ -117,13 +178,10 @@ export function configFromMeasurement(fp, { noiseSeeds = false } = {}) {
   if (MEMORY_VALUES.includes(mem)) config.device_memory = mem;
   else if (mem && mem !== 'null') gaps.push(`deviceMemory ${mem}`);
 
-  try {
-    const ua = JSON.parse(fp.uaData);
-    if (ua?.platformVersion) gaps.push(`uaData.platformVersion ${ua.platformVersion} (no API field; derived from UA)`);
-  } catch {
-    // uaData missing: nothing to report
-  }
-  return { config, gaps };
+  const { hints: clientHints, missing } = clientHintsFromMeasurement(fp);
+  if (!clientHints) gaps.push('uaData not measured: client hints (platformVersion...) will follow the UA');
+  else if (missing.length) gaps.push(`client hints not measured: ${missing.join(', ')} (AdsPower default)`);
+  return { config, clientHints, gaps };
 }
 
 // ---- compare a rebuilt profile with its source ---------------------------------------------
@@ -143,16 +201,20 @@ const MODE_DEPENDENT = ['screen', 'window', 'clientRects'];
  * Field-by-field comparison of two probe results. Pure.
  * @param {object} source  bundle.fingerprint.measured
  * @param {object} rebuilt probe result of the recreated / restored profile
- * @param {{seedsWritten?: boolean}} [options]
- * @returns {{sameMode:boolean, total:number, equal:string[], different:string[], unexpected:string[], notComparable:string[]}}
+ * @param {{seedsWritten?: boolean, hintsWritten?: boolean, weak?: object}} [options]
+ *   hintsWritten: client hints were written, so uaData must match too.
+ * @returns {{sameMode:boolean, total:number, equal:string[], different:string[], unexpected:string[], notComparable:string[], notMeasuredAtExport:string[]}}
  *   unexpected = fields that should match (copied, or seed-driven when seeds were written) but differ.
+ *   notMeasuredAtExport = uaData keys the rebuilt probe has and the source's did not (not compared).
  */
-export function compareFingerprints(source, rebuilt, { seedsWritten = false, weak = {} } = {}) {
+export function compareFingerprints(source, rebuilt, { seedsWritten = false, hintsWritten = false, weak = {} } = {}) {
   const fields = [...new Set([...Object.keys(source), ...Object.keys(rebuilt)])].filter((f) => f !== 'url' && f !== 'mode');
   const sameMode = (source.mode ?? null) === (rebuilt.mode ?? null);
   const notComparable = sameMode ? [] : MODE_DEPENDENT.filter((f) => fields.includes(f));
-  const expected = new Set([...COPIED_FIELDS, ...(seedsWritten ? NOISE_FIELDS : [])].filter((f) => !notComparable.includes(f)));
-  const same = (f) => JSON.stringify(source[f] ?? null) === JSON.stringify(rebuilt[f] ?? null);
+  const expected = new Set([...COPIED_FIELDS, ...(seedsWritten ? NOISE_FIELDS : []), ...(hintsWritten ? ['uaData'] : [])]
+    .filter((f) => !notComparable.includes(f)));
+  const ua = compareUaData(source.uaData, rebuilt.uaData);
+  const same = (f) => (f === 'uaData' ? ua.same : JSON.stringify(source[f] ?? null) === JSON.stringify(rebuilt[f] ?? null));
   return {
     sameMode,
     total: fields.length,
@@ -160,6 +222,7 @@ export function compareFingerprints(source, rebuilt, { seedsWritten = false, wea
     different: fields.filter((f) => !same(f)),
     unexpected: fields.filter((f) => expected.has(f) && !same(f)),
     notComparable,
+    notMeasuredAtExport: ua.skipped.map((k) => `uaData.${k}`),
     weak: Object.fromEntries(Object.entries({ ...WEAK_FIELDS, ...weak }).filter(([f]) => fields.includes(f))),
   };
 }
@@ -179,6 +242,8 @@ export function weakFieldsForSeeds(seeds) {
  * with the bundle. Refuses when the profile is already open.
  * @param {object} [options]
  * @param {boolean} [options.seedsWritten] default: the bundle carries noise seeds (importBundle writes them)
+ * @param {boolean} [options.hintsWritten] default: the bundle has a complete client hints set and the wrapper can write them
+ *   (pass restoreProfile's clientHints.written when you have it)
  */
 export async function compareWithBundle(ads, profileId, bundle, options = {}) {
   const source = bundle.fingerprint?.measured;
@@ -188,11 +253,13 @@ export async function compareWithBundle(ads, profileId, bundle, options = {}) {
   const rebuilt = await ads.withProfile(profileId, ({ ws }) => probeFingerprint(ws), { headless });
   rebuilt.mode = headless === '1' ? 'hidden' : 'visible';
   const seedsWritten = options.seedsWritten ?? Boolean(bundle.noise?.seeds);
+  const hintsWritten = options.hintsWritten ?? (clientHintsComplete(clientHintsForBundle(bundle)) && canWriteClientHints(ads));
   return {
     profile_id: profileId,
     source: bundle.source.profile_id,
     mode: rebuilt.mode,
     seedsWritten,
-    ...compareFingerprints(source, rebuilt, { seedsWritten, weak: weakFieldsForSeeds(bundle.noise?.seeds) }),
+    hintsWritten,
+    ...compareFingerprints(source, rebuilt, { seedsWritten, hintsWritten, weak: weakFieldsForSeeds(bundle.noise?.seeds) }),
   };
 }

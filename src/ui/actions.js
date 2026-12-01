@@ -82,11 +82,16 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
     return { failed };
   }
 
-  /** Run the fidelity check on `profileId` against a bundle; store the report; return [status, detail]. */
-  async function runFidelity(ctx, key, profileId, file) {
+  /**
+   * Run the fidelity check on `profileId` against a bundle; store the report; return [status, detail].
+   * hintsWritten: whether the recreate wrote the source's client hints (from restoreProfile). A later
+   * re-check reuses what the first report recorded; otherwise fidelityReport's default applies.
+   */
+  async function runFidelity(ctx, key, profileId, file, { hintsWritten } = {}) {
     const bundle = loadBundle(bundlePath(file));
     const report = await fidelityReport(ads, profileId, bundle, {
       bundleFile: file,
+      hintsWritten: hintsWritten ?? state.fidelity[profileId]?.hintsWritten ?? undefined,
       step: (s) => {
         ctx.update(key, 'checking', `Đối chiếu: ${FID_STEPS[s] ?? s}`);
         ctx.log(`Đối chiếu ${FID_STEPS[s] ?? s}`, { key });
@@ -96,6 +101,14 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
     persist();
     for (const r of report.rows.filter((x) => x.status === 'diff')) ctx.log(`Lệch: ${r.label}`, { key, level: 'warn' });
     return verdictLine(report);
+  }
+
+  /** A new profile that did not get the source's uaData (platformVersion follows the UA): say so. */
+  function logHints(ctx, key, res) {
+    const h = res.clientHints;
+    if (!h || h.written) return;
+    const notYet = /no writeClientHints/.test(h.error ?? '');
+    ctx.log(`Chưa chép được phiên bản hệ điều hành (platformVersion) của profile gốc: profile mới lấy theo UA${notYet ? '' : ` (${h.error})`}`, { key, level: notYet ? 'info' : 'warn' });
   }
 
   function requireSlots(n) {
@@ -157,7 +170,8 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
               return ctx.update(id, 'skipped', 'Đã mở sẵn');
             }
             ctx.update(id, 'opening');
-            await ads.openProfile(id, { headless: show ? '0' : '1' });
+            // proxy_detection '1': first tab stays AdsPower's start page (shows the proxy in use).
+            await ads.openProfile(id, { proxy_detection: '1', headless: show ? '0' : '1' });
             monitor.markOpen(id, true);
             ctx.update(id, 'done', show ? 'Đã mở (hiện cửa sổ)' : 'Đã mở (ẩn)');
           }),
@@ -256,6 +270,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
             ctx.update(f, 'working', 'tạo profile');
             const b = bundles.find((x) => x.file === f);
             const res = await importBundle(ads, loadBundle(b.path), { test, name: name || undefined, groupId: groupId || undefined });
+            logHints(ctx, f, res);
             const cc = res.cookieCheck;
             ctx.update(f, cc.ok ? 'done' : 'warn', `#${res.profile_no} ${res.name} · cookie ${cc.stored}/${cc.sent}${cc.ok ? '' : ` · thiếu ${cc.missing.length}, khác ${cc.valueDiff.length}`}`);
           });
@@ -303,6 +318,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
             }
             const how = { 'already-exists': 'Profile vẫn còn, không làm gì', 'recycle-bin': 'Lấy từ thùng rác', recreated: 'Tạo lại từ dữ liệu đã lưu' }[res.method] ?? res.method;
             ctx.log(`${how}: #${res.profile_no ?? '?'} ${res.name ?? ''}`, { key: f });
+            if (res.method === 'recreated') logHints(ctx, f, res);
             // A recreate gives a new profile id: move the email's link to it.
             const acc = store.byProfile(b.sourceId);
             if (acc && res.profile_id && res.profile_id !== b.sourceId) {
@@ -311,7 +327,9 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
             }
             monitor.tick({ full: true });
             if (verify && res.method !== 'already-exists') {
-              const [st, detail] = await runFidelity(ctx, f, res.profile_id, f);
+              const [st, detail] = await runFidelity(ctx, f, res.profile_id, f, {
+                hintsWritten: res.method === 'recreated' ? res.clientHints?.written === true : undefined,
+              });
               ctx.update(f, st, `${how} · ${detail}`);
             } else {
               const cc = res.cookieCheck;

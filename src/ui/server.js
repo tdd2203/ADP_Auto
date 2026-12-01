@@ -14,6 +14,7 @@ import crypto from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { AdsPower, TEST_PREFIX } from '../adspower/index.js';
+import { canWriteClientHints } from '../session/index.js';
 import { Hub } from './hub.js';
 import { JobManager, HttpError } from './jobs.js';
 import { Monitor } from './monitor.js';
@@ -99,7 +100,8 @@ function hello() {
     snapshot: monitor.snapshot(),
     jobs: jobs.list(),
     sites: knownSites(),
-    config: { mail: mailStatus().ok, testPrefix: TEST_PREFIX, headlessDefault: ads.cfg.headless, planLimit: PLAN_LIMIT, warnDays: WARN_DAYS },
+    // clientHints: a recreate can copy the source's uaData (platformVersion); see recreateDiffs in app.js
+    config: { mail: mailStatus().ok, testPrefix: TEST_PREFIX, headlessDefault: ads.cfg.headless, planLimit: PLAN_LIMIT, warnDays: WARN_DAYS, clientHints: canWriteClientHints(ads) },
   };
 }
 

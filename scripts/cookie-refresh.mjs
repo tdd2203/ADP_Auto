@@ -54,7 +54,9 @@ if (values.login && !values.email) {
 const site = values.site;
 const doLogin = values.login;
 const email = values.email;
-const OPEN = { ip_tab: '0', proxy_detection: '0', last_opened_tabs: '0' };
+// proxy_detection '1' keeps AdsPower's start page (start.adspower.net, shows the proxy in use) as the
+// first tab; '0' turns it into about:blank (measured 2026-12-01, TEST- profile, hidden).
+const OPEN = { proxy_detection: '1', last_opened_tabs: '0' };
 
 // ---- profile collection ---------------------------------------------------
 

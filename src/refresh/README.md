@@ -16,19 +16,19 @@ node scripts/cookie-refresh.mjs --site claude.ai --group "Tên nhóm"
 node scripts/cookie-refresh.mjs --site claude.ai --profile jXXXX --login --email me@domain.org
 ```
 
-Cờ: `--show` hiện cửa sổ (mặc định ẩn), `--dry` chỉ liệt kê profile. `--login` bắt buộc kèm `--email`. Mở profile với `ip_tab/proxy_detection/last_opened_tabs = 0`.
+Cờ: `--show` hiện cửa sổ (mặc định ẩn), `--dry` chỉ liệt kê profile. `--login` bắt buộc kèm `--email`. Mở profile với `proxy_detection = 1`, `last_opened_tabs = 0`: tab đầu giữ trang khởi động của AdsPower (`start.adspower.net`) để thấy proxy đang dùng; `proxy_detection = 0` làm tab đầu thành `about:blank` (đo 2026-12-01, profile thử, chạy ẩn).
 
 Mỗi profile: mở → vào trang kiểm đăng nhập → (nếu mất và có `--login`) đăng nhập lại → **luôn** `closeAndConfirm`. Kết thúc in bảng đếm theo trạng thái: `ok`, `unknown`, `logged-out`, `logged-in`, `login-failed`, `logged-out-no-handler`, `error`. Thoát mã 1 nếu có profile cần chú ý.
 
 > **claude.ai dùng hạn phiên tuyệt đối** (khoảng 1 tháng từ lúc đăng nhập); **vào trang không gia hạn** (đo 2026-11-15). Nên chặng 1 là để **xác nhận phiên còn sống**, không phải để kéo dài phiên. `sessionKey` chỉ đổi khi đăng nhập mới.
 
-## Lưu cookie theo `sessionKey` — `cookie-store.js`
+## Lưu toàn bộ cookie claude.ai — `cookie-store.js`
 
-Mỗi lần kiểm/đăng nhập, đọc cookie hiện tại qua CDP, so `sessionKey` của claude.ai với bản đã lưu; khác (hoặc lần đầu) thì ghi lại **ảnh chụp đầy đủ** cookie. Vì hạn phiên tuyệt đối, `sessionKey` đổi là dấu hiệu đã đăng nhập mới.
+Mỗi lần kiểm/đăng nhập, đọc cookie hiện tại qua CDP và **xuất toàn bộ cookie claude.ai** (chủ dự án tự quyết cách dùng). Đổi-mới phát hiện qua **chữ ký cookie phiên** — gồm `sessionKey` *và* `sessionKeyV3` (claude.ai cấp thêm từ ~11/2026) — nên không bỏ sót lần đăng nhập mới dù claude.ai dựa vào cookie nào; cookie xoay vòng (`__cf_bm`, `sessionBinding`…) không làm ghi lại thừa. Vì hạn phiên tuyệt đối, cookie phiên chỉ đổi khi đăng nhập mới.
 
-- Ảnh chụp: `data/cookies/<profile_id>.json` (git-ignored) — `profileId`, `savedAt`, `sessionKey`, `sessionKeyExpires`, `cookieCount`, `cookies`, và `email` nếu có.
-- Xuất text một dòng mỗi tài khoản: `data/cookies/sessions.txt`, dạng `email------sessionKey` (`SESSION_SEP = "------"`). `upsertSessionLine` chèn hoặc thay dòng theo email.
-- `syncSessionCookies` trả `{ status, sessionKey }` với `status`: `saved-new` · `updated` · `unchanged` · `no-session` (không thấy `sessionKey` = coi như đã đăng xuất).
+- Ảnh chụp: `data/cookies/<profile_id>.json` (git-ignored) — `profileId`, `savedAt`, `sessionKey`(+`Expires`), `sessionKeyV3`(+`Expires`), `sessionSignature`, `claudeCookieCount`, `cookieCount`, `cookies` (đủ mọi domain), và `email` nếu có.
+- Xuất text một dòng mỗi tài khoản: `data/cookies/sessions.txt`, dạng `email------<JSON mảng toàn bộ cookie claude.ai>` (`SESSION_SEP = "------"`). `upsertSessionLine` chèn/thay dòng theo tiền tố email.
+- `syncSessionCookies` trả `{ status, claudeCookieCount }` với `status`: `saved-new` · `updated` · `unchanged` · `no-session` (không thấy cookie claude.ai = coi như đã đăng xuất).
 
 ## Đăng nhập lại — `src/session/login.js`
 
@@ -49,7 +49,7 @@ Client mỏng cho API temp-mail `mail.magicskill.org` (Node 24, không dependenc
 
 | File | Việc |
 |---|---|
-| `cookie-store.js` | đọc cookie qua CDP; lưu ảnh chụp theo `sessionKey`; `sessions.txt` (`email------sessionKey`) |
+| `cookie-store.js` | đọc cookie qua CDP; lưu ảnh chụp đầy đủ (đổi-mới theo `sessionKey`/`sessionKeyV3`); `sessions.txt` (`email------<JSON cookie claude.ai>`) |
 | `email-client.js` | client API hộp thư tạm (`mail.magicskill.org`) |
 | `../session/login.js` | handler đăng nhập claude.ai: gõ email, chờ captcha tay, mở link xác minh |
 | `../../scripts/cookie-refresh.mjs` | chạy theo lịch: kiểm/làm mới, đăng nhập lại khi mất phiên |

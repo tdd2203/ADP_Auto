@@ -30,7 +30,7 @@ async function probe() {
   out.uaData = await safe(async () => {
     if (!navigator.userAgentData) return null;
     const v = await navigator.userAgentData.getHighEntropyValues([
-      'platform', 'platformVersion', 'architecture', 'bitness', 'model', 'fullVersionList',
+      'platform', 'platformVersion', 'architecture', 'bitness', 'model', 'fullVersionList', 'wow64',
     ]);
     return JSON.stringify(v);
   });
