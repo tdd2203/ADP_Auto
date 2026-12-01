@@ -1,8 +1,8 @@
 # src/browser/session — chuyển một profile sang profile mới (và lùi lại)
 
-Lấy toàn bộ dữ liệu giữ đăng nhập của một profile ra **bundle**, rồi dựng một profile **mới** chạy như profile cũ; hoặc xóa profile (retire) và đem lại sau (restore). Vùng này gồm `src/browser/session/` (trừ `login.js`) và CLI `src/cli/`.
+Lấy toàn bộ dữ liệu giữ đăng nhập của một profile ra **bundle**, rồi dựng một profile **mới** chạy như profile cũ; hoặc xóa profile (retire) và đem lại sau (restore). Vùng này gồm `src/browser/session/` và CLI `src/cli/`.
 
-> **Ranh giới vùng.** `src/tasks/claude/login.js` thuộc vùng *Tự động đăng nhập khi cookie hết hạn* (xem [../../tasks/claude/README.md](../../tasks/claude/README.md)), không thuộc vùng này, dù nằm chung thư mục.
+> **Ranh giới vùng.** `src/tasks/claude/login.js` thuộc vùng *Tự động đăng nhập khi cookie hết hạn* (xem [../../tasks/claude/README.md](../../tasks/claude/README.md)), không thuộc vùng này.
 >
 > *README này viết 2026-11-15 bằng cách đọc mã của vùng. Các mốc đo (2026-11-14, 2026-11-15) dẫn lại từ chú thích trong chính mã nguồn — do phiên giữ vùng đo; phiên viết README không chạy lại.*
 

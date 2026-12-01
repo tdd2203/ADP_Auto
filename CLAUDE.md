@@ -29,7 +29,7 @@ Chủ dự án duyệt 2026-12-01. Trình duyệt là nền chung; mỗi việc 
 | `src/tasks/<tên>/` | Mỗi việc một thư mục, cùng khuôn (`README.md`, code riêng). Hiện có `claude/`. |
 | `src/platform/` | Mọi khác biệt Windows / macOS (chưa tạo; `session/cache.js`, `session/recycle.js`, `adspower/noise.js` còn chứa phần riêng Windows). |
 | `src/ui/`, `src/cli/` | Dashboard và cửa vào dòng lệnh. |
-| `scripts/browser/`, `scripts/tasks/<tên>/`, `scripts/windows/`, `scripts/macos/` | Script theo cùng cách chia; `scripts/lib.mjs` dùng chung. |
+| `scripts/browser/`, `scripts/tasks/<tên>/`, `scripts/windows/`, `scripts/macos/` (chưa tạo) | Script theo cùng cách chia; `scripts/lib.mjs` dùng chung. |
 
 1. **Một chiều:** `tasks/*` gọi `browser/` và `platform/`, không ngược lại; các việc không gọi lẫn nhau.
 2. **Hệ điều hành chỉ rẽ nhánh trong `platform/`.**

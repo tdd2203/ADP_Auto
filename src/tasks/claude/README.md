@@ -1,6 +1,6 @@
 # src/tasks/claude — làm mới cookie và đăng nhập lại
 
-Mở từng profile theo lịch, vào trang để biết còn đăng nhập không; profile nào mất đăng nhập thì tự đăng nhập lại qua link xác minh trong email. Vùng này gồm `src/tasks/claude/` (`cookie-store.js`, `email-client.js`), `src/tasks/claude/login.js`, và script `scripts/tasks/claude/cookie-refresh.mjs`.
+Mở từng profile theo lịch, vào trang để biết còn đăng nhập không; profile nào mất đăng nhập thì tự đăng nhập lại qua link xác minh trong email. Vùng này gồm `src/tasks/claude/` (`login.js`, `cookie-store.js`, `email-client.js`) và script `scripts/tasks/claude/cookie-refresh.mjs`.
 
 > *README này viết 2026-11-15 bằng cách đọc mã của vùng. Mốc đo (2026-11-15) dẫn lại từ chú thích trong mã — do phiên giữ vùng đo; phiên viết README không chạy lại. Phần đăng nhập thật trên claude.ai qua hộp thư API thì chính mã cũng ghi là chưa chạy đủ.*
 
@@ -51,7 +51,7 @@ Client mỏng cho API temp-mail `mail.magicskill.org` (Node 24, không dependenc
 |---|---|
 | `cookie-store.js` | đọc cookie qua CDP; lưu ảnh chụp đầy đủ (đổi-mới theo `sessionKey`/`sessionKeyV3`); `sessions.txt` (`email------<JSON cookie claude.ai>`) |
 | `email-client.js` | client API hộp thư tạm (`mail.magicskill.org`) |
-| `../session/login.js` | handler đăng nhập claude.ai: gõ email, chờ captcha tay, mở link xác minh |
+| `login.js` | handler đăng nhập claude.ai: gõ email, chờ captcha tay, mở link xác minh |
 | `../../../scripts/tasks/claude/cookie-refresh.mjs` | chạy theo lịch: kiểm/làm mới, đăng nhập lại khi mất phiên |
 
 ## Bí mật và an toàn
@@ -63,4 +63,4 @@ Client mỏng cho API temp-mail `mail.magicskill.org` (Node 24, không dependenc
 ## Đã thử / chưa thử (theo chú thích trong mã)
 
 - **Đo 2026-11-15**: claude.ai dùng hạn phiên tuyệt đối, vào trang không gia hạn → nền tảng của cách lưu theo `sessionKey`.
-- **Chưa chạy đủ**: đăng nhập lại **thật** trên claude.ai qua hộp thư API cần một profile thật đang mất đăng nhập (xem mục "Chưa thử" trong [../ui/README.md](../../ui/README.md)). Captcha hình của claude.ai phải có người trực giải tay — không tự động được.
+- **Chưa chạy đủ**: đăng nhập lại **thật** trên claude.ai qua hộp thư API cần một profile thật đang mất đăng nhập (xem mục "Chưa thử" trong [../../ui/README.md](../../ui/README.md)). Captcha hình của claude.ai phải có người trực giải tay — không tự động được.
