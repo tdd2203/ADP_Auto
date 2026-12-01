@@ -192,7 +192,7 @@ test('import: the rebuilt profile is gated and reported; a failed source passes 
     assert.equal((await run({ verdict: 'pass', passed: 1, total: 1, fails: [] })).state.gate.new1.status, 'fail');
     const cleared = await run({ verdict: 'pass', passed: 1, total: 1, fails: [] }, { gate: { src1: { status: 'pass' } } });
     assert.match(cleared.remark, /^Restored from/, 'a source known to have passed is not marked by a stale remark');
-    assert.match(locked.last[2], /cổng kiểm đạt 21/21/, 'a locked rebuild still gets its gate report');
+    assert.match(locked.last[2], /cổng kiểm đạt 21\/21/, 'a locked rebuild still gets its gate report');
   } finally {
     fs.rmSync(target, { force: true });
   }
