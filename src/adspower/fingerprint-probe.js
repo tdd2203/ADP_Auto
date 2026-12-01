@@ -52,6 +52,29 @@ async function probe() {
   out.webdriver = navigator.webdriver;
   out.screen = [screen.width, screen.height, screen.availWidth, screen.availHeight, screen.colorDepth, devicePixelRatio].join(' ');
   out.window = [outerWidth, outerHeight, innerWidth, innerHeight].join(' '); // headless often shows outer = inner or 0
+  // Screen-coherence fields (the Windows verify gate's shown-window checks read these directly):
+  // CSS device-width/height (found by binary search on matchMedia) must equal screen.width/height,
+  // outer must fit inside avail, and dpr must be 1 — see screenLaunchArgs / screenCoherenceFails.
+  out.dpr = devicePixelRatio;
+  out.availW = screen.availWidth;
+  out.availH = screen.availHeight;
+  out.outerW = outerWidth;
+  out.outerH = outerHeight;
+  out.cssDevice = (() => {
+    const mm = (q) => window.matchMedia(q).matches;
+    const find = (prop) => {
+      let lo = 0;
+      let hi = 10000;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (mm(`(min-${prop}: ${mid}px)`)) lo = mid;
+        else hi = mid - 1;
+      }
+      return lo;
+    };
+    return [find('device-width'), find('device-height')];
+  })();
+  out.cssScreenMatch = out.cssDevice[0] === screen.width && out.cssDevice[1] === screen.height;
   out.plugins = navigator.plugins ? navigator.plugins.length : null;
   out.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   out.tzOffsetMin = new Date().getTimezoneOffset();

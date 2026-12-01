@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import {
   WINDOWS_PRESETS, CPU_VALUES, DEVICE_MEMORY, PRESET_FIELDS,
   LAPTOP_SCREENS, DESKTOP_SCREENS, screenPoolFor, pickScreenResolution,
-  pickPreset, generateHardwarePlan, applyHardwarePreset, languageFields, languagesForCountry, COUNTRY_LANGUAGES,
+  pickPreset, generateHardwarePlan, applyHardwarePreset, screenLaunchArgs, WINDOW_FRACTIONS,
+  languageFields, languagesForCountry, COUNTRY_LANGUAGES,
 } from './hardware-presets.js';
 
 // Deterministic PRNG (mulberry32) so the statistical test is reproducible.
@@ -44,14 +45,17 @@ test('presets span integrated and discrete GPUs and more than one core count', (
   assert.ok(vendors.has('Intel') && (vendors.has('NVIDIA') || vendors.has('AMD')), 'need integrated + discrete');
 });
 
-test('pickPreset lands in the right weight band for boundary randoms', () => {
-  // pool order & weights: office(3) iris(3) mid(2) high(1) amd(1); total 10.
-  assert.equal(pickPreset(WINDOWS_PRESETS, () => 0).key, 'office_intel_uhd');
-  assert.equal(pickPreset(WINDOWS_PRESETS, () => 0.35).key, 'mainstream_iris_xe'); // 3.5 -> band 3..6
-  assert.equal(pickPreset(WINDOWS_PRESETS, () => 0.65).key, 'mid_rtx_3060');       // 6.5 -> band 6..8
-  assert.equal(pickPreset(WINDOWS_PRESETS, () => 0.85).key, 'high_rtx_4070');      // 8.5 -> band 8..9
-  assert.equal(pickPreset(WINDOWS_PRESETS, () => 0.95).key, 'amd_rx_6600');        // 9.5 -> band 9..10
-  assert.equal(pickPreset(WINDOWS_PRESETS, () => 0.999999).key, 'amd_rx_6600');    // fallback branch
+test('pickPreset lands in the right weight band for boundary randoms (pool-agnostic)', () => {
+  const pool = WINDOWS_PRESETS.filter((p) => p.weight > 0);
+  const total = pool.reduce((s, p) => s + p.weight, 0);
+  let acc = 0;
+  for (const p of pool) {
+    const mid = (acc + p.weight / 2) / total; // random landing in the middle of this preset's band
+    assert.equal(pickPreset(WINDOWS_PRESETS, () => mid).key, p.key, `mid of ${p.key}`);
+    acc += p.weight;
+  }
+  assert.equal(pickPreset(WINDOWS_PRESETS, () => 0).key, pool[0].key);
+  assert.equal(pickPreset(WINDOWS_PRESETS, () => 0.999999).key, pool[pool.length - 1].key);
 });
 
 test('pickPreset never returns a weight-0 preset and throws when all are 0', () => {
@@ -181,6 +185,34 @@ test('generateHardwarePlan with a single weighted preset repeats (documented lim
   assert.ok(plan.every((p) => p.key === 'solo'));
 });
 
+test('screenLaunchArgs: force-scale-1 + a window strictly smaller than the screen (outer<=avail)', () => {
+  for (const res of ['1920_1080', '1366_768', '2560_1440', '1536_864']) {
+    const [W, H] = res.split('_').map(Number);
+    for (let i = 0; i < 40; i++) {
+      const args = screenLaunchArgs(res, mulberry32(i + 1));
+      assert.equal(args[0], '--force-device-scale-factor=1');
+      const m = /^--window-size=(\d+),(\d+)$/.exec(args[1]);
+      assert.ok(m, `bad window arg ${args[1]}`);
+      const w = Number(m[1]); const h = Number(m[2]);
+      assert.ok(w > 0 && w < W, `${res}: width ${w} not in (0,${W})`);
+      assert.ok(h > 0 && h < H, `${res}: height ${h} not in (0,${H})`);
+    }
+  }
+});
+
+test('screenLaunchArgs varies the window size across profiles', () => {
+  const seen = new Set();
+  for (let i = 0; i < 60; i++) seen.add(screenLaunchArgs('1920_1080', mulberry32(i * 13 + 1))[1]);
+  assert.ok(seen.size >= 2, 'window size should vary between profiles');
+  assert.ok(WINDOW_FRACTIONS.length >= 2);
+});
+
+test('screenLaunchArgs rejects a bad resolution', () => {
+  assert.throws(() => screenLaunchArgs('nope'), /bad screen_resolution/);
+  assert.throws(() => screenLaunchArgs(''), /bad screen_resolution/);
+  assert.throws(() => screenLaunchArgs(undefined), /bad screen_resolution/);
+});
+
 test('applyHardwarePreset fills missing fields and never mutates input', () => {
   const preset = WINDOWS_PRESETS[2];
   const fp = {};
@@ -190,7 +222,7 @@ test('applyHardwarePreset fills missing fields and never mutates input', () => {
 });
 
 test('applyHardwarePreset lets caller values win', () => {
-  const preset = WINDOWS_PRESETS.find((p) => p.key === 'high_rtx_4070');
+  const preset = WINDOWS_PRESETS.find((p) => p.key === 'desktop_rtx4070');
   const caller = {
     hardware_concurrency: '2',
     webgl_config: { unmasked_vendor: 'Google Inc. (Custom)', unmasked_renderer: 'ANGLE (Custom)' },

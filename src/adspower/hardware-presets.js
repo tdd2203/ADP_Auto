@@ -76,28 +76,40 @@ function makePreset(key, { label, weight, form, cores, vendor, model, hex }) {
  * GPU laptops), but every machine is internally consistent. Sum of weights is arbitrary.
  * @type {HardwarePreset[]}
  */
+// Owner 2026-12-01 ("thiết bị có thể tăng chất lượng lên, đừng đểu quá"): the fleet skews to strong,
+// current machines — no weak 4-core/old-iGPU specs. All GPUs are current-gen (NVIDIA 40-series /
+// AMD RX 7000), CPUs are 8 or 16 logical cores. NOTE device_memory stays '8': that is the W3C/Chromium
+// cap every browser reports (a 16/32 GB PC also reports 8), NOT a cheap spec — raising it would leak
+// the real machine, so RAM "quality" is bounded by the platform, not by this table.
 export const WINDOWS_PRESETS = [
-  // Integrated-GPU laptops: the commonest real machines, and the lower core counts live here.
-  makePreset('office_intel_uhd', {
-    label: 'Office laptop · Intel UHD Graphics 620', weight: 3, form: 'laptop', cores: '4',
-    vendor: 'Intel', model: 'Intel(R) UHD Graphics 620', hex: '00005917',
-  }),
-  makePreset('mainstream_iris_xe', {
-    label: 'Mainstream laptop · Intel Iris Xe Graphics', weight: 3, form: 'laptop', cores: '8',
+  // Modern thin-and-light laptop (integrated) — the floor of the fleet, still an 8-thread CPU.
+  makePreset('ultrabook_iris_xe', {
+    label: 'Ultrabook · Intel Iris Xe Graphics', weight: 2, form: 'laptop', cores: '8',
     vendor: 'Intel', model: 'Intel(R) Iris(R) Xe Graphics', hex: '00009A49',
   }),
-  // Discrete-GPU desktops.
-  makePreset('mid_rtx_3060', {
-    label: 'Mid gaming desktop · NVIDIA GeForce RTX 3060', weight: 2, form: 'desktop', cores: '8',
-    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 3060', hex: '00002503',
+  // Current gaming laptop (discrete).
+  makePreset('gaming_laptop_rtx4060', {
+    label: 'Gaming laptop · NVIDIA GeForce RTX 4060 Laptop GPU', weight: 2, form: 'laptop', cores: '16',
+    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4060 Laptop GPU', hex: '000028E0',
   }),
-  makePreset('high_rtx_4070', {
-    label: 'High-end desktop · NVIDIA GeForce RTX 4070', weight: 1, form: 'desktop', cores: '16',
+  // Mid-to-high current-gen desktops.
+  makePreset('desktop_rtx4060ti', {
+    label: 'Desktop · NVIDIA GeForce RTX 4060 Ti', weight: 3, form: 'desktop', cores: '16',
+    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4060 Ti', hex: '00002803',
+  }),
+  makePreset('desktop_rtx4070', {
+    label: 'Desktop · NVIDIA GeForce RTX 4070', weight: 3, form: 'desktop', cores: '16',
     vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4070', hex: '00002786',
   }),
-  makePreset('amd_rx_6600', {
-    label: 'AMD gaming desktop · Radeon RX 6600', weight: 1, form: 'desktop', cores: '8',
-    vendor: 'AMD', model: 'AMD Radeon RX 6600', hex: '000073FF',
+  makePreset('desktop_rtx4080', {
+    // High-end GPU -> high-end CPU: 32 logical cores (i9-13900K / Ryzen 9 7950X), not a mid 16, so the
+    // GPU and core count stay coherent (owner 2026-12-01: upgrade but keep the parameters consistent).
+    label: 'High-end desktop · NVIDIA GeForce RTX 4080', weight: 2, form: 'desktop', cores: '32',
+    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4080', hex: '00002704',
+  }),
+  makePreset('desktop_rx7800xt', {
+    label: 'AMD desktop · Radeon RX 7800 XT', weight: 2, form: 'desktop', cores: '16',
+    vendor: 'AMD', model: 'AMD Radeon RX 7800 XT', hex: '0000747E',
   }),
 ];
 
@@ -246,6 +258,40 @@ export function pickScreenResolution(preset, random = Math.random) {
     if (r < 0) return p.res;
   }
   return pool[pool.length - 1].res; // float rounding fallback
+}
+
+// ---- launch args for a SHOWN window (screen coherence) --------------------------------------
+//
+// Measured 2026-12-01 (TEST, Chrome 155, WINDOW SHOWN, host 2880x1800 @125%, screen_resolution
+// 1920_1080): opening shown at the host's 125% scale made JS screen (1536x864, dpr 1.25) disagree with
+// CSS device-width/height (1920x1080) and the outer window (1906x1073) was larger than the screen — three
+// detectable mismatches. Opening with --force-device-scale-factor=1 (dpr 1, so JS screen == CSS device ==
+// the pinned resolution) AND --window-size smaller than the avail area (outer <= avail) made everything
+// coherent; a 1.5 factor stayed mismatched, only 1 matched. Hidden windows are already coherent, so the
+// hidden verify gate does not see this — a SHOWN profile needs these args. The window size varies per
+// profile (a single shared size across profiles on one host would itself correlate them).
+
+/** Window-size fractions of the screen resolution; each keeps outer well under avail. Varied per profile. */
+export const WINDOW_FRACTIONS = [0.60, 0.66, 0.72, 0.78];
+
+/**
+ * Launch args that make a SHOWN window coherent for a profile pinned to `screenResolution`
+ * (AdsPower '<w>_<h>'): force device scale 1 (dpr 1, JS screen == CSS device) and a --window-size
+ * smaller than the screen (outer <= avail), drawn from WINDOW_FRACTIONS so it varies per profile. Pure
+ * apart from `random`. The width/height are always strictly below the screen, so outer <= avail holds.
+ * @param {string} screenResolution e.g. '1920_1080'
+ * @param {() => number} [random] float in [0,1); default Math.random
+ * @returns {string[]} ['--force-device-scale-factor=1', '--window-size=W,H']
+ */
+export function screenLaunchArgs(screenResolution, random = Math.random) {
+  const m = /^(\d{3,4})_(\d{3,4})$/.exec(String(screenResolution ?? ''));
+  if (!m) throw new Error(`screenLaunchArgs: bad screen_resolution ${JSON.stringify(screenResolution)} (want '<w>_<h>')`);
+  const W = Number(m[1]);
+  const H = Number(m[2]);
+  const frac = WINDOW_FRACTIONS[Math.min(WINDOW_FRACTIONS.length - 1, Math.floor(random() * WINDOW_FRACTIONS.length))];
+  const w = Math.round((W * frac) / 2) * 2;
+  const h = Math.round((H * frac) / 2) * 2;
+  return ['--force-device-scale-factor=1', `--window-size=${w},${h}`];
 }
 
 // ---- per-country language pin (opt-in) ------------------------------------------------------

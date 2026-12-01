@@ -48,6 +48,30 @@ export function probeChromeMajor(probe) {
 }
 
 /**
+ * Screen/display coherence checks for a SHOWN window (what a real user opens). Returns the failing
+ * checks (empty = coherent). Hidden windows are coherent by construction (headless has no host DPI
+ * scaling), so these only bite when a profile is opened shown — production use, or the --show
+ * measurement. The fix is screenLaunchArgs (hardware-presets.js): --force-device-scale-factor=1 +
+ * --window-size smaller than avail. Invariants measured 2026-12-01:
+ *   - CSS device-width/height === screen.width/height (probe.cssScreenMatch)
+ *   - devicePixelRatio === 1
+ *   - outer window fits inside the avail area (outerW<=availW, outerH<=availH)
+ * @param {object} probe FINGERPRINT_PROBE output (cssScreenMatch, dpr, availW/H, outerW/H, cssDevice)
+ * @returns {string[]}
+ */
+export function screenCoherenceFails(probe) {
+  const fails = [];
+  if (probe?.cssScreenMatch !== true) {
+    fails.push(`cssScreenMismatch(cssDevice=${JSON.stringify(probe?.cssDevice)} vs screen ${probe?.screen})`);
+  }
+  if (Number(probe?.dpr) !== 1) fails.push(`dpr=${probe?.dpr}!=1`);
+  if (Number(probe?.outerW) > Number(probe?.availW) || Number(probe?.outerH) > Number(probe?.availH)) {
+    fails.push(`outer(${probe?.outerW}x${probe?.outerH})>avail(${probe?.availW}x${probe?.availH})`);
+  }
+  return fails;
+}
+
+/**
  * Check one probed + seeded profile against its intended Windows preset. Pure (does NOT mutate `seen`).
  * The caller adds a PASSING profile's seeds to `seen` itself, so a failed-and-deleted profile never
  * reserves a seed value.
@@ -66,7 +90,7 @@ export function probeChromeMajor(probe) {
  */
 export function verifyWindowsProfile({
   probe, seeds, preset, chromeVersion, seen,
-  expectedArch = WINDOWS_ARCH, expectedBitness = WINDOWS_BITNESS,
+  expectedArch = WINDOWS_ARCH, expectedBitness = WINDOWS_BITNESS, headless = true,
 }) {
   const fails = [];
 
@@ -96,6 +120,10 @@ export function verifyWindowsProfile({
     if (seeds?.canvas_id != null && seen.canvas?.has(seeds.canvas_id)) fails.push(`duplicateCanvasSeed(${seeds.canvas_id})`);
     if (seeds?.audio_id != null && seen.audio?.has(seeds.audio_id)) fails.push(`duplicateAudioSeed(${seeds.audio_id})`);
   }
+
+  // Screen coherence only applies to a SHOWN window; hidden is coherent by construction (and its outer
+  // size can read 0). The launch args (screenLaunchArgs) are what make a shown window pass these.
+  if (!headless) fails.push(...screenCoherenceFails(probe));
 
   return { ok: fails.length === 0, fails };
 }

@@ -113,6 +113,27 @@ Bản chính khớp ở cả ba. **Số build trong `fullVersionList` có thể 
 - `deviceMemory` luôn ra `8`, `webgl vendor` luôn khớp (`Google Inc. (AMD/Intel/NVIDIA)`).
 - **Mã thiết bị (hex).** Hai chuỗi RTX 2070 / Arc 140T là do AdsPower sinh (đã đo, dùng lại được). Hex của 5 mẫu trên lấy từ cơ sở dữ liệu PCI công khai, **chưa đo riêng từ AdsPower trên máy này**; nhưng 4/5 mẫu đã qua đo ở trên, trình duyệt trả lại **nguyên văn** chuỗi ta đặt (kể cả AMD, định dạng ít chắc nhất). Chuỗi của RTX 4070 chưa bốc trúng khi đo nhưng dùng đúng định dạng và mã AD104 thật `0x2786`.
 
+### Nâng cấu hình máy (chủ dự án 2026-12-01: "thiết bị tăng chất lượng, đừng đểu quá")
+
+Pool preset đã nâng lên máy mạnh, hiện đại (bỏ máy 4 nhân UHD 620): GPU đời hiện tại (NVIDIA 40-series / AMD RX 7000), CPU 8–32 nhân, **GPU↔nhân ăn khớp** (RTX 4080 ghép 32 nhân i9/Ryzen 9; RTX 4060 Ti / 4070 / RX 7800 XT 16 nhân; gaming laptop RTX 4060 16 nhân; ultrabook Iris Xe 8 nhân). **`device_memory` vẫn `8`** — đây là **trần cứng của trình duyệt** (W3C/Chromium): máy 16/32 GB cũng chỉ báo 8, nâng quá 8 là lộ máy thật, nên RAM bị nền tảng chặn, KHÔNG phải "đểu". Device-id hex khớp model (từ CSDL PCI công khai; định dạng đã chứng minh, hex chưa đo riêng từ AdsPower). Chủ dự án nhắc "rà tính hợp lý, đừng vô lý": cổng verify tự ép — đo lại thấy `cores`/`renderer`/`device_memory` lệch preset là fail.
+
+### Màn hình ăn khớp khi HIỆN cửa sổ (launch args)
+
+Đo 2026-12-01 (TEST, Chrome 155, **HIỆN** cửa sổ, host 2880x1800 @125%): mở mặc định thì JS `screen` và CSS device-width lệch nhau, `outer > avail`, `dpr=1.25` — ba dấu vết (cổng verify chạy **ẩn** không thấy, vì ẩn luôn ăn khớp). Sửa: mỗi profile mới có preset màn hình được gắn 2 launch arg `--force-device-scale-factor=1` + `--window-size=<nhỏ hơn avail, đổi theo profile>` (`screenLaunchArgs`). AdsPower **lưu được** launch_args (đo: mở lại KHÔNG truyền vẫn áp dụng), nên `createProfile` lưu thẳng vào profile → mở từ GUI cũng ăn khớp; cũng trả `launch_args` trong kết quả cho ai mở shown qua API. Cổng verify thêm kiểm tra màn hình, **chỉ khi HIỆN**: CSS device == screen, outer <= avail, dpr == 1 (`screenCoherenceFails`, `verifyWindowsProfile({ headless:false })`).
+
+**Đo thật** (`npm run ads:screen`, HIỆN, 2 độ phân giải):
+
+| res | ca | dpr | JS screen | cssDevice | outer | avail | ăn khớp |
+|---|---|---|---|---|---|---|---|
+| 1920_1080 | mặc định (không args) | 1.25 | 1536x864 | 1920x1080 | 1906x1073 | 1536x832 | **KHÔNG** |
+| 1920_1080 | + launch args | 1 | 1920x1080 | 1920x1080 | 1136x640 | 1920x1040 | CÓ |
+| 1920_1080 | args ĐÃ LƯU (mở không truyền) | 1 | 1920x1080 | 1920x1080 | 1136x640 | 1920x1040 | CÓ |
+| 2560_1440 | mặc định | 1.25 | 2048x1152 | 2560x1440 | 2546x1433 | 2048x1120 | **KHÔNG** |
+| 2560_1440 | + launch args | 1 | 2560x1440 | 2560x1440 | 1980x1116 | 2560x1400 | CÓ |
+| 2560_1440 | args ĐÃ LƯU | 1 | 2560x1440 | 2560x1440 | 1980x1116 | 2560x1400 | CÓ |
+
+Giới hạn: "mở từ GUI AdsPower" chưa test trực tiếp (không mở GUI bằng API); ca "args đã lưu, mở không truyền → ăn khớp" là bằng chứng gián tiếp rằng GUI cũng áp dụng được.
+
 ### Language pin — bỏ `fr-FR` (chủ dự án duyệt 2026-12-01: "Fix fr-FR qua API")
 
 Đo 2026-12-01: `navigator.languages` trên proxy VN bị chèn `fr-FR,fr` (không khớp IP/múi giờ). `createProfile(params, { country: 'VN' })` (hoặc `{ languages: [...] }`) nay ghim một mảng ngôn ngữ sạch theo quốc gia, **tùy chọn, mặc định tắt**: không truyền `country`/`languages` thì các trường ngôn ngữ để nguyên như AdsPower (không đoán theo proxy).
@@ -328,6 +349,7 @@ Lỗi API ném ra `AdsCliError`, với `err.apiMessage` là thông điệp gốc
 | `npm run ads:fields -- [profile_id]` | chỉ đọc: liệt kê trường API trả về cho một profile (tên và kiểu, không in giá trị), và cho biết trường nào của `fingerprint_config` đọc lại được, trường nào chỉ ghi được |
 | `npm run ads:presets -- [--show] [--country=VN]` | đo preset phần cứng (nhân + WebGL renderer khớp preset đã bốc) và, với `--country`, language pin trước/sau (bỏ `fr-FR`). Tạo từng profile TEST một, probe, rồi xóa ngay (chỉ chiếm 1 chỗ một lúc). Không in IP/cookie |
 | `npm run ads:verify -- [--count=3] [--retries=3] [--show] [--keep] [--arch=x86] [--bitness=64]` | **cổng verify Windows**: lập kế hoạch `generateHardwarePlan` (chống trùng liền kề), tạo từng profile TEST (preset ép, Chrome 155, nhiễu BẬT, ẩn, proxy thử, không tab), probe qua CDP + đọc số nhiễu, chạy cổng verify (arch x86/64, nhân/RAM/renderer khớp, số nhiễu đủ và không trùng); fail thì xóa+tạo lại tới `--retries`. Thêm 1 profile đối chứng nhiễu-TẮT để lấy hash máy thật. In BẢNG đo, báo cáo ở `out/`. Tuần tự (chỉ cần 1 chỗ trống) |
+| `npm run ads:screen -- [--res=1920_1080,2560_1440]` | đo **màn hình ăn khớp khi HIỆN cửa sổ**: mỗi độ phân giải tạo 1 profile preset, mở shown 3 cách (mặc định / truyền `launch_args` / lưu vào profile rồi mở không truyền), kiểm CSS device==screen, outer<=avail, dpr==1. In bảng, báo cáo ở `out/`. TEST-, proxy thử |
 | `npm test` | `node --test`: kiểm thử đơn vị thuần (không cần AdsPower) cho bảng preset, bộ bốc, kế hoạch batch và cổng verify (`src/adspower/hardware-presets.test.js`, `fingerprint-verify.test.js`) — 36 test |
 
 ## Kết quả chạy đầu-cuối (2026-11-14, `npm run ads:e2e`, chỉ profile TEST, không proxy; chạy trước khi có luật proxy, nay script dùng `ADS_TEST_PROXY_IDS`)

@@ -13,13 +13,13 @@ import {
   readKernelSettings, writeKernelSettings, validateKernelVersions, readLedgerVersions, appendLedger, withFileLock,
 } from './kernel-settings.js';
 import { readSeedsFromProcess, seedsForWrite } from './noise.js';
-import { pickPreset, applyHardwarePreset, pickScreenResolution, languagesForCountry, languageFields } from './hardware-presets.js';
+import { pickPreset, applyHardwarePreset, pickScreenResolution, screenLaunchArgs, languagesForCountry, languageFields } from './hardware-presets.js';
 
 export { AdsCliError, KernelVersionError };
 export { PROJECT_ROOT } from './config.js';
 export { chromeMajorOfUA, requestedChromeVersion } from './kernel.js';
 export { DEFAULT_KERNEL_VERSIONS } from './kernel-settings.js';
-export { WINDOWS_PRESETS, pickPreset, generateHardwarePlan, applyHardwarePreset, languagesForCountry } from './hardware-presets.js';
+export { WINDOWS_PRESETS, pickPreset, generateHardwarePlan, applyHardwarePreset, pickScreenResolution, screenLaunchArgs, languagesForCountry } from './hardware-presets.js';
 
 /** Every profile created by our own tests starts with this name. Scripts refuse to delete anything else. */
 export const TEST_PREFIX = 'TEST-auto-xoa-duoc';
@@ -210,11 +210,16 @@ export class AdsPower {
    * webgl_image, client_rects and audio each default to '1' (caller value wins), so canvas / WebGL-image /
    * clientRects / audio carry a per-profile seed and do not expose the real machine's hashes. The
    * recreate-from-bundle path is untouched (it keeps the source's own noise config and seeds).
+   * NEW profiles also get SHOWN-window launch args (screenLaunchArgs): --force-device-scale-factor=1 +
+   * a per-profile --window-size smaller than the avail area, so a window opened shown reports coherent
+   * screen params (dpr 1, JS screen == CSS device, outer <= avail) instead of the host's 125%-scale
+   * mismatch. They are STORED on the profile (measured to persist and apply on a later open, GUI
+   * included) and also returned as `launch_args` for API callers that open shown.
    * @param {object} [options] { preset?:HardwarePreset, country?:string, languages?:string[], autoLanguageFromProxy?:boolean }
    *        preset: force one specific coherent machine (from generateHardwarePlan) instead of a random
    *        pickPreset draw — NEW profiles only. country/languages/autoLanguageFromProxy drive the
    *        clean-language pin (autoLanguageFromProxy defaults to true).
-   * @returns {Promise<{profile_id:string, profile_no:string, chrome_version:string, kernel_pick:'named'|'quota'|'quota-test', hardware_preset:string|null}>}
+   * @returns {Promise<{profile_id:string, profile_no:string, chrome_version:string, kernel_pick:'named'|'quota'|'quota-test', hardware_preset:string|null, screen_resolution:string|null, launch_args:string[]|null}>}
    */
   async createProfile(params = {}, options = {}) {
     const body = { group_id: '0', ...params };
@@ -235,6 +240,7 @@ export class AdsPower {
     // is named) keeps the source's exact hardware and is never touched here. Rule 7 is unaffected:
     // the preset never sets the kernel or UA.
     let hardwarePreset = null;
+    let screenLaunch = null; // launch args that keep a SHOWN window coherent (new profiles only)
     if (!requested.version) {
       // options.preset lets a batch planner (generateHardwarePlan) force one specific coherent machine
       // for this profile; without it one is drawn at random (pickPreset). Either way the GPU and CPU
@@ -244,6 +250,10 @@ export class AdsPower {
       // Pin a realistic screen resolution (per the preset's form factor) so a hidden-opened profile does
       // not report the 800x600 headless default. The `ads` CLI forwards screen_resolution (measured).
       if (fp.screen_resolution === undefined) fp.screen_resolution = pickScreenResolution(hardwarePreset);
+      // Launch args that make this profile COHERENT when opened as a SHOWN window (force device scale 1
+      // + a window smaller than the avail area, varied per profile). Returned so a shown open (API or
+      // the GUI) can apply them; a hidden open does not need them. See screenLaunchArgs.
+      screenLaunch = screenLaunchArgs(fp.screen_resolution);
       // WebRTC 'forward' (the reference CAPTCHA-resistant baseline's value, and this project's rule:
       // task pillar 5): WebRTC's public candidate is the proxy's exit IP, the host IP is never exposed,
       // and candidates still exist (unlike 'disabled', which has none — itself a tell). Never 'local'
@@ -285,6 +295,17 @@ export class AdsPower {
     // Pin the clean languages after the profile exists but before it is ever opened. If the pin write
     // fails the profile is already created, so attach it to the error for the caller to clean up.
     const pinAfter = async (result) => {
+      // Store the shown-window launch args on the profile (measured 2026-12-01: stored launch_args
+      // persist and are applied on a later open, so a window opened shown — including from the AdsPower
+      // GUI — is coherent without the caller passing them). Best-effort: a store failure does not fail
+      // create (the args are also returned for callers that open shown via the API).
+      if (screenLaunch) {
+        try {
+          await this.updateProfile(result.profile_id, { launch_args: screenLaunch });
+        } catch (err) {
+          console.warn(`[adspower] createProfile: could not store launch_args on ${result.profile_id}: ${err.message}`);
+        }
+      }
       if (!pinLanguages) return result;
       try {
         await this.writeLanguages(result.profile_id, { languages: pinLanguages });
@@ -297,7 +318,7 @@ export class AdsPower {
 
     if (requested.version) {
       const created = await create(requested.version, requested.source);
-      return { ...created, chrome_version: requested.version, kernel_pick: 'named', hardware_preset: null };
+      return { ...created, chrome_version: requested.version, kernel_pick: 'named', hardware_preset: null, screen_resolution: null, launch_args: null };
     }
     const draw = () => {
       const settings = readKernelSettings(this.cfg.kernelSettingsFile);
@@ -306,13 +327,13 @@ export class AdsPower {
     if (isTest) {
       const version = draw();
       const created = await create(version, 'share draw (TEST, not counted)');
-      return pinAfter({ ...created, chrome_version: version, kernel_pick: 'quota-test', hardware_preset: hardwarePreset?.key ?? null });
+      return pinAfter({ ...created, chrome_version: version, kernel_pick: 'quota-test', hardware_preset: hardwarePreset?.key ?? null, screen_resolution: fp.screen_resolution ?? null, launch_args: screenLaunch });
     }
     const result = await withFileLock(`${this.cfg.kernelLedgerFile}.lock`, async () => {
       const version = draw(); // inside the lock: another process may just have created one
       const created = await create(version, 'share draw');
       appendLedger(this.cfg.kernelLedgerFile, { profile_id: created?.profile_id, version });
-      return { ...created, chrome_version: version, kernel_pick: 'quota', hardware_preset: hardwarePreset?.key ?? null };
+      return { ...created, chrome_version: version, kernel_pick: 'quota', hardware_preset: hardwarePreset?.key ?? null, screen_resolution: fp.screen_resolution ?? null, launch_args: screenLaunch };
     });
     return pinAfter(result);
   }

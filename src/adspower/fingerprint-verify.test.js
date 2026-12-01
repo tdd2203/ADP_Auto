@@ -3,11 +3,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { WINDOWS_PRESETS } from './hardware-presets.js';
 import {
-  verifyWindowsProfile, rendererOf, probeChromeMajor, newSeen, addSeen,
+  verifyWindowsProfile, rendererOf, probeChromeMajor, newSeen, addSeen, screenCoherenceFails,
   WINDOWS_ARCH, WINDOWS_BITNESS, REQUIRED_NOISE_SEEDS,
 } from './fingerprint-verify.js';
 
-const PRESET = WINDOWS_PRESETS.find((p) => p.key === 'mainstream_iris_xe'); // Intel Iris Xe, 8 cores
+const PRESET = WINDOWS_PRESETS.find((p) => p.key === 'ultrabook_iris_xe'); // Intel Iris Xe, 8 cores
 
 function goodProbe(preset = PRESET, { chrome = '155' } = {}) {
   return {
@@ -122,4 +122,29 @@ test('probeChromeMajor reads the UA then the UA-CH full version', () => {
   assert.equal(probeChromeMajor({ userAgent: 'x Chrome/155.0.0.0 y' }), '155');
   assert.equal(probeChromeMajor({ userAgent: 'no chrome here', uaFullVersion: '156.0.1.2' }), '156');
   assert.equal(probeChromeMajor({}), null);
+});
+
+// ---- screen coherence (shown window) --------------------------------------------------------
+const coherentScreen = { screen: '1920 1080 1920 1032 24 1', cssDevice: [1920, 1080], cssScreenMatch: true, dpr: 1, availW: 1920, availH: 1032, outerW: 1280, outerH: 720 };
+
+test('screenCoherenceFails passes a coherent shown window', () => {
+  assert.deepEqual(screenCoherenceFails(coherentScreen), []);
+});
+
+test('screenCoherenceFails catches the three real mismatches (dpr, CSS!=screen, outer>avail)', () => {
+  assert.ok(screenCoherenceFails({ ...coherentScreen, dpr: 1.25 }).some((f) => f.startsWith('dpr=')));
+  assert.ok(screenCoherenceFails({ ...coherentScreen, cssScreenMatch: false }).some((f) => f.startsWith('cssScreenMismatch')));
+  assert.ok(screenCoherenceFails({ ...coherentScreen, outerW: 1906, outerH: 1073 }).some((f) => f.startsWith('outer(')));
+});
+
+test('verifyWindowsProfile only enforces screen coherence when shown (headless:false)', () => {
+  const badScreen = { ...goodProbe(), ...coherentScreen, dpr: 1.25, cssScreenMatch: false, outerW: 1906, outerH: 1073 };
+  // hidden (default): screen is not checked, so the identity-only probe still passes
+  assert.ok(verifyWindowsProfile(base({ probe: badScreen })).ok, 'hidden ignores screen');
+  // shown: the screen mismatches now fail
+  const shown = verifyWindowsProfile(base({ probe: badScreen, headless: false }));
+  assert.ok(!shown.ok);
+  assert.ok(shown.fails.some((f) => f.startsWith('dpr=') || f.startsWith('cssScreenMismatch') || f.startsWith('outer(')));
+  // shown + coherent screen passes
+  assert.ok(verifyWindowsProfile(base({ probe: { ...goodProbe(), ...coherentScreen }, headless: false })).ok);
 });
