@@ -105,6 +105,88 @@ Sổ `data/kernel-ledger.jsonl` có khóa thì giữ tỉ lệ đúng như trên
 
 Bản chính khớp ở cả ba. **Số build trong `fullVersionList` có thể khác build của nhân** (156 và 155 ở trên): build ghi trong UA ngẫu nhiên lấy từ kho UA của AdsPower, không phải build thật của nhân.
 
+## Profile mới: một cỗ máy ăn khớp và cổng kiểm
+
+Gộp từ hai nhánh `claude/zen-cerf-db348b` và `claude/verify-gate-os` (2026-12-02). Chỉ áp cho **profile mới** (không nêu bản Chrome). Đường tạo lại từ gói không bị đụng. Giá trị người gọi đặt trong `fingerprint_config` luôn thắng.
+
+| Trường | Windows | Mac (chưa chạy trên máy Mac) | Lý do |
+|---|---|---|---|
+| GPU, số nhân, RAM 8 | một trong 6 máy tầm trung (`hardware-presets.js`) | một trong 14 máy chip Apple (`src/platform/mac-presets.js`) | một máy thật, không bốc rời |
+| `screen_resolution` | ghim theo kiểu máy, kèm `launch_args` lưu vào profile | `none` | chủ dự án 2026-12-01 |
+| `webrtc` | `forward` | `forward` | chủ dự án 2026-12-01 |
+| `canvas`, `webgl_image`, `client_rects`, `audio` | `1` | `1` | không lộ hash của máy thật |
+| `speech_switch` | `0` | `0` | danh sách thay thế không có giọng local (đo: 22 giọng, 0 local) |
+| `media_devices`, `mac_address_config.model`, `device_name_switch` | `1` | `1` | **tạm**, chủ dự án chưa chốt |
+| ngôn ngữ | theo `country` hoặc `languages` người gọi đưa | như Windows | không biết nước thì **từ chối tạo** (`COUNTRY_UNKNOWN`), không để AdsPower tự chèn `fr-FR` |
+
+- **Số nhân AdsPower nhận**: 2, 3, 4, 6, 8, 10, 12, 16, 20, 24, 32, 64 (14 bị API từ chối). `CPU_VALUES` trong `hardware-presets.js`.
+- **`launch_args`** (`screenLaunchArgs`): `--force-device-scale-factor=1` và `--window-size` nhỏ hơn màn. `create-browser` không nhận trường này nên lưu bằng `update-browser` ngay sau khi tạo. Bước lưu này và bước ghi ngôn ngữ là nội bộ của `createProfile`, không làm profile mất trạng thái "rỗng vừa tạo". Bước nào hỏng thì `createProfile` ném lỗi kèm `err.profile`.
+- **Nước của proxy** người gọi phải đưa: danh sách proxy của AdsPower không có trường nước. Nước không có trong bảng (`COUNTRY_LANGUAGES`, ví dụ `sg`) thì đưa `languages`.
+- **Lập kế hoạch lô** (`generateHardwarePlan`): giữ tỉ lệ trọng số, hai profile liền nhau không cùng máy; lô 1 profile vẫn bốc ngẫu nhiên.
+
+### Cổng kiểm (`fingerprint-verify.js`, luật theo hệ điều hành ở `src/platform/gate-rules.js`)
+
+Đo trên trang `http://localhost:<cổng>` do tool tự dựng (`probe-server.js`), không gọi ra ngoài. Không có chế độ kiểm thiếu: không có số đo thì trượt.
+
+| Kiểm | Windows | Mac |
+|---|---|---|
+| Phiên bản | nhân (CDP `Browser.getVersion`) = UA = UA-CH = bản lúc tạo, và bản đó có tỉ lệ > 0 trong cài đặt (luật 7) | như Windows |
+| Kiến trúc, tên và bản hệ điều hành | x86 / 64, `Windows` / `Win32`, `platformVersion` 1-10 hoặc >= 13 | arm / 64, `macOS` / `MacIntel`, >= bản đầu tiên của chip |
+| Số nhân, RAM, WebGL | = máy mẫu | = máy mẫu (chứa tên chip) |
+| WebGPU | hãng và kiến trúc = máy mẫu | hãng = apple |
+| Màn hình | CSS = JS, cửa sổ nằm trong vùng dùng được, cỡ = cỡ ghim, dpr 1; ẩn và hiện như nhau | ẩn: CSS = JS; hiện: thêm cửa sổ vừa màn, `availTop` > 0 |
+| `launch_args` | đọc lại từ tiến trình trình duyệt, phải đúng cái đã lưu (mở không truyền) | không dùng |
+| Canvas ổn định | chỉ báo (GPU-2D dao động kể cả khi tắt nhiễu) | loại |
+| Audio, giọng, font | hai lần bằng nhau; >= 1 giọng local; font Windows, không có font riêng của Mac | audio như Windows; khác 67 giọng; font ngược lại |
+| Ngôn ngữ | đúng từng chữ danh sách đã ghi; thông báo nêu ngôn ngữ lạ | như Windows |
+| Không trùng thiết bị | số nhiễu canvas / audio | hash canvas / giá trị audio |
+
+`GATE_PROBE` tách khỏi `FINGERPRINT_PROBE`: `compareFingerprints` so mọi khóa của `FINGERPRINT_PROBE`, thêm khóa là làm lệch gói cũ. Cổng đọc kiến trúc, bản hệ điều hành từ chuỗi `uaData` có sẵn.
+
+### Tạo cả lô (`npm run ads:batch`)
+
+```
+node scripts/browser/adspower-batch-create.mjs <mẫu.xlsx|.csv|.tsv> "<nhóm>" ["ghi chú nhóm"] [tùy chọn]
+  --dry-run   --limit N   --offset M   --concurrency N (8, không vượt số chỗ trống)
+  --max-retries N (10)   --noise-mode batch|clean   --country vn   --languages a,b,...
+  --no-verify   --headed   --allow-duplicate-names   --report <đường dẫn>
+```
+
+1. Tạo **rỗng** (`createProfile(..., { fresh: true })`): không cookie, mật khẩu, 2FA, tabs, platform, username.
+2. Mở ẩn, đo, đóng. Cổng trượt: `deleteFreshProfiles` xóa thẳng rồi tạo lại. Cổng qua: lúc này mới ghi dữ liệu.
+3. Dòng không proxy, hoặc không biết nước mà không có `--languages`: dừng cả lô trước khi tạo gì.
+4. Tên đã có trong nhóm chỉ coi là xong khi mọi profile mang tên đó có bản ghi `ok` trong báo cáo (so theo mã); còn lại in `INCOMPLETE`, không tự xóa.
+
+`deleteFreshProfiles` chỉ xóa profile do chính tiến trình này tạo rỗng, chưa ai ghi gì vào (`updateProfile`, `writeLanguages`, `writeNoiseSeeds`, `writeClientHints`), chưa mở lần nào ngoài lần mở của cổng, và còn đúng tên lúc tạo. Thiếu một điều kiện thì từ chối cả lô (`DELETE_REFUSED`).
+
+| Mã thoát | Nghĩa |
+|---|---|
+| 0 | xong hết |
+| 2 | có dòng thất bại, ghi dữ liệu thất bại, hoặc còn profile trượt cổng chưa xóa được |
+| 3 | dừng sớm (hết chỗ trống, 6 lần lỗi liên tiếp mà chưa cái nào qua) hoặc có `INCOMPLETE` |
+
+### Số đo trên máy Windows này (Chrome 155, ẩn, profile `TEST-`, proxy thử VN)
+
+File số đo trong `out/` (git bỏ qua).
+
+| Máy mẫu | WebGPU đo được | Nguồn |
+|---|---|---|
+| Iris Xe, 8 nhân | intel / gen-12lp | `gate-measure-20261201-170951`, `create-verified-hidden-20261201-170156` |
+| RTX 3060, 8 nhân | nvidia / ampere | như trên, và `create-verified-hidden-20261201-170025` |
+| RTX 4060, 16 nhân | nvidia / lovelace | như trên |
+| RTX 4060 Ti, 16 nhân | nvidia / lovelace | `gate-measure-20261201-170951`, `create-verified-hidden-20261201-170025` |
+| RTX 4060 Laptop, 16 nhân | nvidia / lovelace | `gate-measure-20261201-170951`, `batch-e2e/20261201-171035` |
+| RX 7600, 16 nhân | amd / rdna-3 | `gate-measure-20261201-170951`, `create-verified-hidden-20261201-170025` |
+
+| Trường hợp | Kết quả đo |
+|---|---|
+| Ghim màn + `launch_args` lưu sẵn, mở ẩn không truyền | màn = cỡ ghim, dpr 1, CSS = JS, hai tham số có trên tiến trình |
+| Như trên, **hiện** cửa sổ | nhánh zen-cerf đo 2026-12-01: ăn khớp ở 1920x1080 và 2560x1440 (`npm run ads:screen`); bản gộp **chưa chạy** (luật 1: thử code thì mở ẩn) |
+| Sau khi ghi tabs / cookie / tài khoản bằng `update-browser`, mở lại | vẫn qua cổng, nhân 155, ngôn ngữ và số nhiễu không đổi (e2e S6e) |
+| Đối chứng tắt nhiễu | canvas `8468886dca6f`, ảnh WebGL `17d6e4c12eae83 / c602084b2ac54`; không profile bật nhiễu nào trùng |
+
+Chưa đo: mọi thứ trên máy Mac; nhiều profile một đợt (máy chỉ còn 1 chỗ trống); profile thật; máy / GPU khác; mở từ giao diện AdsPower. Đường dựng lại từ gói (`src/browser/session/`) chưa chép các cài đặt mới (`screen_resolution`, `launch_args`, `webrtc`, `speech_switch`, `media_devices`, số nhân ngoài 2/4/6/8/16/32).
+
 ## Số nhiễu canvas / ảnh WebGL / audio / ClientRects
 
 Mỗi profile có bốn số nguyên quyết định nhiễu: `canvas_id`, `webgl_image_id`, `audio_id`, `client_rects_id`. API không trả bốn số này. Phiên "Canvas/WebGL/audio noise" đã tìm ra cách đọc và cách ghi (đo 2026-11-15).
@@ -226,7 +308,11 @@ await ads.withProfile(id, async ({ ws }) => { /* ... */ });
 | `listProfiles(filters?)` | `get-browser-list` | mảng profile, gom đủ mọi trang (200 mỗi trang) |
 | `listGroups(filters?)` | `get-group-list` | mảng nhóm, gom đủ mọi trang (100 mỗi trang) |
 | `getProfile(id)` | `get-browser-list` | 1 profile hoặc `null` |
-| `createProfile(params)` | (`get-kernel-list`) + `create-browser` | `{ profile_id, profile_no, chrome_version, kernel_pick }`, với `kernel_pick` là `named`, `quota` hoặc `quota-test`; mặc định `group_id: "0"` và `fingerprint_config.audio: '1'` (bật nhiễu audio); **bắt buộc** `proxyid` hoặc `user_proxy_config`; profile `TEST*` không có proxy bị từ chối; bản Chrome theo luật 7 (xem mục trên) |
+| `createProfile(params, options?)` | (`get-kernel-list`) + `create-browser` | `{ profile_id, profile_no, chrome_version, kernel_pick, hardware_preset, host_os, screen_resolution, launch_args, languages, fingerprint_config }`; `kernel_pick` là `named`, `quota` hoặc `quota-test`; sáu trường cuối là `null` ở đường tạo lại từ gói. Mặc định `group_id: "0"`; **bắt buộc** `proxyid` hoặc `user_proxy_config`; profile `TEST*` không có proxy bị từ chối; bản Chrome theo luật 7. Profile mới: `options = { country \| languages (bắt buộc một trong hai), preset?, fresh? }`, xem mục "Profile mới" |
+| `newProfileVersions()` | — (đọc file) | các bản Chrome luật 7 cho profile mới (tỉ lệ > 0) |
+| `deleteFreshProfiles(ids)` / `isFresh(id)` | list + `delete-browser` | xóa thẳng profile tiến trình này vừa tạo rỗng mà trượt cổng; thiếu điều kiện thì `DELETE_REFUSED` |
+| `ensureGroup(tên)` | `get-group-list` (+ `create-group`) | `{ group_id, created }` |
+| `readBrowserProcess(id)` | đọc tiến trình | `{ seeds, switches: { scaleFactor, windowSize } }` của profile đang mở (Windows) |
 | `testProxy(i?)` | — | `{ proxyid }` lấy từ `ADS_TEST_PROXY_IDS`; ném lỗi khi trống |
 | `updateProfile(id, fields)` | `update-browser` | dữ liệu API; có `fingerprint_config` thì ném lỗi `UPDATE_FINGERPRINT_UNSUPPORTED` |
 | `readNoiseSeeds(id, { open? })` | `get-browser-active` + đọc tiến trình | `{ canvas_id, webgl_image_id, audio_id, client_rects_id }`, mỗi trường là số hoặc `null`; profile phải đang mở trên máy này, trừ khi truyền `open: true` (khi đó mở ẩn, đọc, rồi đóng). Chỉ chạy trên Windows |
@@ -257,7 +343,7 @@ Lỗi API ném ra `AdsCliError`, với `err.apiMessage` là thông điệp gốc
 
 **Ai đang dùng lớp bọc** (đổi chữ ký hàm nào thì báo phiên đó):
 - `src/browser/session/`, `src/cli/` (phiên cookie): `getProfileConfig`, `getCookies`, `getUAString`, `createProfile` (đọc `chrome_version`, `kernel_pick`; CLI của họ báo lỗi khi `kernel_pick` khác `'named'`), `getKernelSettings().versions[].version`, `assertChromeKernelDownloaded`, `readNoiseSeeds`, `writeNoiseSeeds`, `writeClientHints` (import.js), `clientHintsFromUaData` + `CLIENT_HINT_FIELDS` (fingerprint.js, import thẳng từ `client-hints.js`), `deleteProfiles(…, { retire: { bundleFile } })` (lifecycle.js), `testProxy`, `withProfile`, `closeAndConfirm`, `deleteTestProfiles`, `PROJECT_ROOT`, `TEST_PREFIX`, `cdp.js`.
-- `src/ui/` (phiên giao diện, `npm run ui`, 127.0.0.1:8790): `status`, `listProfiles`, `listGroups`, `getProfile`, `call('get-opened-browser')` (đọc `list[].user_id`), `openProfile`, `closeAndConfirm`, `getActive`, `deleteTestProfiles` (nút xóa của dashboard chỉ dành cho profile TEST), `testProxy`, `createProfile` (không nêu bản, để lớp bọc bốc theo tỉ lệ), `getKernelSettings`, `saveKernelSettings`, `kernelQuotaStatus`, `chromeKernels`, `REQUIRED_CLIENT_HINTS` (bundles.js: gói có đủ năm khóa thì dựng lại ghi được client hints), có hay không có `writeClientHints` (qua `canWriteClientHints`). Dashboard dùng một đối tượng `AdsPower` duy nhất, nên hàng đợi giới hạn tốc độ áp dụng cho nó.
+- `src/ui/` (phiên giao diện, `npm run ui`, 127.0.0.1:8790): `status`, `listProfiles`, `listGroups`, `getProfile`, `call('get-opened-browser')` (đọc `list[].user_id`), `openProfile`, `closeAndConfirm`, `getActive`, `deleteTestProfiles` (nút xóa của dashboard chỉ dành cho profile TEST), `testProxy`, `createProfile` (không nêu bản, để lớp bọc bốc theo tỉ lệ; **cần `UI_NEW_PROFILE_COUNTRY` trong `.env`** để biết nước của proxy, thiếu thì nút tạo báo lỗi), `getKernelSettings`, `saveKernelSettings`, `kernelQuotaStatus`, `chromeKernels`, `REQUIRED_CLIENT_HINTS` (bundles.js: gói có đủ năm khóa thì dựng lại ghi được client hints), có hay không có `writeClientHints` (qua `canWriteClientHints`). Dashboard dùng một đối tượng `AdsPower` duy nhất, nên hàng đợi giới hạn tốc độ áp dụng cho nó.
 
 **Đổi 2026-12-01 (hai key, một cổng — xem mục "Hai tài khoản").** Tương thích ngược: các chữ ký cũ không đổi, chỉ thêm tùy chọn `{ account }` ở cuối (`call`, `listProfiles`, `chromeKernels`, `assertChromeKernelDownloaded`). Nhưng hành vi đổi theo tài khoản:
 - `new AdsPower()` nay mặc định dùng tài khoản của `ADS_DEFAULT_ACCOUNT` (hiện là `test`). Phiên giao diện (`src/ui`) tạo `new AdsPower()` nên **sẽ chạy trên tài khoản TEST** tới khi đổi `ADS_DEFAULT_ACCOUNT=real` và điền `ADS_API_KEY` thật. Muốn ép rõ thì `new AdsPower({ account: 'test' | 'real' })`.
@@ -316,6 +402,11 @@ Lỗi API ném ra `AdsCliError`, với `err.apiMessage` là thông điệp gốc
 | `npm run ads:noise -- [--version=155] [--show] [--probe-update]` | tạo 3 profile TEST cùng bản Chrome: S (nguồn), C (đối chứng), R (ghi số nhiễu của S). Mở từng cái để đọc số nhiễu và hash canvas / ảnh WebGL / audio / clientRects. Với mỗi hash, báo nó có khác giữa các profile không (C so với S) và có chép được không (R so với S). Xong thì xóa cả ba. `--probe-update` thử thêm `updateProfile` với `fingerprint_config`. Báo cáo lưu ở `out/` |
 | `npm run ads:hints -- [--version=155] [--show]` | một profile TEST, bốn lần mở: A đo `uaData` gốc; B ghi đủ 7 khóa (đổi 6) và kiểm từng khóa; C ghi 5 khóa bắt buộc, ghi nhận `wow64`/`bitness` thành gì; D ghi lại giá trị A và kiểm cả chuỗi `uaData` bằng A. Lần nào cũng kiểm UA, fullVersionList, số nhiễu không đổi. Xong thì xóa. Báo cáo lưu ở `out/` |
 | `npm run ads:lang -- [--version=155] [--show]` | một profile TEST (tài khoản TEST, proxy VN), ba lần mở: A đo `navigator.languages` mặc định; B ghi `language_switch:'1'` (khớp theo IP) → đo lại; C ghi danh sách sạch `['vi-VN','vi','en-US','en']` + `language_switch:'0'` → đo lại. PASS khi C đúng danh sách và không còn `fr-*`, UA/nhân không đổi. Xong thì xóa. Báo cáo lưu ở `out/` |
+| `npm run ads:verify -- [--count 3] [--plan key,key] [--country vn]` | tạo rỗng → kiểm bằng cổng đầy đủ → xóa thẳng → cái tiếp, kèm một profile đối chứng tắt nhiễu |
+| `npm run ads:batch` / `npm run ads:batch-e2e -- [--show]` | tạo cả lô từ file mẫu / thử đầu-cuối luồng đó; hai bước hiện cửa sổ (S6d, S13) chỉ chạy khi có `--show` |
+| `npm run ads:gate-measure -- [--only a,b]` | đo từng cài đặt, một profile mỗi ca; ca nào phải qua hay phải trượt cổng thì kiểm luôn |
+| `npm run ads:presets -- [--country=VN]` | một máy mẫu và danh sách ngôn ngữ, so với cái trang thấy |
+| `npm run ads:screen` | **hiện cửa sổ**: `launch_args` lưu sẵn / truyền lúc mở / gỡ ra |
 | `npm run ads:fields -- [profile_id]` | chỉ đọc: liệt kê trường API trả về cho một profile (tên và kiểu, không in giá trị), và cho biết trường nào của `fingerprint_config` đọc lại được, trường nào chỉ ghi được |
 
 ## Kết quả chạy đầu-cuối (2026-11-14, `npm run ads:e2e`, chỉ profile TEST, không proxy; chạy trước khi có luật proxy, nay script dùng `ADS_TEST_PROXY_IDS`)

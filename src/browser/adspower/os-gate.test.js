@@ -325,6 +325,7 @@ test('windows gate: pinned size, hidden and shown; the measured broken window fa
   const none = { screenResolution: 'none', launchArgs: null, switches: { scaleFactor: null, windowSize: '1280,900' }, hostScreen: host };
   const asHost = { ...g.gate, screenW: 2304, screenH: 1440, availW: 2304, availH: 1392, dpr: 1.25, outerW: 1263, outerH: 892 };
   assert.equal(verifyProfile(winArgs({ ...none, gate: asHost })).ok, true);
+  assert.match(verifyProfile(winArgs({ ...none, hostScreen: null, gate: asHost })).fails.join(), /cannot be checked/, 'no pin and no host screen: 800x600 must not slip through');
   assert.equal(verifyProfile(winArgs({ ...none, gate: { ...asHost, dpr: 1 } })).ok, false);
   assert.equal(verifyProfile(winArgs({ ...none, gate: { ...asHost, screenW: 800, screenH: 600, availW: 800, availH: 600, outerW: 762, outerH: 571, dpr: 1 } })).ok, false);
 });

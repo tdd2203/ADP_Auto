@@ -19,6 +19,7 @@ import { randomBytes } from 'node:crypto';
 import { AdsPower, TEST_PREFIX, PROJECT_ROOT } from '../../src/browser/adspower/index.js';
 import { connectCdp, evaluateInNewTab } from '../../src/browser/adspower/cdp.js';
 import { FINGERPRINT_PROBE } from '../../src/browser/adspower/fingerprint-probe.js';
+import { startProbeServer } from '../../src/browser/adspower/probe-server.js';
 import { diff, runStep, timestamp, testCountry } from '../lib.mjs';
 
 const argv = process.argv.slice(2);
@@ -31,7 +32,8 @@ const ts = timestamp();
 const now = Math.floor(Date.now() / 1000);
 const rnd = (len) => randomBytes(Math.ceil(len / 2)).toString('hex').slice(0, len);
 const OPEN = { ip_tab: '0', proxy_detection: '0', last_opened_tabs: '0' };
-const PROBE_URL = 'https://example.com/';
+const probeServer = await startProbeServer(); // local page: the fingerprint probe makes no outside request
+const PROBE_URL = probeServer.url;
 const SESSION_CLI = path.join(PROJECT_ROOT, 'src', 'cli', 'index.js');
 
 // Cookies set inside S's browser, with attributes chosen to test the round trip.

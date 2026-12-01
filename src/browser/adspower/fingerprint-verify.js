@@ -150,13 +150,13 @@ export function verifyProfile({
   const fits = (headless && !rules.windowFitsWhenHidden) ||
     (gate.outerW > 0 && gate.outerH > 0 && gate.outerW <= (gate.availW ?? gate.screenW) && gate.outerH <= (gate.availH ?? gate.screenH));
   const size = pin ?? (hostScreen ? [hostScreen.width, hostScreen.height] : null);
-  const sizeOk = !size || (gate.screenW === size[0] && gate.screenH === size[1]);
+  const sizeOk = size === null ? !rules.screenSizeRequired : (gate.screenW === size[0] && gate.screenH === size[1]);
   const wantDpr = pin ? rules.pinnedDpr : (hostScreen?.dpr ?? null);
   const dprOk = wantDpr === null || Number(gate.dpr) === wantDpr;
   const menuBarOk = !rules.menuBarWhenShown || headless || Number(gate.availTop) > 0;
   check('screen', gate.cssScreenMatch === true && fits && sizeOk && dprOk && menuBarOk,
     `screen=${gate.screenW}x${gate.screenH} dpr=${gate.dpr} css=${gate.cssScreenMatch} outer=${gate.outerW}x${gate.outerH} avail=${gate.availW}x${gate.availH} availTop=${gate.availTop}` +
-    ` expected=${size ? size.join('x') : 'any'} dpr=${wantDpr ?? 'any'}`);
+    ` expected=${size ? size.join('x') : rules.screenSizeRequired ? 'unknown, cannot be checked' : 'any'} dpr=${wantDpr ?? 'any'}`);
   if (launchArgs?.length) {
     // Hidden, Chrome reports dpr 1 whatever the args are, so the page alone cannot prove the args are stored.
     const arg = (name) => launchArgs.find((a) => a.startsWith(`--${name}=`))?.split('=')[1] ?? null;

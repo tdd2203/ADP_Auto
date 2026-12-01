@@ -97,8 +97,10 @@ function makePreset(key, { label, weight, form, cores, vendor, model, hex, arch 
 // cores, plus a decent ultrabook as the floor. GPU<->cores stay coherent ("rà tính hợp lý"). NOTE
 // device_memory stays '8': the W3C/Chromium cap every browser reports (a 16/32 GB PC also reports 8),
 // NOT a cheap spec — raising it would leak the real machine, so RAM is bounded by the platform.
-// `arch` = the WebGPU architecture, set only where it was measured (2026-12-01: Iris Xe, RTX 3060). The
-// gate checks vendor AND architecture on those two, vendor only on the others.
+// `arch` = the WebGPU architecture, set only where it was measured; the gate then checks vendor AND
+// architecture (vendor only on a preset without it). All six were measured on this host 2026-12-01, Chrome
+// 155, hidden (gate-measure-20261201-170951, create-verified-hidden-20261201-170025 / -170156): Iris Xe,
+// RTX 3060, 4060, 4060 Ti and RX 7600 on two or more profiles, the RTX 4060 Laptop on one.
 export const WINDOWS_PRESETS = [
   // Decent thin-and-light laptop (integrated) — the floor of the fleet, an 8-thread CPU.
   makePreset('ultrabook_iris_xe', {
@@ -108,7 +110,7 @@ export const WINDOWS_PRESETS = [
   // Mainstream gaming laptop (discrete).
   makePreset('gaming_laptop_rtx4060', {
     label: 'Gaming laptop · NVIDIA GeForce RTX 4060 Laptop GPU', weight: 2, form: 'laptop', cores: '16',
-    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4060 Laptop GPU', hex: '000028E0',
+    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4060 Laptop GPU', hex: '000028E0', arch: 'lovelace',
   }),
   // Mid-range desktops (the commonest real gaming builds).
   makePreset('desktop_rtx3060', {
@@ -117,15 +119,15 @@ export const WINDOWS_PRESETS = [
   }),
   makePreset('desktop_rtx4060', {
     label: 'Mid desktop · NVIDIA GeForce RTX 4060', weight: 3, form: 'desktop', cores: '16',
-    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4060', hex: '00002882',
+    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4060', hex: '00002882', arch: 'lovelace',
   }),
   makePreset('desktop_rtx4060ti', {
     label: 'Upper-mid desktop · NVIDIA GeForce RTX 4060 Ti', weight: 2, form: 'desktop', cores: '16',
-    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4060 Ti', hex: '00002803',
+    vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4060 Ti', hex: '00002803', arch: 'lovelace',
   }),
   makePreset('desktop_rx7600', {
     label: 'Mid AMD desktop · Radeon RX 7600', weight: 2, form: 'desktop', cores: '16',
-    vendor: 'AMD', model: 'AMD Radeon RX 7600', hex: '00007480',
+    vendor: 'AMD', model: 'AMD Radeon RX 7600', hex: '00007480', arch: 'rdna-3',
   }),
 ];
 

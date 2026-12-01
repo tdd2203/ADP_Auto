@@ -79,7 +79,7 @@ try {
     const want = languagesForCountry(countryArg);
     if (!want) throw new Error(`--country=${countryArg}: no clean languages list for that country`);
     const after = await makeProbeDelete(`create WITH pin (${countryArg})`, 'lang-after', { country: countryArg });
-    console.log(`  navigator.languages with country ${countryArg} = navigator.languages = ${after.fp.languages}`);
+    console.log(`  navigator.languages with country ${countryArg} = ${after.fp.languages}`);
     const cleanOk = after.fp.languages === want.join(',');
     const noStray = after.fp.languages.split(',').every((l) => want.includes(l));
     row('pinned == clean array', after.fp.languages, want.join(','), cleanOk);

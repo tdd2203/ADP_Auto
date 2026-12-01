@@ -24,19 +24,19 @@ const hostScreen = await readHostScreen();
 // the full gate must pass ('pass'), must reject ('fail'), or is only printed (no value: a deliberate override).
 const CASES = [
   { key: 'default', note: 'new-profile defaults (preset, noise ON, screen pinned, launch args stored)', fp: {}, preset: iris, gate: 'pass' },
-  { key: 'noise_off', note: 'canvas/webgl_image/audio/client_rects = 0', fp: { canvas: '0', webgl_image: '0', audio: '0', client_rects: '0' }, preset: iris },
+  { key: 'noise_off', note: 'canvas/webgl_image/audio/client_rects = 0', fp: { canvas: '0', webgl_image: '0', audio: '0', client_rects: '0' }, preset: iris, gate: 'fail' },
   { key: 'speech_0', note: 'speech_switch 0 (computer voices)', fp: { speech_switch: '0' }, preset: iris },
   { key: 'speech_1', note: 'speech_switch 1 (replaced voices)', fp: { speech_switch: '1' }, preset: iris, gate: 'fail' },
   { key: 'webgpu_1', note: 'webgpu_switch 1 (match WebGL)', fp: { webgl: '2', webgl_config: { ...iris.webgl_config, webgpu: { webgpu_switch: '1' } } }, preset: iris },
   { key: 'webgpu_2', note: 'webgpu_switch 2 (real)', fp: { webgl: '2', webgl_config: { ...iris.webgl_config, webgpu: { webgpu_switch: '2' } } }, preset: iris, gate: 'fail' },
   { key: 'devices', note: 'media_devices 1 + mac_address model 1 + device_name_switch 1', fp: { media_devices: '1', mac_address_config: { model: '1', address: '' }, device_name_switch: '1' }, preset: iris },
-  { key: 'screen_none', note: 'screen_resolution none + --window-size launch arg', fp: { screen_resolution: 'none' }, preset: iris, open: { launch_args: ['--window-size=1280,900'] } },
-  { key: 'screen_none_plain', note: 'screen_resolution none, no launch arg', fp: { screen_resolution: 'none' }, preset: iris },
-  { key: 'screen_random', note: "screen_resolution 'random'", fp: { screen_resolution: 'random' }, preset: iris },
+  { key: 'screen_none', note: 'screen_resolution none + --window-size launch arg', fp: { screen_resolution: 'none' }, preset: iris, open: { launch_args: ['--window-size=1280,900'] }, gate: 'fail' },
+  { key: 'screen_none_plain', note: 'screen_resolution none, no launch arg', fp: { screen_resolution: 'none' }, preset: iris, gate: 'fail' },
+  { key: 'screen_random', note: "screen_resolution 'random'", fp: { screen_resolution: 'random' }, preset: iris, gate: 'fail' },
   { key: 'screen_1920', note: 'screen pinned 1920_1080, stored launch args not passed at open', fp: { screen_resolution: '1920_1080' }, preset: iris, gate: 'pass' },
-  { key: 'none_screeninfo', note: 'hidden: screen none + --screen-info of the host screen (CSS pixels, wrong unit)', fp: { screen_resolution: 'none' }, preset: iris, open: { launch_args: ['--screen-info={2304x1440 devicePixelRatio=1.25}', '--window-size=1280,900'] } },
-  { key: 'none_screeninfo_wa', note: 'hidden: same + workAreaBottom for the taskbar', fp: { screen_resolution: 'none' }, preset: iris, open: { launch_args: ['--screen-info={2304x1440 devicePixelRatio=1.25 workAreaBottom=48}', '--window-size=1280,900'] } },
-  { key: 'none_hostscreen', note: 'hidden: screen none + --screen-info in physical pixels (host-screen.js)', fp: { screen_resolution: 'none' }, preset: iris, open: { launch_args: [screenInfoArg(hostScreen), '--window-size=1280,900'] }, hostScreen, gate: 'pass' },
+  { key: 'none_screeninfo', note: 'hidden: screen none + --screen-info of the host screen (CSS pixels, wrong unit)', fp: { screen_resolution: 'none' }, preset: iris, open: { launch_args: ['--screen-info={2304x1440 devicePixelRatio=1.25}', '--window-size=1280,900'] }, gate: 'fail' },
+  { key: 'none_screeninfo_wa', note: 'hidden: same + workAreaBottom for the taskbar', fp: { screen_resolution: 'none' }, preset: iris, open: { launch_args: ['--screen-info={2304x1440 devicePixelRatio=1.25 workAreaBottom=48}', '--window-size=1280,900'] }, gate: 'fail' },
+  { key: 'none_hostscreen', note: 'hidden: screen none + --screen-info in physical pixels (host-screen.js)', fp: { screen_resolution: 'none' }, preset: iris, open: { launch_args: [screenInfoArg(hostScreen), '--window-size=1280,900'] }, gate: 'pass' },
   ...WINDOWS_PRESETS.filter((p) => p !== iris).map((p) => ({ key: p.key, note: `${p.label}: does WebGPU follow WebGL?`, fp: {}, preset: p, gate: 'pass' })),
   { key: 'rx6600', note: 'AMD RX 6600 strings (not a preset any more; kept to compare with earlier runs)', preset: preset('desktop_rx7600'),
     fp: { hardware_concurrency: '8', webgl: '2', webgl_config: { unmasked_vendor: 'Google Inc. (AMD)', unmasked_renderer: 'ANGLE (AMD, AMD Radeon RX 6600 (0x000073FF) Direct3D11 vs_5_0 ps_5_0, D3D11)' } } },
@@ -96,7 +96,7 @@ try {
       row.fp = m.probe;
       row.gate = m.gate;
       const verdict = judge({
-        os: 'windows', measured: m, created, preset: c.preset, allowedVersions: ads.newProfileVersions(), headless: report.headless, hostScreen: c.hostScreen ?? null,
+        os: 'windows', measured: m, created, preset: c.preset, allowedVersions: ads.newProfileVersions(), headless: report.headless, hostScreen,
       });
       row.verdict = { ok: verdict.ok, fails: verdict.fails, expected: c.gate ?? null };
       row.asExpected = !c.gate || verdict.ok === (c.gate === 'pass');
