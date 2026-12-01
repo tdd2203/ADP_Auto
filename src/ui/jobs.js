@@ -24,7 +24,7 @@ export class CancelledError extends Error {
 }
 
 const MAX_LOG = 400;
-const TERMINAL = new Set(['ok', 'logged-in', 'logged-out', 'login-failed', 'unknown', 'no-handler', 'skipped', 'error', 'done', 'warn', 'cancelled', 'match', 'known-diff', 'partial', 'mismatch']);
+const TERMINAL = new Set(['ok', 'logged-in', 'logged-out', 'login-failed', 'unknown', 'no-handler', 'skipped', 'error', 'done', 'warn', 'cancelled', 'match', 'known-diff', 'partial', 'mismatch', 'gate-failed']);
 
 export class JobManager {
   /**

@@ -6,6 +6,7 @@
 // Only whitelisted, non-secret profile fields leave this module: get-browser-list also returns
 // account passwords, 2FA keys and proxy credentials, which the page never receives.
 import { TEST_PREFIX } from '../browser/adspower/index.js';
+import { publicGate } from './new-profile-gate.js';
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const OPEN_POLL_MS = 8_000;
@@ -73,7 +74,7 @@ export class Monitor {
   snapshot() {
     return {
       api: this.api,
-      profiles: this.profiles.map((p) => ({ ...p, email: this.emailFor(p), linked: Boolean(this.store?.byProfile(p.id)), login: this.state.login[p.id] ?? {} })),
+      profiles: this.profiles.map((p) => ({ ...p, email: this.emailFor(p), linked: Boolean(this.store?.byProfile(p.id)), login: this.state.login[p.id] ?? {}, gate: publicGate(this.state.gate?.[p.id], p) })),
       groups: this.groups,
       openIds: [...this.openIds],
       busy: this.jobs?.busyMap() ?? {},

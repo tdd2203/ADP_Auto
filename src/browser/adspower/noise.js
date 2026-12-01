@@ -71,9 +71,14 @@ export function screenSwitches(commandLine) {
  * @param {string} commandLine
  * @returns {{langs:string|null, screenSize:string|null, webrtcDisabled:boolean, webrtcAddress:boolean, webrtcStun:boolean,
  *   webrtcPolicy:boolean, speechReplaced:boolean, mediaDevices:boolean,
- *   mediaMask:{audioinput:number, videoinput:number, audiooutput:number}|null, macAddress:string|null, deviceName:string|null}}
+ *   mediaMask:{audioinput:number, videoinput:number, audiooutput:number}|null, macAddress:string|null, deviceName:string|null,
+ *   webgpu:'match'|'disabled'|'real'|null}}
+ *   webgpu: webgl_config.webgpu.webgpu_switch as it was launched (measured 2026-12-02, TEST, 155, hidden): '1' or left
+ *   out puts GPUAdapterInfo in the WebGLFP file, '0' puts WebGPU in --disable-features, '2' (the host's GPU) neither.
+ *   null: the WebGLFP file was not read, so absence proves nothing.
+ * @param {object|null} [webglFp] parsed WebGLFP file
  */
-export function launchSettings(params, staticConfig, commandLine) {
+export function launchSettings(params, staticConfig, commandLine, webglFp = null) {
   // Only values of the expected form pass. An unexpected one throws instead of reading as "absent": absent
   // means "the computer's own" for the MAC address and the device name, which must never be concluded by mistake.
   const match = (v, re) => {
@@ -97,14 +102,31 @@ export function launchSettings(params, staticConfig, commandLine) {
     mediaMask: mask ? { audioinput: count('audioinput'), videoinput: count('videoinput'), audiooutput: count('audiooutput') } : null,
     macAddress: match(staticConfig.MacAddress, /^[0-9A-F]{2}([-:][0-9A-F]{2}){5}$/i),
     deviceName: match(staticConfig.DeviceName, /^[\p{L}\p{N} ._'()-]{1,63}$/u),
+    webgpu: webgpuMode(webglFp, commandLine),
   };
+}
+
+function webgpuMode(webglFp, commandLine) {
+  const disabled = [...String(commandLine).matchAll(/(?:^|\s)"?--disable-features=([^\s"]+)/g)].some((m) => m[1].split(',').includes('WebGPU'));
+  if (disabled) return 'disabled';
+  if (!webglFp || typeof webglFp !== 'object' || !webglFp.UNMASKED_RENDERER_WEBGL) return null;
+  return webglFp.GPUAdapterInfo?.vendor ? 'match' : 'real';
+}
+
+/** The WebGLFP file (plain JSON), or null: a setting read from it is then "not known", never guessed. */
+function readWebglFp(file, readFile) {
+  try {
+    return file ? JSON.parse(readFile(file)) : null;
+  } catch {
+    return null;
+  }
 }
 
 /** launchSettings from an encoded blob and the StaticConfig file it names. Errors never echo the contents. */
 function readLaunchSettings(encoded, commandLine, readFile) {
   try {
     const params = decodeBlob(encoded);
-    return launchSettings(params, decodeBlob(readFile(params.StaticConfig)), commandLine);
+    return launchSettings(params, decodeBlob(readFile(params.StaticConfig)), commandLine, readWebglFp(params.WebGLFP, readFile));
   } catch {
     throw new Error('could not read the launch settings (StaticConfig missing, or its format changed?)');
   }

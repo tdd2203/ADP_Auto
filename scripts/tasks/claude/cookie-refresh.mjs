@@ -17,6 +17,7 @@
 //   --dry    list profiles without refreshing
 import { parseArgs } from 'node:util';
 import { AdsPower } from '../../../src/browser/adspower/index.js';
+import { markedUnchecked } from '../../../src/browser/adspower/gate-mark.js';
 import { SITES } from '../../../src/browser/session/verify.js';
 import { evaluateInNewTab } from '../../../src/browser/adspower/cdp.js';
 import { loginSite, SITE_LOGINS } from '../../../src/tasks/claude/login.js';
@@ -60,16 +61,26 @@ const OPEN = { proxy_detection: '1', last_opened_tabs: '0' };
 
 // ---- profile collection ---------------------------------------------------
 
+/** Ids without the profiles that have not passed the verify gate: those are never opened or logged in to. */
+function checked(list) {
+  for (const p of list.filter(markedUnchecked)) console.log(`  skip ${p.profile_id}: has not passed the verify gate (see its remark)`);
+  return list.filter((p) => !markedUnchecked(p)).map((p) => p.profile_id);
+}
+
 async function collectProfiles(ads) {
-  if (values.profile?.length) return values.profile;
+  if (values.profile?.length) {
+    // Named one by one: a marked one is an error, an unknown one stays in the list and fails when it is opened.
+    const marked = (await ads.listProfiles({ profile_id: values.profile })).filter(markedUnchecked);
+    if (marked.length) throw new Error(`not refreshed, has not passed the verify gate (see its remark): ${marked.map((p) => p.profile_id).join(', ')}`);
+    return values.profile;
+  }
   if (values.group) {
     const groups = await ads.listGroups();
     const g = groups.find((x) => x.group_name === values.group);
     if (!g) throw new Error(`Group not found: ${values.group}. Available: ${groups.map((x) => x.group_name).join(', ')}`);
-    const list = await ads.listProfiles({ group_id: g.group_id });
-    return list.map((p) => p.profile_id);
+    return checked(await ads.listProfiles({ group_id: g.group_id }));
   }
-  return (await ads.listProfiles()).map((p) => p.profile_id);
+  return checked(await ads.listProfiles());
 }
 
 // ---- refresh logic --------------------------------------------------------

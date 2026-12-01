@@ -1,5 +1,6 @@
 // Build a NEW profile from a bundle: same cookies, UA and proxy as the source profile.
 import { TEST_PREFIX } from '../adspower/index.js';
+import { markedUnchecked, remarkFailed } from '../adspower/gate-mark.js';
 import { toImportCookies, parseExportedCookies } from './cookies.js';
 import { validateBundle } from './bundle.js';
 import { noiseModesForSeeds, settingsForBundle } from './settings.js';
@@ -40,14 +41,18 @@ export function audioModeForSeeds(seeds) {
  */
 export function rebuildFingerprint(bundle, kernel) {
   const measured = bundle.fingerprint?.measured;
-  return {
+  const settings = settingsForBundle(bundle);
+  const fp = {
     ...(bundle.config.fingerprint_config ?? {}),
     ...(measured ? configFromMeasurement(measured).config : {}),
-    ...settingsForBundle(bundle).config,
+    ...settings.config,
     ...noiseModesForSeeds(bundle.noise?.seeds),
     ua: bundle.config.ua,
     browser_kernel_config: kernel,
   };
+  // Part of webgl_config, so only where the GPU strings are pinned too; a new object, the bundle's stays as it was.
+  if (settings.webgpu_switch && fp.webgl_config) fp.webgl_config = { ...fp.webgl_config, webgpu: { webgpu_switch: settings.webgpu_switch } };
+  return fp;
 }
 
 /** Run one write on the just-created profile; a failure is reported, not thrown (the profile may be a real one). */
@@ -68,6 +73,7 @@ async function tryWrite(fn) {
  *                                   and uses a test proxy (ads.testProxy()) instead of the source's proxy
  * @param {string} [options.name]   default: the source profile's name
  * @param {string} [options.groupId] default: the source profile's group
+ * @param {string} [options.lock]   why the source must not be used (verify gate): the new profile is marked the same
  * @returns {Promise<{profile_id:string, profile_no:string, name:string, noiseSeeds:object|null, clientHints:object|null, cookieCount:number, cookieCheck:object}>}
  *   clientHints: null (bundle has no uaData), or {written:true, fields} / {written:false, error}.
  *   launchArgs, languages: null (the bundle has none), or {written:true} / {written:false, error}.
@@ -93,7 +99,9 @@ export async function importBundle(ads, bundle, options = {}) {
   const params = {
     group_id: groupId,
     name,
-    remark: `Restored from ${bundle.source.profile_id} (#${bundle.source.profile_no}), bundle ${bundle.exported_at}`,
+    // Rebuilt from a profile that never passed the verify gate: the same bad machine, so it is created with the
+    // same mark. Part of the create, so it holds even when a later step fails; nothing is changed afterwards.
+    remark: `${options.lock || markedUnchecked(bundle.source) ? `${remarkFailed([options.lock || 'profile gốc'])} · ` : ''}Restored from ${bundle.source.profile_id} (#${bundle.source.profile_no}), bundle ${bundle.exported_at}`,
     // No repeat_config: the CLI schema only accepts a string ("0"), while the v2 API answers
     // "repeat_config must be an array" (measured 2026-11-14). Omitted = API default (allow duplicates).
     // TEST copies never use the source's proxy (it may belong to a real profile) nor the real IP:

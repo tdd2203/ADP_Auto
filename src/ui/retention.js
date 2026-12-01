@@ -85,6 +85,8 @@ export function purgeSavedData(tomb, { state, persist }) {
     delete state.login[id];
     delete state.fidelity[id];
     delete state.emails[id];
+    // The recycle bin keeps the profile longer than this: a lock must still be there if it comes back.
+    if (state.gate?.[id]?.status === 'pass') delete state.gate[id];
   }
   const sessions = sessionsFilePath();
   if (fs.existsSync(sessions)) {

@@ -10,6 +10,9 @@
 //   verify  <profile_id> --site <host> [--show | --headless] open the profile and check it is logged in
 //   compare <profile_id> <bundle.json>             open the profile once, compare its fingerprint with the bundle's measurement
 //
+// import, restore (when it recreates) and compare (of a recreated profile) also print "gate": the verify gate's
+// checks on the rebuilt profile, pass / fail each. Report only, the profile is never deleted or changed.
+//
 // Browser windows are hidden by default (ADS_HEADLESS in the wrapper); --show opens a visible window.
 // --test profiles use the shared test proxies (ADS_TEST_PROXY_IDS), never a real profile's proxy.
 // Rule 7: import / restore --recreate create on the source's own Chrome version (UA = kernel = its
@@ -21,10 +24,11 @@
 import { parseArgs } from 'node:util';
 import path from 'node:path';
 import { AdsPower } from '../browser/adspower/index.js';
+import { markedUnchecked } from '../browser/adspower/gate-mark.js';
 import {
   exportProfile, importBundle, retireProfile, restoreProfile, verifyProfile,
   saveBundle, loadBundle, summarizeCookies, kernelCheck, allowedKernels, compareWithBundle, proxyProblem,
-  seedsProblem, emptySeeds, clientHintsForBundle,
+  seedsProblem, emptySeeds, clientHintsForBundle, gateRebuilt,
 } from '../browser/session/index.js';
 
 const USAGE = `Usage:
@@ -132,6 +136,16 @@ function warnOnCookieCheck(result) {
   }
 }
 
+/** The verify gate's measurements on a rebuilt profile. A report: the profile is never deleted or changed. */
+async function gate(ads, profileId, bundle) {
+  const result = await gateRebuilt(ads, profileId, bundle);
+  if (result.verdict !== 'pass') {
+    console.error(`Warning: gate on the rebuilt profile: ${result.error ?? `${result.passed}/${result.total} passed; failed: ${result.fails.join('; ')}`}. Reported only; the profile is kept as it is.`);
+    // No exit code: the rebuild itself succeeded, and a caller that retries on non-zero would make a second profile.
+  }
+  return result;
+}
+
 async function connected() {
   const ads = new AdsPower();
   if (!(await ads.status())) {
@@ -160,8 +174,9 @@ async function main() {
     }
     case 'import': {
       const ads = await connected();
-      const result = await importBundle(ads, loadBundle(target), target_opts);
-      print(result);
+      const bundle = loadBundle(target);
+      const result = await importBundle(ads, bundle, target_opts);
+      print({ ...result, gate: await gate(ads, result.profile_id, bundle) });
       warnOnCookieCheck(result);
       warnOnKernel(result);
       warnOnNoise(result);
@@ -181,8 +196,9 @@ async function main() {
     }
     case 'restore': {
       const ads = await connected();
-      const result = await restoreProfile(ads, loadBundle(target), { ...target_opts, recreate: values.recreate, cache: values.cache ?? true });
-      print(result);
+      const bundle = loadBundle(target);
+      const result = await restoreProfile(ads, bundle, { ...target_opts, recreate: values.recreate, cache: values.cache ?? true });
+      print(result.method === 'recreated' ? { ...result, gate: await gate(ads, result.profile_id, bundle) } : result);
       warnOnCookieCheck(result);
       warnOnKernel(result);
       warnOnNoise(result);
@@ -192,14 +208,17 @@ async function main() {
       if (!values.site) throw new Error('verify needs --site <host>, e.g. --site claude.ai');
       const ads = await connected();
       const mode = values.show ? { headless: '0' } : values.headless ? { headless: '1' } : {};
+      if (markedUnchecked(await ads.getProfile(target))) throw new Error(`${target} has not passed the verify gate (see its remark): not opened on ${values.site}.`);
       print(await verifyProfile(ads, target, values.site, mode));
       break;
     }
     case 'compare': {
       if (!second) throw new Error('compare needs <profile_id> <bundle.json>');
       const ads = await connected();
-      const result = await compareWithBundle(ads, target, loadBundle(second));
-      print(result);
+      const bundle = loadBundle(second);
+      const result = await compareWithBundle(ads, target, bundle);
+      // Only a rebuilt profile: a recycle-bin restore is the same profile, not a new machine to check.
+      print(target === bundle.source.profile_id ? result : { ...result, gate: await gate(ads, target, bundle) });
       if (result.unexpected.length) {
         console.error(`Different although copied: ${result.unexpected.join(', ')}`);
         process.exitCode = 1;

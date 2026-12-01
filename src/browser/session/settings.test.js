@@ -15,7 +15,7 @@ import { CPU_VALUES } from '../adspower/hardware-presets.js';
 // What a new-style profile is launched with (values made up, shape measured 2026-12-02).
 const LAUNCH = {
   langs: 'vi-VN,vi,en-US,en', screenSize: '2560,1440', webrtcDisabled: false, webrtcAddress: true, webrtcStun: true, webrtcPolicy: false,
-  speechReplaced: false, mediaDevices: true, mediaMask: null, macAddress: '00-11-22-33-44-55', deviceName: 'PC-TEST1',
+  speechReplaced: false, mediaDevices: true, mediaMask: null, macAddress: '00-11-22-33-44-55', deviceName: 'PC-TEST1', webgpu: 'match',
 };
 const SWITCHES = { scaleFactor: '1', windowSize: '1536,864' };
 const cfg = (over, switches = SWITCHES) => settingsFromLaunch({ ...LAUNCH, ...over }, switches).config;
@@ -45,12 +45,45 @@ test('a new-style profile: every setting is carried', () => {
     },
     languages: ['vi-VN', 'vi', 'en-US', 'en'],
     launch_args: ['--force-device-scale-factor=1', '--window-size=1536,864'],
+    webgpu_switch: '1',
     gaps: ['media device labels (no writable field)', 'webrtc local address (AdsPower derives it from the profile id)',
       'stored launch args other than the two screen switches, and a custom page language (not recognisable in the launch data)'],
   });
 });
 
 test('nothing read -> null', () => assert.equal(settingsFromLaunch(undefined, SWITCHES), null));
+
+test('webgpu: carried like the other settings; the computer\'s own GPU and the unknown never', async () => {
+  const webgpu = (mode) => settingsFromLaunch({ ...LAUNCH, webgpu: mode }, SWITCHES);
+  const sent = (mode) => rebuildFingerprint(bundle({ settings: webgpu(mode) }), { type: 'chrome', version: '155' }).webgl_config.webgpu;
+  assert.deepEqual(sent('match'), { webgpu_switch: '1' });
+  assert.deepEqual(sent('disabled'), { webgpu_switch: '0' });
+  for (const mode of ['real', null, undefined, 'new-mode']) {
+    assert.equal(sent(mode), undefined);
+    assert.ok(webgpu(mode).gaps.some((g) => g.startsWith('webgpu (')), String(mode));
+  }
+  // it reaches the create, next to the GPU strings, and the bundle is not changed
+  const ads = fakeAds();
+  const b = bundle();
+  b.config.fingerprint_config = { webgl: '2', webgl_config: { unmasked_vendor: 'v', unmasked_renderer: 'r' } };
+  const before = structuredClone(b);
+  await importBundle(ads, b, { test: true });
+  const fp = ads.calls.find((c) => c[0] === 'create')[1].fingerprint_config;
+  assert.deepEqual(fp.webgl_config, { unmasked_vendor: 'Google Inc. (NVIDIA)', unmasked_renderer: 'ANGLE (NVIDIA, X)', webgpu: { webgpu_switch: '1' } });
+  assert.deepEqual(b, before);
+  // no GPU strings to attach it to: nothing half-set is sent
+  assert.equal(rebuildFingerprint(bundle({ fingerprint: null }), {}).webgl_config, undefined);
+});
+
+test('webgpu: bundles made earlier (no settings, or settings without the key) rebuild as before', () => {
+  const noKey = bundle();
+  delete noKey.settings.webgpu_switch;
+  for (const b of [oldBundle(), noKey]) {
+    assert.equal(settingsForBundle(b).webgpu_switch, null);
+    assert.ok(settingsForBundle(b).gaps.some((g) => /webgpu/.test(g)));
+    assert.deepEqual(rebuildFingerprint(b, {}).webgl_config, { unmasked_vendor: 'Google Inc. (NVIDIA)', unmasked_renderer: 'ANGLE (NVIDIA, X)' });
+  }
+});
 
 test('webrtc: each measured mode; local / unidentifiable is never written', () => {
   const off = { webrtcAddress: false, webrtcStun: false };

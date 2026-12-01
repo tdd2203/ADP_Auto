@@ -24,7 +24,7 @@ export const BUNDLE_DIR = path.join(PROJECT_ROOT, 'data', 'bundles');
  * @property {{measured:object, gaps:string[]}|null} [fingerprint] in-browser measurement (export --measure)
  * @property {{seeds:object, read_at:string}|null} [noise] noise seeds of the source (canvas, webgl image,
  *   audio, client rects), read during export --measure; written into a recreated profile by importBundle
- * @property {{config:object, languages:string[]|null, launch_args:string[]|null, gaps:string[], read_at:string}|null} [settings]
+ * @property {{config:object, languages:string[]|null, launch_args:string[]|null, webgpu_switch?:'0'|'1'|null, gaps:string[], read_at:string}|null} [settings]
  *   settings read from the source's launch parameters during export --measure (settings.js); absent in bundles
  *   made before 2026-12-02
  * @property {string} [deleted_at] ISO time the tool deleted the source profile (retire)

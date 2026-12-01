@@ -17,7 +17,7 @@ import path from 'node:path';
 import { TEST_PREFIX, languagesForCountry } from '../browser/adspower/index.js';
 import {
   exportProfile, importBundle, retireProfile, restoreProfile, saveBundle, loadBundle,
-  findInRecycleBin, restoreFromRecycleBin, restoreCache,
+  findInRecycleBin, restoreFromRecycleBin, restoreCache, gateRebuilt,
 } from '../browser/session/index.js';
 import { HttpError, CancelledError } from './jobs.js';
 import { checkProfile } from './login-runner.js';
@@ -28,6 +28,8 @@ import { savedProxies, proxyUsage, proxyHistory, pickProxy, proxyIdOf, proxyKey,
 import { saveBaseline, syncCookies } from './retention.js';
 import { mailboxes } from './settings.js';
 import { kernelErrorText, clearKernelCache } from './kernels.js';
+import { REMARK_UNCHECKED, remarkFailed, markedUnchecked } from '../browser/adspower/gate-mark.js';
+import { runNewProfileGate, seenIdentities, deleteFailed, gateProblem } from './new-profile-gate.js';
 
 const FID_STEPS = {
   settings: 'cài đặt profile',
@@ -35,6 +37,13 @@ const FID_STEPS = {
   fingerprint: 'mở ẩn để đo fingerprint',
   storage: 'dữ liệu trình duyệt',
 };
+
+/** One line for the gate's report on a rebuilt profile. */
+export function gateText(g) {
+  if (g.verdict === 'pass') return `cổng kiểm đạt ${g.passed}/${g.total}`;
+  if (g.verdict === 'fail') return `TRƯỢT cổng kiểm (${g.passed}/${g.total} mục đạt): ${g.fails.join('; ')} (chỉ báo, profile giữ nguyên)`;
+  return `chưa đo được cổng kiểm: ${g.error}`;
+}
 
 /** [item status, one-line detail] for a fidelity report. */
 export function verdictLine(r) {
@@ -51,7 +60,8 @@ export function verdictLine(r) {
 const SITE_RE = /^[a-z0-9.-]+\.[a-z]{2,}$/i;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-export function createActions({ ads, jobs, monitor, state, persist, store }) {
+export function createActions({ ads, jobs, monitor, state, persist, store, runGate = runNewProfileGate, runRebuiltGate = gateRebuilt }) {
+  state.gate ??= {};
   function pickProfiles(ids) {
     if (!Array.isArray(ids) || !ids.length) throw new HttpError(400, 'Chưa chọn profile nào');
     return [...new Set(ids.map(String))].map((id) => {
@@ -59,6 +69,28 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
       if (!p) throw new HttpError(404, `Không thấy profile ${id} (bấm Làm mới?)`);
       return p;
     });
+  }
+
+  const problemOf = (id) => gateProblem(state.gate, id, monitor.profile?.(id));
+
+  /** Give a profile made inside a running job to that job: nothing else may open, link or delete it meanwhile. */
+  function claim(ctx, claims, id) {
+    jobs.claims?.set(id, ctx.job?.id);
+    claims.push(id);
+  }
+
+  /** A profile that did not pass the gate after its creation is never used (opened, logged in, saved from). */
+  function refuseGated(profiles, what) {
+    for (const p of profiles) {
+      const why = problemOf(p.id);
+      if (why) throw new HttpError(409, `${label(p)} không ${what} được: ${why}. Cất rồi xóa nó, tạo lại profile khác.`);
+    }
+  }
+
+  /** Written at once, not debounced: a server stopped right after must still know this profile was not checked. */
+  function rememberGate(id, record) {
+    state.gate[id] = { ...record, at: Date.now() };
+    (persist.flush ?? persist)();
   }
 
   const label = (p) => `#${p.no} ${p.name}`;
@@ -97,10 +129,35 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
         ctx.log(`Đối chiếu ${FID_STEPS[s] ?? s}`, { key });
       },
     });
+    // After the comparison, which must read the stored cookies before any open. Report only (real data inside).
+    if (report.recreated) report.gate = await rebuiltGate(ctx, key, profileId, bundle);
     state.fidelity[profileId] = report;
     persist();
     for (const r of report.rows.filter((x) => x.status === 'diff')) ctx.log(`Lệch: ${r.label}`, { key, level: 'warn' });
-    return verdictLine(report);
+    const [status, line] = verdictLine(report);
+    if (!report.gate) return [status, line];
+    return [report.gate.verdict !== 'pass' && status !== 'mismatch' ? 'warn' : status, `${line} · ${gateText(report.gate)}`];
+  }
+
+  /**
+   * A profile rebuilt from one that failed the gate is the same bad machine (the rebuilt gate compares it with that
+   * very source): the lock goes with it. Writes the dashboard's record only, never the profile.
+   */
+  const lockOf = (bundle) => gateProblem(state.gate, bundle.source?.profile_id, bundle.source ?? {}) ?? undefined;
+
+  function carryLock(bundle, profileId) {
+    const src = bundle.source ?? {};
+    const why = gateProblem(state.gate, src.profile_id, src);
+    if (!why) return null;
+    rememberGate(profileId, { status: 'fail', passed: 0, total: 0, fails: [`dựng lại từ profile ${src.profile_id}: ${why}`], reported: [], identity: null });
+    return problemOf(profileId);
+  }
+
+  async function rebuiltGate(ctx, key, profileId, bundle) {
+    ctx.update(key, 'checking', 'cổng kiểm trên profile dựng lại');
+    const g = await runRebuiltGate(ads, profileId, bundle);
+    for (const f of g.fails) ctx.log(`Cổng kiểm trên profile dựng lại, trượt: ${f}`, { key, level: 'warn' });
+    return g;
   }
 
   /** A new profile that did not get the source's uaData (platformVersion follows the UA): say so. */
@@ -157,6 +214,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
   const api = {
     open({ profileIds, show = true }) {
       const profiles = pickProfiles(profileIds);
+      refuseGated(profiles, 'mở');
       return jobs.create({
         kind: 'open',
         lane: 'quick',
@@ -165,6 +223,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
         claims: profiles.map((p) => p.id),
         run: (ctx) =>
           each(ctx, profiles.map((p) => p.id), async (id) => {
+            refuseGated([profiles.find((x) => x.id === id)], 'mở'); // again: the job may have waited
             if ((await ads.getActive(id)).active) {
               monitor.markOpen(id, true);
               return ctx.update(id, 'skipped', 'Đã mở sẵn');
@@ -199,6 +258,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
     /** Check login on a site; with login=true, log logged-out profiles back in. */
     check({ profileIds, site = 'claude.ai', login = false, emails = {}, show = false }) {
       const profiles = pickProfiles(profileIds);
+      refuseGated(profiles, login ? 'đăng nhập' : 'kiểm đăng nhập');
       // Login may stop on an hCaptcha that only a person can solve, in the visible window
       // (login session, 2026-11-15): never log in hidden.
       if (login) show = true;
@@ -222,6 +282,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
           const tally = {};
           await each(ctx, profiles.map((p) => p.id), async (id) => {
             const p = profiles.find((x) => x.id === id);
+            refuseGated([p], 'kiểm đăng nhập');
             const r = await checkProfile({ ads, monitor }, ctx, p, { site, login, email: emailOf[id], show });
             ctx.update(id, r.status, r.detail);
             ctx.log(`Kết quả: ${r.detail}`, { key: id, level: ['ok', 'logged-in'].includes(r.status) ? 'info' : 'warn' });
@@ -239,6 +300,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
     export({ profileIds, measure = false }) {
       const profiles = pickProfiles(profileIds);
       requireEmail(profiles, 'không lưu dữ liệu');
+      refuseGated(profiles, 'xuất dữ liệu');
       return jobs.create({
         kind: 'export',
         title: `Xuất dữ liệu · ${profiles.length === 1 ? label(profiles[0]) : count(profiles.length, 'profile')}`,
@@ -246,6 +308,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
         claims: profiles.map((p) => p.id),
         run: (ctx) =>
           each(ctx, profiles.map((p) => p.id), async (id) => {
+            refuseGated([profiles.find((x) => x.id === id)], 'xuất dữ liệu');
             ctx.update(id, 'working', measure ? 'đo fingerprint (mở rồi đóng profile)' : 'đọc cookie, UA, proxy');
             const bundle = await exportProfile(ads, id, { measure });
             const file = saveBundle(bundle);
@@ -260,19 +323,25 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
       if (!list.length) throw new HttpError(400, 'Chưa chọn dữ liệu đã lưu');
       const bundles = list.map((f) => ({ file: f, path: bundlePath(f) }));
       requireSlots(bundles.length);
+      const claims = bundles.map((b) => `bundle:${b.file}`);
       return jobs.create({
         kind: 'import',
         title: `Nạp ${count(bundles.length, 'bản dữ liệu')} thành profile mới${test ? ' (TEST)' : ''}`,
         items: bundles.map((b) => ({ key: b.file, label: b.file })),
-        claims: bundles.map((b) => `bundle:${b.file}`),
+        claims,
         run: async (ctx) => {
           const r = await each(ctx, bundles.map((b) => b.file), async (f) => {
             ctx.update(f, 'working', 'tạo profile');
             const b = bundles.find((x) => x.file === f);
-            const res = await importBundle(ads, loadBundle(b.path), { test, name: name || undefined, groupId: groupId || undefined });
+            const bundle = loadBundle(b.path);
+            const res = await importBundle(ads, bundle, { lock: lockOf(bundle), test, name: name || undefined, groupId: groupId || undefined });
+            claim(ctx, claims, res.profile_id);
+            const locked = carryLock(bundle, res.profile_id);
             logHints(ctx, f, res);
             const cc = res.cookieCheck;
-            ctx.update(f, cc.ok ? 'done' : 'warn', `#${res.profile_no} ${res.name} · cookie ${cc.stored}/${cc.sent}${cc.ok ? '' : ` · thiếu ${cc.missing.length}, khác ${cc.valueDiff.length}`}`);
+            const g = await rebuiltGate(ctx, f, res.profile_id, bundle);
+            if (locked) return ctx.update(f, 'gate-failed', `#${res.profile_no} ${res.name} · ${locked}`);
+            ctx.update(f, cc.ok && g.verdict === 'pass' ? 'done' : 'warn', `#${res.profile_no} ${res.name} · cookie ${cc.stored}/${cc.sent}${cc.ok ? '' : ` · thiếu ${cc.missing.length}, khác ${cc.valueDiff.length}`} · ${gateText(g)}`);
           });
           monitor.tick({ full: true });
           return r;
@@ -295,18 +364,21 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
         return { file: f, path: p, sourceId: b.source.profile_id, label: `#${b.source.profile_no} ${b.source.name}` };
       });
       requireSlots(bundles.filter((b) => !monitor.profile(b.sourceId)).length);
+      const claims = bundles.flatMap((b) => [`bundle:${b.file}`, b.sourceId]);
       return jobs.create({
         kind: 'restore',
         title: `Khôi phục${recreate ? ' (tạo mới)' : ''} ${bundles.length === 1 ? bundles[0].label : count(bundles.length, 'tài khoản')}`,
         items: bundles.map((b) => ({ key: b.file, label: b.label })),
-        claims: bundles.flatMap((b) => [`bundle:${b.file}`, b.sourceId]),
+        claims,
         run: async (ctx) => {
           const r = await each(ctx, bundles.map((b) => b.file), async (f) => {
             ctx.update(f, 'working', recreate ? 'tạo profile mới' : 'tìm trong thùng rác');
             const b = bundles.find((x) => x.file === f);
             let res;
             try {
-              res = await restoreProfile(ads, loadBundle(b.path), {
+              const bundle = loadBundle(b.path);
+              res = await restoreProfile(ads, bundle, {
+                lock: lockOf(bundle),
                 recreate, allowRecreate: recreate || allowRecreate, test, cache,
                 groupId: groupId || undefined, name: name || undefined,
               });
@@ -318,7 +390,12 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
             }
             const how = { 'already-exists': 'Profile vẫn còn, không làm gì', 'recycle-bin': 'Lấy từ thùng rác', recreated: 'Tạo lại từ dữ liệu đã lưu' }[res.method] ?? res.method;
             ctx.log(`${how}: #${res.profile_no ?? '?'} ${res.name ?? ''}`, { key: f });
-            if (res.method === 'recreated') logHints(ctx, f, res);
+            let locked = null;
+            if (res.method === 'recreated') {
+              claim(ctx, claims, res.profile_id);
+              locked = carryLock(loadBundle(b.path), res.profile_id);
+              logHints(ctx, f, res);
+            } else locked = gateProblem(state.gate, res.profile_id, loadBundle(b.path).source);
             // A recreate gives a new profile id: move the email's link to it.
             const acc = store.byProfile(b.sourceId);
             if (acc && res.profile_id && res.profile_id !== b.sourceId) {
@@ -326,6 +403,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
               ctx.log(`${acc.email} giờ gắn với profile mới ${res.profile_id}`, { key: f });
             }
             monitor.tick({ full: true });
+            if (locked) return ctx.update(f, 'gate-failed', `${how} · #${res.profile_no ?? '?'} ${res.name ?? ''} · ${locked}. Bị khóa, đừng dùng.`);
             if (verify && res.method !== 'already-exists') {
               const [st, detail] = await runFidelity(ctx, f, res.profile_id, f, {
                 hintsWritten: res.method === 'recreated' ? res.clientHints?.written === true : undefined,
@@ -333,7 +411,8 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
               ctx.update(f, st, `${how} · ${detail}`);
             } else {
               const cc = res.cookieCheck;
-              ctx.update(f, cc && !cc.ok ? 'warn' : 'done', `${how} · #${res.profile_no ?? '?'} ${res.name ?? ''}${cc ? ` · cookie ${cc.stored}/${cc.sent}` : ''}`);
+              const g = res.method === 'recreated' ? await rebuiltGate(ctx, f, res.profile_id, loadBundle(b.path)) : null;
+              ctx.update(f, (cc && !cc.ok) || (g && g.verdict !== 'pass') ? 'warn' : 'done', `${how} · #${res.profile_no ?? '?'} ${res.name ?? ''}${cc ? ` · cookie ${cc.stored}/${cc.sent}` : ''}${g ? ` · ${gateText(g)}` : ''}`);
             }
           });
           monitor.tick({ full: true });
@@ -345,6 +424,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
     /** Fidelity check of existing profiles against their baseline bundle. */
     fidelity({ profileIds }) {
       const profiles = pickProfiles(profileIds);
+      refuseGated(profiles, 'đối chiếu');
       const base = baselineBundles();
       const pairs = profiles.map((p) => {
         const file = base.get(p.id)?.file ?? state.fidelity[p.id]?.bundleFile;
@@ -359,6 +439,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
         claims: profiles.map((p) => p.id),
         run: (ctx) =>
           each(ctx, profiles.map((p) => p.id), async (id) => {
+            refuseGated([profiles.find((x) => x.id === id)], 'đối chiếu');
             const { file } = pairs.find((x) => x.p.id === id);
             const [st, detail] = await runFidelity(ctx, id, id, file);
             ctx.update(id, st, detail);
@@ -518,7 +599,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
     /** First save for a linked profile that has none yet (emails linked by name, or found by the cookie refresh). */
     saveFirst({ profileId }) {
       const p = monitor.profile(String(profileId));
-      if (!p || !store.byProfile(p.id) || jobs.claims.has(p.id)) return null;
+      if (!p || !store.byProfile(p.id) || jobs.claims.has(p.id) || problemOf(p.id)) return null;
       return jobs.create({
         kind: 'export',
         title: `Lưu dữ liệu lần đầu · ${label(p)}`,
@@ -640,13 +721,16 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
           const over = u && u.count > store.settings.proxyLimit;
           const linkedText = `Đã gắn ${acc.email}${proxyId ? ` · proxy #${proxyId} (${u.count}/${store.settings.proxyLimit}${over ? ': VƯỢT giới hạn' : ''})` : ' · proxy không nằm trong danh sách proxy đã lưu'}`;
           // Linking is what makes the profile's data worth keeping: save it now.
+          const blocked = problemOf(p.id);
+          if (blocked) monitor.tick({ full: true });
+          if (blocked) return ctx.update(p.id, 'gate-failed', `${linkedText} · ${blocked}. Chưa lưu dữ liệu; chỉ để cất rồi xóa, đừng dùng.`);
           const saved = await firstSave(ctx, p.id, p.id);
           ctx.update(p.id, over || !saved.ok ? 'warn' : 'done', `${linkedText} · ${saved.text}`);
           if (thenLogin) ctx.log(`Tiếp theo: kiểm đăng nhập ${site}; chỉ đăng nhập nếu đang mất đăng nhập`, { key: p.id });
           monitor.tick({ full: true });
         },
         // Refresh the list first so the follow-up job shows the new name.
-        after: thenLogin
+        after: thenLogin && !problemOf(p.id)
           ? (job) =>
               monitor
                 .tick({ full: true })
@@ -673,15 +757,20 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
         throw new HttpError(400, `Chưa biết nước của proxy${country ? ` (UI_NEW_PROFILE_COUNTRY="${country}" không có trong bảng ngôn ngữ)` : ''}: đặt UI_NEW_PROFILE_COUNTRY trong .env (ví dụ VN) rồi chạy lại dashboard.`);
       }
       requireSlots(accs.length);
+      const claims = accs.map((a) => `email:${a.email}`);
       return jobs.create({
         kind: 'create',
         title: `Tạo profile · ${accs.length === 1 ? accs[0].email : count(accs.length, 'email')}`,
         items: accs.map((a) => ({ key: a.email, label: a.email })),
-        claims: accs.map((a) => `email:${a.email}`),
+        claims,
         run: async (ctx) => {
+          let gateFailed = 0;
           const r = await each(ctx, accs.map((a) => a.email), async (email) => {
             const acc = store.find(email);
             if (acc.profileId) throw new Error(`đã gắn profile ${acc.profileId}`);
+            // Left by a run that was cut off before its gate finished: do not make a twin next to it.
+            const twin = (await ads.listProfiles({ name: profileNameFor(email) })).find((p) => p.name === profileNameFor(email) && (markedUnchecked(p) || gateProblem(state.gate, p.profile_id)));
+            if (twin) throw new Error(`profile ${twin.profile_id} của ${email} còn trong AdsPower: ${gateProblem(state.gate, twin.profile_id, twin)}. Gắn nó vào email rồi "Lưu dữ liệu rồi xóa", sau đó tạo lại.`);
             const proxies = await savedProxies(ads);
             const usage = proxyUsage(proxies, store.all(), monitor.profiles);
             const limit = store.settings.proxyLimit;
@@ -698,21 +787,53 @@ export function createActions({ ads, jobs, monitor, state, persist, store }) {
             const newOnProxy = acc.proxyId !== proxy.id; // read before link() sets it
             let created;
             try {
-              created = await ads.createProfile({ name: profileNameFor(email), group_id: String(groupId || '0'), proxyid: proxy.id, remark: 'Tạo từ kho tài khoản (dashboard)' }, { country });
+              created = await ads.createProfile({ name: profileNameFor(email), group_id: String(groupId || '0'), proxyid: proxy.id, remark: REMARK_UNCHECKED }, { country, fresh: true });
             } catch (err) {
               // The profile exists but storing its settings failed: link it, so it is not lost and a second
               // click does not make a second profile for the same email.
               if (err.profile?.profile_id) {
                 store.link(email, err.profile.profile_id, proxy.id);
+                rememberGate(err.profile.profile_id, { status: 'fail', email, passed: 0, total: 0, fails: ['chưa lưu đủ cài đặt nên chưa kiểm'], reported: [], identity: null });
                 throw new Error(`Profile ${err.profile.profile_id} đã tạo và đã gắn với ${email}, nhưng chưa lưu đủ cài đặt (ngôn ngữ / màn hình): ${kernelErrorText(err)}. Đừng dùng profile này: bấm "Lưu dữ liệu rồi xóa", rồi "Bỏ gắn", rồi tạo lại (đừng bấm khôi phục).`);
               }
               throw new Error(kernelErrorText(err));
             }
-            store.link(email, created.profile_id, proxy.id);
+            // The gate, before the profile is offered for use: same measurement and rules as ads:batch. The
+            // profile is still empty here, so one that fails may be deleted directly (rule 1).
+            const id = created.profile_id;
+            claim(ctx, claims, id);
+            rememberGate(id, { status: 'pending', email, passed: 0, total: 0, fails: [], reported: [], identity: null });
+            ctx.update(email, 'checking', `#${created.profile_no}: cổng kiểm (mở ẩn, trang trên máy này)`);
+            const gate = await runGate(ads, created, { seen: seenIdentities(state.gate, (pid) => !monitor.profile || Boolean(monitor.profile(pid)) || store.byProfile?.(pid)) });
+            for (const r of gate.reported) ctx.log(`Cổng kiểm, chỉ báo: ${r}`, { key: email });
+            if (!gate.ok) {
+              for (const f of gate.fails) ctx.log(`Trượt cổng kiểm: ${f}`, { key: email, level: 'error' });
+              const score = gate.total ? ` (${gate.passed}/${gate.total} mục đạt)` : '';
+              const kept = await deleteFailed(ads, id);
+              if (kept === null) {
+                delete state.gate[id];
+                (persist.flush ?? persist)();
+                ctx.update(email, 'gate-failed', `Trượt cổng kiểm${score}: ${gate.fails.join('; ')}. Profile rỗng vừa tạo đã xóa, email chưa gắn gì: bấm "Tạo profile" để thử lại.`);
+              } else {
+                rememberGate(id, { status: 'fail', email, ...gate });
+                store.link(email, id, proxy.id);
+                await ads.updateProfile(id, { remark: remarkFailed(gate.fails) })
+                  .catch((err) => ctx.log(`Không ghi được ghi chú "trượt cổng" vào profile: ${err.message}`, { key: email, level: 'warn' }));
+                ctx.update(email, 'gate-failed', `Trượt cổng kiểm${score}: ${gate.fails.join('; ')}. KHÔNG xóa được (${kept}): profile #${created.profile_no} giữ lại và bị khóa, đừng dùng.`);
+              }
+              gateFailed++;
+              return;
+            }
+            rememberGate(id, { status: 'pass', email, ...gate });
+            store.link(email, id, proxy.id);
+            // Only now: any write ends "freshly created and empty", and a failed profile must stay deletable.
+            await ads.updateProfile(id, { remark: 'Tạo từ kho tài khoản (dashboard)' })
+              .catch((err) => ctx.log(`Đạt cổng nhưng chưa xóa được ghi chú "chưa qua cổng kiểm" (sửa tay trong AdsPower): ${err.message}`, { key: email, level: 'warn' }));
             const n = (usage.get(proxy.id)?.count ?? 0) + (newOnProxy ? 1 : 0);
             const saved = await firstSave(ctx, email, created.profile_id);
-            ctx.update(email, saved.ok ? 'done' : 'warn', `#${created.profile_no} · Chrome ${created.chrome_version} · proxy #${proxy.id} (${n}/${limit}) · ${saved.text}`);
+            ctx.update(email, saved.ok ? 'done' : 'warn', `#${created.profile_no} · Chrome ${created.chrome_version} · cổng kiểm đạt ${gate.passed}/${gate.total} · proxy #${proxy.id} (${n}/${limit}) · ${saved.text}`);
           });
+          r.failed += gateFailed;
           clearKernelCache();
           monitor.tick({ full: true });
           return r;

@@ -56,6 +56,7 @@ const ITEM_STATUS = {
   'known-diff': ['Khác phần đã biết', 'warn'],
   partial: ['Khớp, thiếu bản gốc', 'warn'],
   mismatch: ['Lệch', 'bad'],
+  'gate-failed': ['Trượt cổng kiểm', 'bad'],
 };
 const RUNNING_ITEM = new Set(['opening', 'checking', 'logging-in', 'waiting-email', 'waiting-captcha', 'closing', 'working']);
 const JOB_STATUS = {
@@ -66,7 +67,7 @@ const JOB_STATUS = {
   cancelled: ['Đã hủy', 'neutral'],
   interrupted: ['Bị ngắt', 'warn'],
 };
-const ATTENTION = new Set(['logged-out', 'login-failed', 'error', 'no-handler']);
+const ATTENTION = new Set(['logged-out', 'login-failed', 'error', 'no-handler', 'gate-failed']);
 const GOOD_LOGIN = new Set(['ok', 'logged-in']);
 
 function pill(status, map = ITEM_STATUS, extra = '') {
@@ -196,7 +197,7 @@ function onJobEnded(job) {
     // the profile list refresh that follows these jobs takes a few seconds
     if (S.tab === 'vault') setTimeout(loadVault, 4000);
   }
-  const bad = (job.items ?? []).filter((it) => ['error', 'logged-out', 'login-failed', 'mismatch'].includes(it.status)).length;
+  const bad = (job.items ?? []).filter((it) => ['error', 'logged-out', 'login-failed', 'mismatch', 'gate-failed'].includes(it.status)).length;
   if (job.status === 'failed') toast(`${job.title}: ${job.error ?? 'lỗi'}`, 'bad');
   else if (job.lane === 'long') toast(`${job.title}: xong${bad ? ` · ${bad} cần chú ý` : ''}`, bad ? 'bad' : '');
 }
@@ -311,13 +312,23 @@ function loginCell(p) {
     .join('')}</div>`;
 }
 
+/** Verify gate of a profile made here: what it is, and for one that did not pass, every reason. */
+const gateBlocked = (x) => Boolean(x.gate && x.gate.status !== 'pass');
+function gateLine(x, { pass = true } = {}) {
+  const g = x.gate;
+  if (!g) return '';
+  if (g.status === 'pass') return pass ? `<div class="cell-sub">Cổng kiểm: đạt ${esc(g.passed)}/${esc(g.total)} · ${timeTag(g.at)}</div>` : '';
+  if (g.status === 'pending') return '<div class="cell-sub err-text">Cổng kiểm chưa chạy xong: đừng dùng profile này</div>';
+  return `<div><span class="pill bad"><span class="dot"></span>Trượt cổng kiểm${g.total ? ` ${esc(g.passed)}/${esc(g.total)}` : ''}</span></div>${g.fails.map((f) => `<div class="cell-sub err-text">${esc(f)}</div>`).join('')}`;
+}
+
 function stateCell(p) {
   const busy = busyOf(p.id);
   const open = isOpen(p.id);
   const parts = [];
   if (busy) parts.push(`<span class="pill info" title="${esc(busy.title)}"><span class="spin" aria-hidden="true"></span>${busy.status === 'queued' ? 'Đang chờ việc' : 'Đang chạy việc'}</span>`);
   parts.push(open ? '<span class="pill good"><span class="dot"></span>Đang mở</span>' : '<span class="pill"><span class="dot"></span>Đóng</span>');
-  return `<div class="pills">${parts.join('')}</div>${busy ? `<div class="cell-sub">${esc(busy.title)}</div>` : ''}`;
+  return `<div class="pills">${parts.join('')}</div>${gateLine(p, { pass: false })}${busy ? `<div class="cell-sub">${esc(busy.title)}</div>` : ''}`;
 }
 
 function proxyCell(p) {
@@ -376,8 +387,8 @@ function renderProfiles() {
           <td class="col-actions"><div class="row-actions">
             ${open
               ? `<button class="btn btn-sm" type="button" data-act="close" data-id="${esc(p.id)}" ${busy ? 'disabled' : ''}>Đóng</button>`
-              : `<button class="btn btn-sm" type="button" data-act="open" data-id="${esc(p.id)}" ${busy ? 'disabled' : ''}>Mở</button>`}
-            <button class="btn btn-sm" type="button" data-act="export" data-id="${esc(p.id)}" ${busy || !canSave(p) ? 'disabled' : ''} title="${canSave(p) ? 'Lưu cookie, UA, proxy của profile này' : 'Chưa gắn email: gắn email trong Kho tài khoản rồi mới lưu dữ liệu'}">Xuất</button>
+              : `<button class="btn btn-sm" type="button" data-act="open" data-id="${esc(p.id)}" ${busy || gateBlocked(p) ? 'disabled' : ''}>Mở</button>`}
+            <button class="btn btn-sm" type="button" data-act="export" data-id="${esc(p.id)}" ${busy || !canSave(p) || gateBlocked(p) ? 'disabled' : ''} title="${canSave(p) ? 'Lưu cookie, UA, proxy của profile này' : 'Chưa gắn email: gắn email trong Kho tài khoản rồi mới lưu dữ liệu'}">Xuất</button>
             <button class="icon-btn" type="button" data-menu="${esc(p.id)}" aria-haspopup="menu" aria-label="Thêm thao tác cho ${esc(p.name)}">⋯</button>
           </div></td>
         </tr>`;
@@ -864,6 +875,7 @@ function fidelityCell(x, ref) {
   const s = f.summary;
   return `<span class="pill ${tone}"><span class="dot"></span>${esc(text)}</span>
     <div class="cell-sub">${esc(`${s.ok}/${s.total - s.skip} khớp${s.diff ? ` · ${s.diff} lệch` : ''}${s.known ? ` · ${s.known} khác đã biết` : ''}`)} · ${timeTag(f.at)}</div>
+    ${f.gate ? `<div class="cell-sub ${f.gate.verdict === 'pass' ? '' : 'err-text'}">Cổng kiểm: ${f.gate.verdict === 'not-measured' ? 'chưa đo được' : `${f.gate.verdict === 'pass' ? 'đạt' : 'TRƯỢT'} ${esc(f.gate.passed)}/${esc(f.gate.total)}`}</div>` : ''}
     <button class="link-btn" type="button" data-report="${esc(ref)}">Xem phiếu đối chiếu</button>`;
 }
 
@@ -919,7 +931,7 @@ function accountActions(a, v) {
         ${removeBtn}`;
     case 'active': {
       const logged = ['ok', 'logged-in'].includes(latestLogin2(a)?.[1]?.status);
-      return `<button class="btn btn-sm ${logged ? '' : 'btn-primary'}" type="button" data-vault="login" data-ref="${ref}" ${lock}>Kiểm & đăng nhập</button>
+      return `<button class="btn btn-sm ${logged ? '' : 'btn-primary'}" type="button" data-vault="login" data-ref="${ref}" ${gateBlocked(a) ? 'disabled title="Trượt cổng kiểm: không dùng"' : lock}>Kiểm & đăng nhập</button>
         <button class="btn btn-sm" type="button" data-vault="store" data-ref="${ref}" ${lock}>Xóa trình duyệt…</button>
         ${a.bundle || a.fidelity ? `<button class="btn btn-sm" type="button" data-vault="check" data-ref="${ref}" ${lock}>Đối chiếu</button>` : ''}
         ${a.nameMismatch ? `<button class="btn btn-sm" type="button" data-vault="rename" data-ref="${ref}" ${busy ? 'disabled' : ''}>Đổi tên thành email</button>` : ''}
@@ -1023,7 +1035,7 @@ function renderVault() {
         .map((a) => `<tr>
         <td>${['none', 'active'].includes(a.status) ? `<input type="checkbox" data-vault-sel="${esc(a.email)}" ${S.vaultSel.has(a.email) ? 'checked' : ''} aria-label="Chọn ${esc(a.email)}">` : ''}</td>
         <td><div class="cell-title">${esc(a.email)} ${a.isTest ? '<span class="pill test">TEST</span>' : ''}</div>${mailboxLine(a)}</td>
-        <td>${statusCell(a, v)}${profileLine(a)}${loginLine(a)}${a.nameMismatch ? '<div class="cell-sub err-text">Tên profile khác email</div>' : ''}</td>
+        <td>${statusCell(a, v)}${profileLine(a)}${a.status === 'active' ? gateLine(a) : ''}${loginLine(a)}${a.nameMismatch ? '<div class="cell-sub err-text">Tên profile khác email</div>' : ''}</td>
         <td>${vaultProxyCell(a, v)}</td>
         <td>${baselineCell(a)}</td>
         <td>${a.profile ? fidelityCell(a, `acc:${a.email}`) : '<span class="muted small">—</span>'}</td>
@@ -1041,7 +1053,7 @@ function renderVault() {
         .map((u) => `<tr>
         <td class="num">${esc(u.profile.no || '?')}</td>
         <td title="${esc(u.profile.id)}"><div class="cell-title">${esc(u.profile.name || '(không tên)')} ${u.isTest ? '<span class="pill test">TEST</span>' : ''}</div><div class="cell-sub">${esc(u.profile.groupName || 'Chưa nhóm')}</div></td>
-        <td>${statusCell(u, v)}</td>
+        <td>${statusCell(u, v)}${u.status === 'active' ? gateLine(u) : ''}</td>
         <td>${baselineCell(u)}</td>
         <td class="col-actions"><div class="row-actions">${unlinkedActions(u, v)}</div></td>
       </tr>`)
@@ -1153,6 +1165,12 @@ async function showReport(id) {
       </tbody>`;
     })
     .join('');
+  const g = report.gate;
+  const gateTable = !g ? '' : `
+      <div class="note ${g.verdict === 'pass' ? '' : 'warn'}"><strong>Cổng kiểm trên profile dựng lại:</strong> ${esc({ pass: `đạt ${g.passed}/${g.total}`, fail: `TRƯỢT, đạt ${g.passed}/${g.total}` }[g.verdict] ?? `chưa đo được (${g.error})`)}. Chỉ báo: profile không bị xóa hay sửa.</div>
+      ${g.checks.length ? `<details ${g.verdict === 'fail' ? 'open' : ''}><summary class="small">Từng mục của cổng</summary><div class="table-wrap"><table class="mini"><thead><tr><th>Mục</th><th>Kết quả</th></tr></thead><tbody>${g.checks
+        .map((c) => `<tr><td>${esc(c.id)}${c.detail ? `<div class="cell-sub">${esc(c.detail)}</div>` : ''}</td><td><span class="pill ${c.ok ? 'good' : c.enforced ? 'bad' : 'warn'}">${c.ok ? 'đạt' : c.enforced ? 'trượt' : 'chỉ báo'}</span></td></tr>`)
+        .join('')}</tbody></table></div></details>` : ''}`;
   openDialog({
     title: `Phiếu đối chiếu · ${report.name}`,
     confirm: 'Đóng',
@@ -1161,6 +1179,7 @@ async function showReport(id) {
     body: `
       <div class="note ${tone === 'good' ? '' : tone}"><span class="pill ${tone}"><span class="dot"></span>${esc(text)}</span> ${esc(headline)}</div>
       <div class="cell-sub">Profile ${esc(report.profileId)}${report.recreated ? ` (tạo lại từ ${esc(report.sourceId)})` : ''} · lưu ${esc(fullTime(Date.parse(report.exportedAt)))} · đối chiếu ${esc(fullTime(report.at))}</div>
+      ${gateTable}
       <label class="check small"><input type="checkbox" id="f-only-diff" ${s.diff || s.known ? 'checked' : ''}><span>Chỉ hiện chỗ không khớp</span></label>
       <div class="table-wrap"><table class="mini report"><thead><tr><th>Trường</th><th>Bản gốc</th><th>Bây giờ</th><th>Kết quả</th></tr></thead>${sections}</table></div>`,
   });
@@ -1375,7 +1394,7 @@ function createDialog(emails) {
       <div class="note">Mỗi email một profile mới, tên = email. Bản Chrome theo tỉ lệ, proxy tự gán (tối đa ${esc(v.proxyLimit)} tài khoản/proxy). Còn ${esc(Math.max(0, v.limit - v.used))} chỗ trống.</div>
       <label class="field"><span>Nhóm</span><select class="input" id="f-group"><option value="0">Chưa nhóm</option>${(S.snap?.groups ?? []).map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}</select></label>
       <ul class="plain">${emails.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>
-      <div class="cell-sub">Tạo xong, bấm "Kiểm & đăng nhập" để đăng nhập.</div>`,
+      <div class="cell-sub">Tạo xong, profile được mở ẩn để qua cổng kiểm (khoảng 15 giây). Trượt thì bị xóa ngay (profile còn rỗng) hoặc bị khóa, kèm lý do. Đạt thì bấm "Kiểm & đăng nhập" để đăng nhập.</div>`,
     onConfirm: (dlg) => act('create', { emails, groupId: $('#f-group', dlg).value }).then(() => {
       S.vaultSel.clear();
       setTimeout(loadVault, 3000);

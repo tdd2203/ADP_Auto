@@ -4,24 +4,12 @@
 //
 //   node scripts/browser/adspower-batch-create.mjs <template.xlsx|.csv|.tsv> "<group>" ["group remark"] [options]
 //
-//   --dry-run              read the template and print the machine plan; nothing is created
-//   --limit N / --offset M process N rows starting at row M (0-based)
-//   --concurrency N        profiles created + verified per wave (default 8, capped by free slots)
-//   --max-retries N        re-creations per row when the gate fails (default 10)
-//   --noise-mode batch|clean   batch (default): noise ON. clean: macOS only
-//   --country cc           country of the proxy for rows without a countrycode (vn, us, id, ...)
-//   --languages a,b,...    one explicit navigator.languages list for every row (wins over any country)
-//                          A row with no known country and no --languages stops the run before anything is created.
-//   --no-verify            create everything at once without opening a browser (unverified)
-//   --headed               verify with a visible window instead of hidden
-//   --allow-duplicate-names
-//   --report <path>        default out/batch/<template name>.report.json
-//   --inject-fail N        TEST ONLY: treat the first attempt of row N (1-based) as a gate failure
-//   --os windows|mac       TEST ONLY: override host detection (plan / dry-run on the other OS)
+// Options: --help (src/browser/adspower/batch-options.js).
 import fs from 'node:fs';
 import path from 'node:path';
 import { AdsPower, PROJECT_ROOT, detectHostOs, HOST_OS_LABEL } from '../../src/browser/adspower/index.js';
 import { parseTemplateFile } from '../../src/browser/adspower/template.js';
+import { parseBatchArgs, kernelOption, BATCH_HELP } from '../../src/browser/adspower/batch-options.js';
 import { startProbeServer } from '../../src/browser/adspower/probe-server.js';
 import { addSeen, uaDataOf } from '../../src/browser/adspower/fingerprint-verify.js';
 import {
@@ -29,43 +17,30 @@ import {
   fillFields, measureProfile, judge, noiseOverrides, selectRows, createOptions,
 } from '../../src/browser/adspower/batch-create.js';
 
-function parseArgs(argv) {
-  const a = { positional: [], concurrency: 8, maxRetries: 10, noiseMode: 'batch', offset: 0, limit: 0, verify: true, headless: true };
-  const val = (i) => { if (argv[i + 1] === undefined) throw new Error(`${argv[i]} needs a value`); return argv[i + 1]; };
-  for (let i = 0; i < argv.length; i++) {
-    const k = argv[i];
-    if (k === '--dry-run') a.dryRun = true;
-    else if (k === '--no-verify') a.verify = false;
-    else if (k === '--headed') a.headless = false;
-    else if (k === '--allow-duplicate-names') a.allowDuplicateNames = true;
-    else if (k === '--limit') a.limit = Number(val(i++));
-    else if (k === '--offset') a.offset = Number(val(i++));
-    else if (k === '--concurrency') a.concurrency = Math.max(1, Number(val(i++)));
-    else if (k === '--max-retries') a.maxRetries = Math.max(0, Number(val(i++)));
-    else if (k === '--noise-mode') a.noiseMode = val(i++);
-    else if (k === '--country') a.country = val(i++).toLowerCase();
-    else if (k === '--languages') a.languages = val(i++).split(',').map((x) => x.trim()).filter(Boolean);
-    else if (k === '--report') a.report = val(i++);
-    else if (k === '--inject-fail') a.injectFail = Number(val(i++));
-    else if (k === '--os') a.os = val(i++);
-    else if (k.startsWith('--')) throw new Error(`unknown option ${k}`);
-    else a.positional.push(k);
-  }
-  [a.file, a.group, a.groupRemark = ''] = a.positional;
-  return a;
-}
-
-const args = parseArgs(process.argv.slice(2));
-if (!args.file || !args.group) {
-  console.log('usage: node scripts/browser/adspower-batch-create.mjs <template.xlsx|.csv|.tsv> "<group>" ["group remark"] [--dry-run] [--limit N] ...');
+let args;
+try {
+  args = parseBatchArgs(process.argv.slice(2));
+} catch (err) {
+  console.log(err.message);
   process.exit(1);
 }
+if (args.help) { console.log(BATCH_HELP); process.exit(0); }
+if (!args.file || !args.group) { console.log(BATCH_HELP); process.exit(1); }
 if (!fs.existsSync(args.file)) { console.log(`template not found: ${args.file}`); process.exit(1); }
 
 const os = args.os ?? detectHostOs();
 const fpOverrides = noiseOverrides(args.noiseMode, os);
 const noise = args.noiseMode === 'batch';
 console.log(`host: ${HOST_OS_LABEL[os]} (detected ${process.platform}/${process.arch}${args.os ? `, overridden to ${args.os}` : ''}) -> profiles are ${os === 'mac' ? 'Apple Silicon Macs' : 'Windows x64 PCs'}`);
+
+// Checked before anything is read or sent, also in a dry run.
+let kernel = null;
+try {
+  if (args.kernel) kernel = kernelOption(args.kernel, new AdsPower({ account: 'test' }).getKernelSettings());
+} catch (err) {
+  console.log(err.message);
+  process.exit(1);
+}
 
 const { records: all, skippedHelperRows } = parseTemplateFile(args.file);
 const records = selectRows(all, args);
@@ -95,7 +70,8 @@ if (testRows && testRows !== records.length) {
   console.log(`${testRows} of ${records.length} rows are TEST profiles: they belong to another AdsPower account. Put them in a separate file.`);
   process.exit(1);
 }
-const ads = new AdsPower({ account: testRows ? 'test' : 'real' });
+const ads = new AdsPower({ account: testRows ? 'test' : 'real', ...(args.writeIntervalMs ? { minGapMs: args.writeIntervalMs } : {}) });
+console.log(`interval between requests: ${ads.cfg.minGapMs} ms (1-per-second endpoints: ${ads.cfg.slowGapMs} ms)`);
 if (!(await ads.status())) { console.log('AdsPower Local API is not reachable.'); process.exit(1); }
 const limit = Number(process.env.UI_PROFILE_LIMIT) || 22;
 const { group_id: groupId, created: groupCreated } = await ads.ensureGroup(args.group, args.groupRemark);
@@ -109,7 +85,7 @@ const { pending, skipped, incomplete } = splitPending(prepared, existing, { ...a
 for (const s of skipped) console.log(`  skip (name exists in group): ${s.record.name}`);
 for (const s of incomplete) console.log(`  INCOMPLETE ${s.record.name}: a profile with this name exists (${existing.get(s.record.name).join(', ')}) and at least one has no finished record in this report (an interrupted run, an undeleted gate failure, or made by hand). It may be empty or unchecked. Not touched: check it, then retire it or finish it by hand.`);
 const allowedVersions = ads.newProfileVersions();
-console.log(`Chrome versions allowed for new profiles (rule 7): ${allowedVersions.join(', ')}`);
+console.log(`Chrome versions allowed for new profiles (rule 7): ${allowedVersions.join(', ')}${kernel ? `; --kernel ${kernel}` : ''}`);
 
 let created = 0;
 let failed = 0;
@@ -123,7 +99,7 @@ const t0 = Date.now();
 const note = (item) => { report.items.push({ ...item, at: new Date().toISOString() }); saveReport(reportPath, report); };
 const freeSlots = async () => limit - (await ads.listProfiles()).length;
 
-const createEmpty = (task) => ads.createProfile(emptyCreateBody(task, groupId, fpOverrides), createOptions(task, os, { fresh: true }));
+const createEmpty = (task) => ads.createProfile(emptyCreateBody(task, groupId, fpOverrides), createOptions(task, os, { fresh: true, kernel }));
 
 if (!args.verify) {
   console.log('no-verify: profiles are created with their data at once and are NOT checked.');
@@ -131,7 +107,7 @@ if (!args.verify) {
     if ((await freeSlots()) < 1) { console.log('no free profile slot left: stopping.'); stopped = true; break; }
     try {
       const body = { ...emptyCreateBody(task, groupId, fpOverrides), ...fillFields(task.record) };
-      const res = await ads.createProfile(body, createOptions(task, os));
+      const res = await ads.createProfile(body, createOptions(task, os, { kernel }));
       created++;
       note({ name: task.record.name, status: 'ok_unverified', profile_id: res.profile_id, preset: task.preset.key });
       console.log(`  created (unverified) ${res.profile_id} ${task.record.name} | ${task.preset.key}`);

@@ -43,8 +43,22 @@ test('with settings: the old values plus exactly the allow-listed launch fields'
   assert.deepEqual(r.launch, {
     langs: 'vi-VN,vi,en', screenSize: '1920,1080', webrtcDisabled: false, webrtcAddress: true, webrtcStun: true, webrtcPolicy: false,
     speechReplaced: true, mediaDevices: true, mediaMask: { audioinput: 2, videoinput: 1, audiooutput: 1 },
-    macAddress: '00-11-22-33-44-55', deviceName: 'PC-TEST1',
+    macAddress: '00-11-22-33-44-55', deviceName: 'PC-TEST1', webgpu: null,
   });
+});
+
+test('webgpu: each measured mode, and unknown when the WebGLFP file cannot be read', async () => {
+  const gl = { UNMASKED_VENDOR_WEBGL: 'Google Inc. (Intel)', UNMASKED_RENDERER_WEBGL: 'ANGLE (Intel, X)', SUPPORTED_EXTENSIONS: [] };
+  const mode = async (file, switches = '') => (await read({
+    settings: true, commandLine: async () => `${line({ ...PARAMS, WebGLFP: 'x:/glfp' })} ${switches}`,
+    readFile: (f) => (f === 'x:/glfp' ? (typeof file === 'string' ? file : JSON.stringify(file)) : encode(STATIC)),
+  })).launch.webgpu;
+  assert.equal(await mode({ ...gl, GPUAdapterInfo: { vendor: 'intel', architecture: 'gen-12lp' } }), 'match');
+  assert.equal(await mode(gl), 'real');
+  assert.equal(await mode(gl, '--disable-features=WebGPU,WebGPUService,Other'), 'disabled');
+  assert.equal(await mode(gl, '--disable-features=WebGPUService,Other'), 'real');
+  for (const f of ['proxypass1 not json', '', 'null', '{}']) assert.equal(await mode(f), null);
+  assert.equal((await read({ settings: true })).launch.webgpu, null);
 });
 
 test('no proxy credential, key, cookie path, IP or ws endpoint is returned', async () => {

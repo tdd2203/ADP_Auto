@@ -258,6 +258,8 @@ export class AdsPower {
    *   country:   ISO-3166 alpha-2 of the proxy's exit IP, e.g. 'VN'
    *   languages: explicit navigator.languages list (wins over country)
    *   languageVariant: which of the country's lists (a whole number; default: from the name, so a retry gets the same)
+   *   kernel:    Chrome version for this NEW profile instead of a draw; only one with a weight above 0 (rule 7). Counted
+   *              in the ledger like a drawn one, so later draws make up for it. Not with a named version.
    *   preset:    force one machine (from generateHardwarePlan) instead of a random one
    *   fresh:     the caller promises to create it EMPTY (verify-gate flow), so that a gate failure may delete
    *              it directly (deleteFreshProfiles). Anything that would put data in it is refused.
@@ -283,6 +285,8 @@ export class AdsPower {
       if (filled.length) throw new Error(`createProfile: { fresh: true } profiles must be created empty; remove ${filled.join(', ')} and write them after the gate passes`);
       if (requested.version) throw new Error('createProfile: { fresh: true } is for NEW profiles only, not for a recreate with a named Chrome version');
     }
+
+    if (options.kernel && requested.version) throw new Error('createProfile: options.kernel is for NEW profiles only; this one names its Chrome version already');
 
     let machine = { hardware_preset: null, host_os: null, screen_resolution: null, launch_args: null, languages: null, country: null, fingerprint_config: null };
     if (!requested.version) {
@@ -337,6 +341,14 @@ export class AdsPower {
     };
     const draw = () => {
       const settings = readKernelSettings(this.cfg.kernelSettingsFile);
+      if (options.kernel) {
+        const version = String(options.kernel);
+        const allowed = newProfileVersions(settings);
+        if (!allowed.includes(version)) {
+          throw new KernelVersionError(`createProfile: Chrome ${version} has no weight above 0 in the kernel settings (rule 7; allowed for new profiles: ${allowed.join(', ') || 'none'}).`, { code: 'NOT_IN_LIST', version });
+        }
+        return version;
+      }
       return pickByShare(settings.versions, readLedgerVersions(this.cfg.kernelLedgerFile, settings.updated_at));
     };
     if (isTest) {

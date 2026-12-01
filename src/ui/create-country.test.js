@@ -34,6 +34,7 @@ test('a profile created but not fully set up is linked to the email, so it is no
   const broken = createActions({
     ads: {
       call: async () => ({ list: [{ proxy_id: '7' }] }),
+      listProfiles: async () => [],
       createProfile: async () => { throw Object.assign(new Error('boom'), { profile: { profile_id: 'p1' } }); },
       cfg: { testProxyIds: [] },
     },

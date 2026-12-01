@@ -18,6 +18,7 @@ import { RECYCLE_DAYS } from '../browser/session/index.js';
 import { listBundles } from './bundles.js';
 import { savedProxies, proxyUsage, proxyHistory, proxyIdOf, isTestEmail, profileNameFor, REMOVE_GRACE_DAYS } from './accounts.js';
 import { mailboxes } from './settings.js';
+import { publicGate } from './new-profile-gate.js';
 
 export const PLAN_LIMIT = Number(process.env.UI_PROFILE_LIMIT) || 22;
 export const WARN_DAYS = 5;
@@ -41,7 +42,7 @@ function daysLeft(item) {
 
 function fidelitySummary(report) {
   if (!report) return null;
-  return { at: report.at, verdict: report.verdict, summary: report.summary, bundleFile: report.bundleFile, recreated: report.recreated };
+  return { at: report.at, verdict: report.verdict, summary: report.summary, bundleFile: report.bundleFile, recreated: report.recreated, gate: report.gate ? { verdict: report.gate.verdict, passed: report.gate.passed, total: report.gate.total } : null };
 }
 
 /** Newest bundle per source profile; one that measured the fingerprint wins over a newer one that did not. */
@@ -108,6 +109,7 @@ export async function buildVault({ ads, monitor, state, store }) {
       proxy: acc.proxyId ? proxyView(acc.proxyId) : null,
       bundle: acc.profileId ? bundles.get(acc.profileId) ?? null : null,
       fidelity: acc.profileId ? fidelitySummary(state.fidelity[acc.profileId]) : null,
+      gate: publicGate(state.gate?.[acc.profileId], monitor.profile(acc.profileId)),
       login: acc.profileId ? state.login[acc.profileId] ?? {} : {},
       mailbox: boxes ? (box ? { found: true, expiresAt: box.expiresAt, suspended: box.suspended, tag: box.tag, category: box.category } : { found: false }) : null,
     };
@@ -121,7 +123,7 @@ export async function buildVault({ ads, monitor, state, store }) {
   const push = (id, extra) => {
     if (linked.has(id) || seen.has(id)) return;
     seen.add(id);
-    unlinked.push({ ...profileState(id, ctx), bundle: bundles.get(id) ?? null, fidelity: fidelitySummary(state.fidelity[id]), ...extra });
+    unlinked.push({ ...profileState(id, ctx), bundle: bundles.get(id) ?? null, fidelity: fidelitySummary(state.fidelity[id]), gate: publicGate(state.gate?.[id], monitor.profile(id)), ...extra });
   };
   for (const p of monitor.profiles) push(p.id, { isTest: p.isTest, proxyId: proxyIdOf(proxies, p) });
   for (const x of bin) if (!String(x.name ?? '').startsWith('TEST')) push(String(x.profile_id), { isTest: false });

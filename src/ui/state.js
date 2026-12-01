@@ -1,5 +1,5 @@
 // Dashboard state kept between runs: last login check per profile and site, the email used to
-// log each profile in, the last fidelity report per profile, and the history of jobs. Lives in data/ui/ (git-ignored). No cookie values,
+// log each profile in, the last fidelity report per profile, the verify gate's result per created profile, and the history of jobs. Lives in data/ui/ (git-ignored). No cookie values,
 // passwords or verification links are ever written here.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,20 +9,22 @@ export const UI_DATA_DIR = path.join(PROJECT_ROOT, 'data', 'ui');
 const FILE = path.join(UI_DATA_DIR, 'state.json');
 const MAX_JOBS = 100;
 
-/** @returns {{login:Record<string,Record<string,{status:string,at:number,href:string,detail?:string}>>, emails:Record<string,string>, fidelity:Record<string,object>, jobs:object[]}} */
-export function loadState() {
+/** @returns {{login:Record<string,Record<string,{status:string,at:number,href:string,detail?:string}>>, emails:Record<string,string>, fidelity:Record<string,object>, gate:Record<string,object>, jobs:object[]}} */
+export function loadState(file = FILE) {
   try {
-    const s = JSON.parse(fs.readFileSync(FILE, 'utf8'));
-    return { login: s.login ?? {}, emails: s.emails ?? {}, fidelity: s.fidelity ?? {}, jobs: Array.isArray(s.jobs) ? s.jobs : [] };
-  } catch {
-    return { login: {}, emails: {}, fidelity: {}, jobs: [] };
+    const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return { login: s.login ?? {}, emails: s.emails ?? {}, fidelity: s.fidelity ?? {}, gate: s.gate ?? {}, jobs: Array.isArray(s.jobs) ? s.jobs : [] };
+  } catch (err) {
+    // Holds the gate's locks: a file that exists but cannot be read must not become "no locks".
+    if (err.code !== 'ENOENT') throw new Error(`Không đọc được ${file} (${err.message}): sửa hoặc khôi phục file này rồi chạy lại dashboard.`);
+    return { login: {}, emails: {}, fidelity: {}, gate: {}, jobs: [] };
   }
 }
 
 function writeNow(state) {
   fs.mkdirSync(UI_DATA_DIR, { recursive: true });
   const tmp = `${FILE}.tmp`;
-  const data = { login: state.login, emails: state.emails, fidelity: state.fidelity, jobs: state.jobs.slice(-MAX_JOBS) };
+  const data = { login: state.login, emails: state.emails, fidelity: state.fidelity, gate: state.gate, jobs: state.jobs.slice(-MAX_JOBS) };
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
   fs.renameSync(tmp, FILE);
 }

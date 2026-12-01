@@ -46,6 +46,7 @@ test('Mac presets: 14 machines, unique keys, every core count is one AdsPower ac
   assert.ok(!CPU_VALUES.includes('14'));
   assert.deepEqual([...new Set(MAC_PRESETS.map((p) => p.hardware_concurrency))].sort(), ['10', '12', '16', '24', '8']);
   assert.equal(presetsForOs('windows'), WINDOWS_PRESETS);
+  for (const p of WINDOWS_PRESETS) assert.deepEqual(p.webgl_config.webgpu, { webgpu_switch: '1' });
   for (const p of WINDOWS_PRESETS) assert.ok(['intel', 'nvidia', 'amd'].includes(p.gpu_vendor) && p.os === 'windows');
   const plan = generateHardwarePlan(20, { presets: drawable });
   for (let i = 1; i < plan.length; i++) assert.notEqual(plan[i].key, plan[i - 1].key);
@@ -609,6 +610,7 @@ test('createProfile stores launch args and languages without ending freshness; a
     const sent = ads.log.find(([c]) => c === 'create-browser')[2].fingerprint_config;
     assert.deepEqual([sent.fonts, sent.automatic_timezone, sent.location_switch, sent.location, sent.do_not_track], [['all'], '1', '1', 'ask', 'default'], 'the create request carries them');
     assert.equal(p.launch_args[0], '--force-device-scale-factor=1');
+    assert.deepEqual(sent.webgl_config.webgpu, { webgpu_switch: '1' }, 'webgpu is sent, not left to the default');
     assert.equal(ads.log.find(([c]) => c === 'create-browser')[2].launch_args, undefined, 'create-browser does not take launch_args');
     assert.deepEqual(ads.direct.map((d) => d.body), [{ profile_id: p.profile_id, fingerprint_config: { language: langs, language_switch: '0', page_language_switch: '1' } }]);
     assert.deepEqual([p.languages, p.country], [langs, 'VN']);
@@ -629,6 +631,21 @@ test('createProfile stores launch args and languages without ending freshness; a
       assert.equal(ads.isFresh(q.profile_id), false);
       await assert.rejects(() => ads.deleteFreshProfiles([q.profile_id]), (e) => e.code === 'DELETE_REFUSED');
     }
+  });
+});
+
+test('createProfile options.kernel: only a weight above 0, counted like a draw, never with a named version', async () => {
+  await withFake(async (ads) => {
+    const p = await ads.createProfile({ name: 'real-k', proxyid: '5' }, { os: 'windows', country: 'VN', kernel: '155' });
+    assert.deepEqual([p.chrome_version, p.kernel_pick], ['155', 'quota']);
+    assert.match(fs.readFileSync(ads.cfg.kernelLedgerFile, 'utf8'), /"155"/);
+    for (const kernel of ['156', '157', 'latest']) {
+      for (const name of ['real-k', 'TEST-k']) {
+        await assert.rejects(() => ads.createProfile({ name, proxyid: '5' }, { os: 'windows', country: 'VN', kernel }), (e) => e.code === 'NOT_IN_LIST' && /rule 7/.test(e.message));
+      }
+    }
+    await assert.rejects(() => ads.createProfile({ name: 'real-k', proxyid: '5', fingerprint_config: { browser_kernel_config: { version: '155' } } }, { kernel: '155' }), /NEW profiles only/);
+    assert.equal(ads.profiles.length, 1, 'a refusal creates nothing');
   });
 });
 
@@ -845,7 +862,7 @@ test('batch driver: rows are numbered per country before the cut, and the countr
   // the driver must use both, or the tests above prove nothing about it
   const driver = fs.readFileSync(new URL('../../../scripts/browser/adspower-batch-create.mjs', import.meta.url), 'utf8');
   for (const wiring of ['const records = selectRows(all, args);', 'planBatch(records, os, { country: args.country, languages: args.languages })',
-    'createOptions(task, os, { fresh: true })', 'judge({ os, measured: m.measured, created: m, ']) assert.ok(driver.includes(wiring), wiring);
+    'createOptions(task, os, { fresh: true, kernel })', 'judge({ os, measured: m.measured, created: m, ']) assert.ok(driver.includes(wiring), wiring);
   // a row that names the --country itself counts together with the rows that leave it blank
   assert.deepEqual(selectRows([{ countrycode: 'vn' }, { countrycode: '' }, { countrycode: 'VN' }], { country: 'vn' }).map((r) => r.langVariant), [0, 1, 2]);
   for (const countrycode of ['vnm', 'xk']) {

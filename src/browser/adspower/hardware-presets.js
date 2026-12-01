@@ -52,7 +52,7 @@ export const DEVICE_MEMORY = '8';
  * @property {string} hardware_concurrency one of CPU_VALUES
  * @property {string} device_memory always DEVICE_MEMORY
  * @property {'2'} webgl
- * @property {{unmasked_vendor:string, unmasked_renderer:string}} webgl_config
+ * @property {{unmasked_vendor:string, unmasked_renderer:string, webgpu:{webgpu_switch:'1'}}} webgl_config
  */
 
 const angle = (vendor, model, hex) =>
@@ -82,6 +82,10 @@ function makePreset(key, { label, weight, form, cores, vendor, model, hex, arch 
     webgl_config: {
       unmasked_vendor: `Google Inc. (${vendor})`,
       unmasked_renderer: angle(vendor, model, hex),
+      // '1' = WebGPU follows the WebGL strings. AdsPower's default does the same; sent so a profile does not
+      // depend on it. Measured 2026-12-02 (TEST, 155, hidden, six presets, two profiles each way): adapter vendor /
+      // architecture (page and worker), limits, features and the gate are the same with and without it.
+      webgpu: { webgpu_switch: '1' },
     },
   };
 }
