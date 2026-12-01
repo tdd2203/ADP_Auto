@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { generateHardwarePlan, presetsForOs } from './hardware-presets.js';
-import { languagesForNewProfile } from './languages.js';
+import { languagesForNewProfile, numberLanguageVariants } from './languages.js';
 import { buildProxyPayload } from './template.js';
 import { connectCdp, evaluateInNewTab } from './cdp.js';
 import { FINGERPRINT_PROBE } from './fingerprint-probe.js';
@@ -64,14 +64,27 @@ export function noiseOverrides(noiseMode, os) {
  * when no explicit language list was given (languages.js).
  * @param {{country?:string, languages?:string[], random?:() => number}} [opts] country: for rows without a
  *        countrycode; languages: one explicit list for every row
- * @returns {{record:object, proxy:object, languages:string[], preset:object, index:number}[]}
+ * @returns {{record:object, proxy:object, languages:string[], country:string|null, preset:object, index:number}[]}
  */
 export function planBatch(records, os, { country, languages, random = Math.random } = {}) {
   if (!records.length) return [];
   const plan = generateHardwarePlan(records.length, { presets: presetsForOs(os), random });
   return records.map((record, index) => ({
-    record, proxy: buildProxyPayload(record), languages: languagesForRow(record, { country, languages }), preset: plan[index], index,
+    record, proxy: buildProxyPayload(record), languages: languagesForRow(record, { country, languages }), country: record.countrycode || country || null, preset: plan[index], index,
   }));
+}
+
+/**
+ * The rows of a template to process: every row gets its language variant BEFORE the cut, so it keeps its list
+ * whichever part of the template is run.
+ */
+export function selectRows(all, { country, offset = 0, limit = 0 } = {}) {
+  return numberLanguageVariants(all, country).slice(offset, limit > 0 ? offset + limit : all.length);
+}
+
+/** createProfile's options for a planned row. The country is what the gate compares the timezone with. */
+export function createOptions(task, os, extra = {}) {
+  return { preset: task.preset, os, languages: task.languages, country: task.country, ...extra };
 }
 
 /** preset key -> how many profiles of the plan use it. */
@@ -175,10 +188,10 @@ export function fillFields(record) {
   return f;
 }
 
-/** The languages of a row: the run's explicit list, else the row's own country code, else the run's --country. */
+/** The languages of a row: the run's explicit list, else (by its langVariant) a list of the row's own country, else of the run's --country. */
 export function languagesForRow(record, { country, languages } = {}) {
   try {
-    return languagesForNewProfile({ languages, country: record.countrycode || country });
+    return languagesForNewProfile({ languages, country: record.countrycode || country, variant: record.langVariant ?? 0 });
   } catch (err) {
     err.message = `row ${record.rowNumber} (${record.name}): ${err.message}`;
     throw err;
@@ -227,7 +240,7 @@ export function judge({ os, measured, created, preset, allowedVersions, seen, he
   const { probe, gate, kernel, seeds, switches } = measured ?? {};
   const result = verifyProfile({
     os, probe, gate, kernel, seeds, switches, preset, allowedVersions, seen, headless, noise, hostScreen,
-    chromeVersion: created?.chrome_version, languages: created?.languages,
+    chromeVersion: created?.chrome_version, languages: created?.languages, country: created?.country,
     screenResolution: created?.screen_resolution, launchArgs: created?.launch_args,
   });
   return { ...result, identity: identityOf({ os, probe, gate, seeds }) };

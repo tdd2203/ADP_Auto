@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { COUNTRY_LANGUAGE_LISTS } from '../adspower/languages.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -194,6 +195,18 @@ test('import: creates with the settings, then writes launch args and languages',
   assert.deepEqual(ads.calls.find((c) => c[0] === 'update').slice(1), ['new1', { launch_args: ['--force-device-scale-factor=1', '--window-size=1536,864'] }]);
   assert.deepEqual(ads.calls.find((c) => c[0] === 'languages').slice(1), ['new1', { language: ['vi-VN', 'vi', 'en-US', 'en'], language_switch: '0', page_language_switch: '1' }]);
   assert.deepEqual([r.launchArgs, r.languages], [{ written: true }, { written: true }]);
+});
+
+test('import keeps the list of the original profile, whichever variant it was given', async () => {
+  const variants = COUNTRY_LANGUAGE_LISTS.VN;
+  for (const list of variants) {
+    const ads = fakeAds();
+    const b = bundle();
+    b.settings.languages = settingsFromLaunch({ langs: list.join(',') }).languages;
+    await importBundle(ads, b, { test: true });
+    assert.deepEqual(ads.calls.find((c) => c[0] === 'languages')[2].language, list);
+  }
+  assert.ok(variants.length >= 3);
 });
 
 test('import of old bundles still works, measured or not', async () => {

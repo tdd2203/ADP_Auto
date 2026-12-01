@@ -14,7 +14,7 @@ import { AdsPower, TEST_PREFIX, PROJECT_ROOT, detectHostOs, presetsForOs } from 
 import { connectCdp } from '../../src/browser/adspower/cdp.js';
 import { measureProfile, judge } from '../../src/browser/adspower/batch-create.js';
 import { startProbeServer } from '../../src/browser/adspower/probe-server.js';
-import { languagesForCountry } from '../../src/browser/adspower/languages.js';
+import { languagesForNewProfile } from '../../src/browser/adspower/languages.js';
 import { timestamp } from '../lib.mjs';
 
 const SHOW = process.argv.includes('--show');
@@ -131,7 +131,7 @@ try {
       const measured = await measureProfile(ads, item.profile_id, { url: server.url, os: host, launchArgs: item.launch_args });
       const again = judge({
         os: host, measured, preset: presetsForOs(host).find((x) => x.key === item.preset), allowedVersions: ads.newProfileVersions(),
-        created: { chrome_version: item.chrome, languages: languagesForCountry('vn'), screen_resolution: item.screen_resolution, launch_args: item.launch_args },
+        created: { chrome_version: item.chrome, languages: languagesForNewProfile({ country: 'vn', variant: 0 }), country: 'VN', screen_resolution: item.screen_resolution, launch_args: item.launch_args },
       });
       check('S6e', 'reopened after the data was written: still passes the gate, same device', again.ok && again.identity.canvas === item.identity.canvas && again.identity.audio === item.identity.audio,
         again.fails.join('; ') || `kernel ${measured.kernel} | langs ${measured.probe.languages} | canvas/audio seeds ${again.identity.canvas}/${again.identity.audio}`);
@@ -149,12 +149,19 @@ try {
   await wipe();
 
   // S9: forced gate failure -> the empty profile is deleted directly and the row is created again
-  const inj = csv('inject.csv', [row('inject', { cc: 'us' })]);
+  const inj = csv('inject.csv', [row('inject')]);
   r = run(inj, ['--inject-fail', '1']);
   item = fs.existsSync(path.join(dir, 'inject.csv.report.json')) ? report(inj).items.find((i) => i.status === 'ok') : null;
   const left = await mine();
   check('S9', 'gate failure: empty profile deleted directly, row re-created', r.code === 0 && item?.attempts === 2 && /deleted-and-recreated 1/.test(r.out) && left.length === 1, `attempts ${item?.attempts}, profiles of this row left: ${left.length}, langs ${item?.languages}`);
   await wipe();
+
+  // S9b: a row whose country is not the proxy's (us on a VN test proxy): the timezone gate refuses it
+  if ((process.env.ADS_TEST_PROXY_COUNTRY || 'VN').toUpperCase() !== 'US') {
+    r = run(csv('wrongcountry.csv', [row('wc', { cc: 'us' })]), ['--max-retries', '0']);
+    check('S9b', 'country that is not the proxy country: the gate fails the profile and it is deleted', r.code === 2 && /timezone="[^"]+" is not in US/.test(r.out) && (await mine()).length === 0, /timezone="[^"]+" is not in US/.exec(r.out)?.[0] ?? r.out.slice(-300));
+    await wipe();
+  }
 
   // S10: xlsx template
   const x = xlsx('one.xlsx', { name: name('xlsx'), remark: 'batch e2e - safe to delete', tab: 'https://example.com/', proxyid: p1, countrycode: 'vn' });

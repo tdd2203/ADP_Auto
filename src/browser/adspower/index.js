@@ -3,6 +3,7 @@
 //   import { AdsPower } from './src/browser/adspower/index.js';
 //   const ads = new AdsPower();            // reads ADS_PORT / ADS_API_KEY from .env
 //   const { ws } = await ads.openProfile(id);
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadConfig, PROJECT_ROOT } from './config.js';
@@ -14,7 +15,7 @@ import {
 } from './kernel-settings.js';
 import { readBrowserProcess, readSeedsFromProcess, seedsForWrite } from './noise.js';
 import { clientHintsForWrite } from './client-hints.js';
-import { languagesForWrite, languagesForNewProfile } from './languages.js';
+import { languagesForWrite, languagesForNewProfile, variantForName } from './languages.js';
 import { pickPreset, presetsForOs, screenLaunchArgs } from './hardware-presets.js';
 import { newProfileFingerprint } from './new-profile-defaults.js';
 import { newProfileVersions, parseResolution } from './fingerprint-verify.js';
@@ -22,7 +23,7 @@ import { detectHostOs, assertHostOs, HOST_TRAITS } from '../../platform/index.js
 
 export { AdsCliError, KernelVersionError };
 export { clientHintsFromUaData, CLIENT_HINT_FIELDS, REQUIRED_CLIENT_HINTS } from './client-hints.js';
-export { LANGUAGE_FIELDS, COUNTRY_LANGUAGES, languagesForCountry, languagesForNewProfile } from './languages.js';
+export { LANGUAGE_FIELDS, COUNTRY_LANGUAGES, COUNTRY_LANGUAGE_LISTS, languagesForCountry, languagesForNewProfile } from './languages.js';
 export { WINDOWS_PRESETS, MAC_PRESETS, presetsForOs, pickPreset, generateHardwarePlan, applyHardwarePreset, pickScreenResolution, screenLaunchArgs } from './hardware-presets.js';
 export { newProfileFingerprint } from './new-profile-defaults.js';
 export { detectHostOs, HOST_OS_LABEL } from '../../platform/index.js';
@@ -247,7 +248,7 @@ export class AdsPower {
    * - one coherent machine of THIS host's OS (hardware-presets.js): GPU, cores, memory together.
    * - every default in new-profile-defaults.js (noise on, webrtc forward, speech_switch 0, pinned screen on
    *   Windows ...). A value the caller set in fingerprint_config always wins.
-   * - languages: from options.languages, else options.country (languages.js). Neither known -> throws
+   * - languages: from options.languages, else one of the lists of options.country (languages.js). Neither known -> throws
    *   (COUNTRY_UNKNOWN) before anything is created: AdsPower's own by-IP list injects fr-FR. Written with the
    *   direct update after create and before the first open, because the CLI drops the fields at create.
    * - pinned screen: launch args that keep a SHOWN window coherent (screenLaunchArgs) are stored on the
@@ -256,13 +257,14 @@ export class AdsPower {
    * @param {object} [options]
    *   country:   ISO-3166 alpha-2 of the proxy's exit IP, e.g. 'VN'
    *   languages: explicit navigator.languages list (wins over country)
+   *   languageVariant: which of the country's lists (a whole number; default: from the name, so a retry gets the same)
    *   preset:    force one machine (from generateHardwarePlan) instead of a random one
    *   fresh:     the caller promises to create it EMPTY (verify-gate flow), so that a gate failure may delete
    *              it directly (deleteFreshProfiles). Anything that would put data in it is refused.
    *   os:        host OS override, tests only
    * @returns {Promise<{profile_id:string, profile_no:string, chrome_version:string, kernel_pick:'named'|'quota'|'quota-test',
    *   hardware_preset:string|null, host_os:string|null, screen_resolution:string|null, launch_args:string[]|null,
-   *   languages:string[]|null, fingerprint_config:object|null}>} the last six are null on the recreate path
+   *   languages:string[]|null, country:string|null, fingerprint_config:object|null}>} the last seven are null on the recreate path
    */
   async createProfile(params = {}, options = {}) {
     const body = { group_id: '0', ...params };
@@ -282,16 +284,16 @@ export class AdsPower {
       if (requested.version) throw new Error('createProfile: { fresh: true } is for NEW profiles only, not for a recreate with a named Chrome version');
     }
 
-    let machine = { hardware_preset: null, host_os: null, screen_resolution: null, launch_args: null, languages: null, fingerprint_config: null };
+    let machine = { hardware_preset: null, host_os: null, screen_resolution: null, launch_args: null, languages: null, country: null, fingerprint_config: null };
     if (!requested.version) {
       const hostOs = assertHostOs(options.os ?? detectHostOs());
       const preset = options.preset ?? pickPreset(presetsForOs(hostOs));
       if (preset.os !== hostOs) throw new Error(`createProfile: preset ${preset.key} is a ${preset.os} machine but this host is ${hostOs}`);
-      const languages = languagesForNewProfile(options); // throws COUNTRY_UNKNOWN
+      const languages = languagesForNewProfile({ ...options, variant: options.languageVariant ?? (body.name ? variantForName(body.name) : crypto.randomInt(1000)) }); // throws COUNTRY_UNKNOWN
       fp = newProfileFingerprint(fp, preset, hostOs);
       const pinned = HOST_TRAITS[hostOs].screen === 'pinned' && parseResolution(fp.screen_resolution);
       machine = {
-        hardware_preset: preset.key, host_os: hostOs, languages, fingerprint_config: fp,
+        hardware_preset: preset.key, host_os: hostOs, languages, country: String(options.country ?? '').trim().toUpperCase() || null, fingerprint_config: fp,
         screen_resolution: fp.screen_resolution, launch_args: pinned ? screenLaunchArgs(fp.screen_resolution) : null,
       };
     }

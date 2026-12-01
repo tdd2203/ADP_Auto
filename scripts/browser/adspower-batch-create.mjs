@@ -26,7 +26,7 @@ import { startProbeServer } from '../../src/browser/adspower/probe-server.js';
 import { addSeen, uaDataOf } from '../../src/browser/adspower/fingerprint-verify.js';
 import {
   planBatch, planDistribution, loadReport, saveReport, seenFromReport, splitPending, finishedIds, idsByName, emptyCreateBody,
-  fillFields, measureProfile, judge, noiseOverrides,
+  fillFields, measureProfile, judge, noiseOverrides, selectRows, createOptions,
 } from '../../src/browser/adspower/batch-create.js';
 
 function parseArgs(argv) {
@@ -68,7 +68,7 @@ const noise = args.noiseMode === 'batch';
 console.log(`host: ${HOST_OS_LABEL[os]} (detected ${process.platform}/${process.arch}${args.os ? `, overridden to ${args.os}` : ''}) -> profiles are ${os === 'mac' ? 'Apple Silicon Macs' : 'Windows x64 PCs'}`);
 
 const { records: all, skippedHelperRows } = parseTemplateFile(args.file);
-const records = all.slice(args.offset, args.limit > 0 ? args.offset + args.limit : all.length);
+const records = selectRows(all, args);
 console.log(`template: ${all.length} rows (${skippedHelperRows} helper rows skipped), processing ${records.length}`);
 if (!records.length) process.exit(0);
 
@@ -123,7 +123,7 @@ const t0 = Date.now();
 const note = (item) => { report.items.push({ ...item, at: new Date().toISOString() }); saveReport(reportPath, report); };
 const freeSlots = async () => limit - (await ads.listProfiles()).length;
 
-const createEmpty = (task) => ads.createProfile(emptyCreateBody(task, groupId, fpOverrides), { preset: task.preset, os, fresh: true, languages: task.languages });
+const createEmpty = (task) => ads.createProfile(emptyCreateBody(task, groupId, fpOverrides), createOptions(task, os, { fresh: true }));
 
 if (!args.verify) {
   console.log('no-verify: profiles are created with their data at once and are NOT checked.');
@@ -131,7 +131,7 @@ if (!args.verify) {
     if ((await freeSlots()) < 1) { console.log('no free profile slot left: stopping.'); stopped = true; break; }
     try {
       const body = { ...emptyCreateBody(task, groupId, fpOverrides), ...fillFields(task.record) };
-      const res = await ads.createProfile(body, { preset: task.preset, os, languages: task.languages });
+      const res = await ads.createProfile(body, createOptions(task, os));
       created++;
       note({ name: task.record.name, status: 'ok_unverified', profile_id: res.profile_id, preset: task.preset.key });
       console.log(`  created (unverified) ${res.profile_id} ${task.record.name} | ${task.preset.key}`);

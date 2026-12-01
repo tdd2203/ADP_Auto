@@ -10,6 +10,9 @@
 // The field key is `language` (singular) holding an ARRAY; `languages` (plural) is ignored by the API
 // (measured 2026-12-01). language_switch / page_language_switch are "0" / "1" strings.
 
+import crypto from 'node:crypto';
+import { zonesForCountry } from './timezones.js';
+
 export const LANGUAGE_FIELDS = Object.freeze(['language', 'language_switch', 'page_language_switch']);
 
 // A BCP-47-ish tag: a primary subtag (2-3 letters, or "i"/"x") plus optional subtags. Accepts the
@@ -62,51 +65,98 @@ export function languagesForWrite(fields) {
   return out;
 }
 
-/** Clean navigator.languages per country. Primary locale + plain language + English fallback. */
-export const COUNTRY_LANGUAGES = {
-  VN: ['vi-VN', 'vi', 'en-US', 'en'],
-  US: ['en-US', 'en'],
-  GB: ['en-GB', 'en-US', 'en'],
-  CA: ['en-CA', 'fr-CA', 'en-US', 'en'],
-  AU: ['en-AU', 'en-US', 'en'],
-  FR: ['fr-FR', 'fr', 'en-US', 'en'],
-  DE: ['de-DE', 'de', 'en-US', 'en'],
-  ES: ['es-ES', 'es', 'en-US', 'en'],
-  IT: ['it-IT', 'it', 'en-US', 'en'],
-  NL: ['nl-NL', 'nl', 'en-US', 'en'],
-  JP: ['ja-JP', 'ja', 'en-US', 'en'],
-  KR: ['ko-KR', 'ko', 'en-US', 'en'],
-  TH: ['th-TH', 'th', 'en-US', 'en'],
-  ID: ['id-ID', 'id', 'en-US', 'en'],
-  PH: ['en-PH', 'fil-PH', 'fil', 'en-US', 'en'],
-  BR: ['pt-BR', 'pt', 'en-US', 'en'],
-  RU: ['ru-RU', 'ru', 'en-US', 'en'],
-  IN: ['en-IN', 'hi-IN', 'hi', 'en-US', 'en'],
+/**
+ * Natural navigator.languages lists per country. A country's profiles rotate through them, so that a batch does
+ * not show one identical list (reference guide 5.4). The first is the country's usual list. Only languages people
+ * of that country really have: no list may carry a foreign one (AdsPower's by-IP list puts fr-FR on VN proxies).
+ * Measured: the three VN lists (2026-12-02, TEST, scripts/browser/adspower-explicit-fields.mjs). The lists of the
+ * other countries have the same shapes; there was no proxy to measure them on.
+ */
+const usual = (locale, lang = locale.split('-')[0]) => [[locale, lang, 'en-US', 'en'], [locale, lang], ['en-US', 'en', locale, lang]];
+export const COUNTRY_LANGUAGE_LISTS = {
+  VN: usual('vi-VN'),
+  US: [['en-US', 'en']],
+  GB: [['en-GB', 'en-US', 'en'], ['en-GB', 'en']],
+  CA: [['en-CA', 'fr-CA', 'en-US', 'en'], ['en-CA', 'en-US', 'en'], ['en-CA', 'en']],
+  AU: [['en-AU', 'en-US', 'en'], ['en-AU', 'en']],
+  FR: usual('fr-FR'),
+  DE: usual('de-DE'),
+  ES: usual('es-ES'),
+  IT: usual('it-IT'),
+  NL: usual('nl-NL'),
+  JP: usual('ja-JP'),
+  KR: usual('ko-KR'),
+  TH: usual('th-TH'),
+  ID: usual('id-ID'),
+  PH: [['en-PH', 'fil-PH', 'fil', 'en-US', 'en'], ['en-PH', 'en-US', 'en'], ['en-US', 'en', 'fil-PH', 'fil']],
+  BR: usual('pt-BR'),
+  RU: usual('ru-RU'),
+  IN: [['en-IN', 'hi-IN', 'hi', 'en-US', 'en'], ['en-IN', 'en-US', 'en'], ['en-IN', 'en', 'hi-IN', 'hi']],
 };
 
+/** The usual (first) list of each country. */
+export const COUNTRY_LANGUAGES = Object.fromEntries(Object.entries(COUNTRY_LANGUAGE_LISTS).map(([code, lists]) => [code, lists[0]]));
+
+const countryCode = (country) => String(country ?? '').trim().toUpperCase();
+
 /**
- * The clean languages array for a country code, or null when the country is unknown. Pure.
+ * The usual list of a country code, or null when the country is unknown. Pure.
  * @param {string} country ISO-3166 alpha-2 (case-insensitive)
  * @returns {string[]|null}
  */
 export function languagesForCountry(country) {
-  const code = String(country ?? '').trim().toUpperCase();
-  return COUNTRY_LANGUAGES[code] ?? null;
+  return COUNTRY_LANGUAGES[countryCode(country)] ?? null;
 }
 
 /**
- * The languages a NEW profile must show: an explicit list, else the list of a known country. There is no
+ * A whole number from a profile's name, the same on every run: which list it gets when the caller gives no
+ * number. A retry or a re-run under the same name gets the same list, with nothing to store.
+ */
+export function variantForName(name) {
+  return crypto.createHash('sha256').update(String(name ?? '')).digest().readUInt32BE(0);
+}
+
+/**
+ * Give every row of a batch template its variant number: 0, 1, 2 ... among the rows of the SAME country, in
+ * template order. Number the WHOLE template before --offset / --limit cut it, so a row keeps its list
+ * whichever part is run and on every resume. Rows of an unknown country are numbered too; planBatch refuses them.
+ * @param {{countrycode?:string}[]} records
+ * @param {string} [country] for rows without a countrycode
+ * @returns {object[]} copies with langVariant
+ */
+export function numberLanguageVariants(records, country) {
+  const next = new Map();
+  return records.map((r) => {
+    const code = countryCode(r.countrycode || country);
+    const n = next.get(code) ?? 0;
+    next.set(code, n + 1);
+    return { ...r, langVariant: n };
+  });
+}
+
+/**
+ * The languages a NEW profile must show: an explicit list, else one of the lists of a known country. There is no
  * fallback: without a list AdsPower matches the language by IP and injects fr-FR (measured on VN proxies),
  * so an unknown country is an error, never "leave it to AdsPower".
- * @param {{languages?:string[], country?:string}} options
+ * @param {{languages?:string[], country?:string, variant?:number}} options
+ *   variant: whole number, 0 or more; the list is lists[variant % lists.length] (default 0, the usual list)
  * @returns {string[]}
  * @throws {Error} err.code = 'COUNTRY_UNKNOWN'
  */
-export function languagesForNewProfile({ languages, country } = {}) {
-  if (languages !== undefined && languages !== null) return languageList(languages);
-  const list = languagesForCountry(country);
-  if (list) return [...list];
-  const known = Object.keys(COUNTRY_LANGUAGES).join(', ');
+export function languagesForNewProfile({ languages, country, variant = 0 } = {}) {
+  if (languages !== undefined && languages !== null) {
+    // The gate compares the timezone with the country, so a code without zones could never pass: refuse it now.
+    if (country && !zonesForCountry(country)) {
+      throw Object.assign(new Error(`new profile: country "${country}" has no known time zones. Give the proxy's ISO-3166 alpha-2 code, or leave the country out.`), { code: 'COUNTRY_UNKNOWN' });
+    }
+    return languageList(languages);
+  }
+  const lists = COUNTRY_LANGUAGE_LISTS[countryCode(country)];
+  if (lists) {
+    if (!Number.isInteger(variant) || variant < 0) throw new Error(`new profile: language variant must be a whole number, 0 or more, got ${JSON.stringify(variant)}`);
+    return [...lists[variant % lists.length]];
+  }
+  const known = Object.keys(COUNTRY_LANGUAGE_LISTS).join(', ');
   const err = new Error(
     `new profile: country ${country ? `"${country}" is not in the language table (${known})` : 'unknown'}. ` +
     'Pass { country } (the country of the proxy exit IP) or { languages: [...] }: without one, AdsPower injects stray languages (fr-FR).',

@@ -25,6 +25,12 @@
 //   media_devices          1 (noise, count from local)     1                         reference batch mode
 //   mac_address_config     model 1 (match)                 model 1                   reference batch mode
 //   device_name_switch     1 (mask)                        1                         reference batch mode
+//   fonts                  ['all']                         ['all']                   these four were AdsPower's own
+//   automatic_timezone     1 (by the proxy's IP)           1                         defaults; sent so a profile does
+//   location_switch /      1 / ask                         1 / ask                   not depend on them. Measured win,
+//     location                                                                       hidden (2026-12-02, adspower-
+//   do_not_track           default (no DNT)                default                   explicit-fields.mjs): same page
+//                                                                                    values as without. Mac: reference
 //
 // Caller-supplied values always win (tests, noise-mode 'clean', the control profile).
 import { applyHardwarePreset, pickScreenResolution } from './hardware-presets.js';
@@ -57,5 +63,11 @@ export function newProfileFingerprint(fp = {}, preset, os) {
   dflt('media_devices', '1');
   dflt('mac_address_config', { model: '1', address: '' });
   dflt('device_name_switch', '1');
+  dflt('fonts', ['all']);
+  // A caller's own zone or coordinates only count with the by-IP switch off.
+  dflt('automatic_timezone', out.timezone === undefined ? '1' : '0');
+  dflt('location_switch', out.longitude === undefined && out.latitude === undefined ? '1' : '0');
+  dflt('location', 'ask');
+  dflt('do_not_track', 'default');
   return out;
 }

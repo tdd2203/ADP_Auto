@@ -151,6 +151,8 @@ async function gateProbe() {
   out.navigatorPlatform = navigator.platform;
   out.uaOsToken = (navigator.userAgent.match(/\(([^)]+)\)/) || [])[1] ?? null;
   out.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  // On the dates of timezones.js: the gate compares them with what the named zone really has.
+  out.tzOffsets = [0, 6].map((m) => new Date(Date.UTC(2026, m, 15, 12)).getTimezoneOffset()).join('/');
   return out;
 }
 

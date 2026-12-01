@@ -22,12 +22,12 @@ function goodProbe(preset = PRESET, { chrome = '155', arch = WINDOWS_ARCH, bitne
 const coherentScreen = { screenW: 1920, screenH: 1080, availW: 1920, availH: 1032, availTop: 0, outerW: 1280, outerH: 720, cssScreenMatch: true, dpr: 1 };
 const goodGate = (preset = PRESET) => ({
   ...coherentScreen, navigatorPlatform: 'Win32', uaOsToken: 'Windows NT 10.0; Win64; x64', webgpuAdapter: true, webgpuVendor: preset.gpu_vendor, webgpuArch: preset.gpu_arch ?? 'x',
-  canvasDiff1b: 4, canvasSameUrl: false, canvasDecodedDiff: 25, audioDeterministic: true, voicesCount: 22, voicesLocal: 3, fontsWindowsOnly: 'Segoe UI', fontsMacOnly: '',
+  canvasDiff1b: 4, canvasSameUrl: false, canvasDecodedDiff: 25, audioDeterministic: true, voicesCount: 22, voicesLocal: 3, fontsWindowsOnly: 'Segoe UI', fontsMacOnly: '', timezone: 'Asia/Saigon', tzOffsets: '-420/-420',
 });
 const goodSeeds = () => ({ canvas_id: 111, webgl_image_id: 222, audio_id: 333, client_rects_id: -5 });
 const base = (over = {}) => ({
   os: 'windows', probe: goodProbe(), gate: goodGate(), kernel: '155.0.8059.40', seeds: goodSeeds(), preset: PRESET, chromeVersion: '155', allowedVersions: ['155'],
-  languages: LANGS, screenResolution: '1920_1080', launchArgs: ['--force-device-scale-factor=1', '--window-size=1280,720'],
+  languages: LANGS, country: 'VN', screenResolution: '1920_1080', launchArgs: ['--force-device-scale-factor=1', '--window-size=1280,720'],
   switches: { scaleFactor: '1', windowSize: '1280,720' }, seen: newSeen(), ...over,
 });
 

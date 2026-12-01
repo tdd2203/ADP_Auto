@@ -117,11 +117,13 @@ Gộp từ hai nhánh `claude/zen-cerf-db348b` và `claude/verify-gate-os` (2026
 | `canvas`, `webgl_image`, `client_rects`, `audio` | `1` | `1` | không lộ hash của máy thật |
 | `speech_switch` | `0` | `0` | danh sách thay thế không có giọng local (đo: 22 giọng, 0 local) |
 | `media_devices`, `mac_address_config.model`, `device_name_switch` | `1` | `1` | **tạm**, chủ dự án chưa chốt |
-| ngôn ngữ | theo `country` hoặc `languages` người gọi đưa | như Windows | không biết nước thì **từ chối tạo** (`COUNTRY_UNKNOWN`), không để AdsPower tự chèn `fr-FR` |
+| `fonts`, `automatic_timezone`, `location_switch` / `location`, `do_not_track` | `['all']`, `1`, `1` / `ask`, `default` | như Windows (chưa đo) | gửi rõ, không dựa mặc định của AdsPower; đo 2026-12-02 trên Windows, ẩn: trang thấy y như khi không gửi (`adspower-explicit-fields.mjs`) |
+| ngôn ngữ | một trong các danh sách của `country` (xoay vòng), hoặc `languages` người gọi đưa | như Windows | không biết nước thì **từ chối tạo** (`COUNTRY_UNKNOWN`), không để AdsPower tự chèn `fr-FR` |
 
 - **Số nhân AdsPower nhận**: 2, 3, 4, 6, 8, 10, 12, 16, 20, 24, 32, 64 (14 bị API từ chối). `CPU_VALUES` trong `hardware-presets.js`.
 - **`launch_args`** (`screenLaunchArgs`): `--force-device-scale-factor=1` và `--window-size` nhỏ hơn màn. `create-browser` không nhận trường này nên lưu bằng `update-browser` ngay sau khi tạo. Bước lưu này và bước ghi ngôn ngữ là nội bộ của `createProfile`, không làm profile mất trạng thái "rỗng vừa tạo". Bước nào hỏng thì `createProfile` ném lỗi kèm `err.profile`.
 - **Nước của proxy** người gọi phải đưa: danh sách proxy của AdsPower không có trường nước. Nước không có trong bảng (`COUNTRY_LANGUAGES`, ví dụ `sg`) thì đưa `languages`.
+- **Xoay danh sách ngôn ngữ** (`COUNTRY_LANGUAGE_LISTS`): lô đánh số dòng theo từng nước trên cả file mẫu, trước khi cắt `--offset` / `--limit`, nên chạy tiếp vẫn ra đúng danh sách cũ. `createProfile` không có `languageVariant` thì chọn theo tên profile (cùng tên, cùng danh sách). Dựng lại từ gói giữ danh sách của profile gốc, không bốc lại.
 - **Lập kế hoạch lô** (`generateHardwarePlan`): giữ tỉ lệ trọng số, hai profile liền nhau không cùng máy; lô 1 profile vẫn bốc ngẫu nhiên.
 
 ### Cổng kiểm (`fingerprint-verify.js`, luật theo hệ điều hành ở `src/platform/gate-rules.js`)
@@ -139,6 +141,7 @@ Gộp từ hai nhánh `claude/zen-cerf-db348b` và `claude/verify-gate-os` (2026
 | Canvas ổn định | chỉ báo (GPU-2D dao động kể cả khi tắt nhiễu) | loại |
 | Audio, giọng, font | hai lần bằng nhau; >= 1 giọng local; font Windows, không có font riêng của Mac | audio như Windows; khác 67 giọng; font ngược lại |
 | Ngôn ngữ | đúng từng chữ danh sách đã ghi; thông báo nêu ngôn ngữ lạ | như Windows |
+| Múi giờ | thuộc nước của proxy, độ lệch của `Date` đúng với múi giờ đó; không biết nước thì chỉ báo phần nước | như Windows |
 | Không trùng thiết bị | số nhiễu canvas / audio | hash canvas / giá trị audio |
 
 `GATE_PROBE` tách khỏi `FINGERPRINT_PROBE`: `compareFingerprints` so mọi khóa của `FINGERPRINT_PROBE`, thêm khóa là làm lệch gói cũ. Cổng đọc kiến trúc, bản hệ điều hành từ chuỗi `uaData` có sẵn.

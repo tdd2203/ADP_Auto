@@ -31,8 +31,12 @@
 //   voices             at least one local voice                  count readable and !== 67
 //   fonts              Windows fonts present, no macOS-only      macOS fonts present, no Windows-only
 //   languages          exactly the list written on the profile   same
+//   timezone           a zone of the proxy's country; Date       same
+//                      offsets are that zone's (no country known:
+//                      the first part is only reported)
 //   noise + dedup      seeds present; canvas/audio SEEDS unique  canvas HASH / audio VALUE unique
 import { assertHostOs, GATE_RULES } from '../../platform/index.js';
+import { zoneIsInCountry, offsetsOfZone } from './timezones.js';
 
 /** The noise seeds that must exist for a config-E new profile (clientRects is written but unproven). */
 export const REQUIRED_NOISE_SEEDS = ['canvas_id', 'webgl_image_id', 'audio_id'];
@@ -95,6 +99,7 @@ const j = (v) => JSON.stringify(v ?? null);
  * @param {string|number} args.chromeVersion the version the profile was created with
  * @param {string[]} args.allowedVersions versions rule 7 allows for new profiles (newProfileVersions)
  * @param {string[]} args.languages       the languages written on the profile
+ * @param {string|null} [args.country]    country of the proxy's exit IP (ISO-3166 alpha-2)
  * @param {{canvas:Set, audio:Set}} [args.seen]  identities already taken by PASSED profiles
  * @param {boolean} [args.headless]       the browser was opened hidden (default true)
  * @param {boolean} [args.noise]          canvas / WebGL-image noise is ON for this profile (default true)
@@ -106,7 +111,7 @@ const j = (v) => JSON.stringify(v ?? null);
  *   ran, enforced or only reported, with what was seen.
  */
 export function verifyProfile({
-  os, probe, gate, kernel, seeds, switches, preset, chromeVersion, allowedVersions, languages, seen,
+  os, probe, gate, kernel, seeds, switches, preset, chromeVersion, allowedVersions, languages, country, seen,
   headless = true, noise = true, screenResolution, launchArgs, hostScreen,
 }) {
   assertHostOs(os);
@@ -186,7 +191,15 @@ export function verifyProfile({
     !expected.length
       ? `languages=${j(probe.languages)}: no expected list, cannot be checked`
       : `languages=${j(probe.languages)}!=${expected.join(',')}${stray.length ? ` stray: ${stray.join(',')}` : ''}`);
-  check('timezone', true, `timezone=${gate.timezone}`, false);
+  // The zone must be one of the proxy's country and Date must agree with it. Without a country (explicit languages
+  // only) the first part cannot be checked: reported. A country without known zones (a typo) fails.
+  const offsets = offsetsOfZone(gate.timezone);
+  check('timezoneOffset', offsets !== null && gate.tzOffsets === offsets,
+    `timezone=${j(gate.timezone)} Date offsets=${j(gate.tzOffsets)}!=${offsets}`);
+  const inCountry = zoneIsInCountry(gate.timezone, country);
+  check('timezone', inCountry === true,
+    inCountry === null ? `timezone=${j(gate.timezone)}: country ${j(country)} unknown, cannot be checked` : `timezone=${j(gate.timezone)} is not in ${country}`,
+    Boolean(country));
 
   // ---- noise and "no two profiles are the same device" -----------------------------------------
   if (rules.seedsRequired && noise) {

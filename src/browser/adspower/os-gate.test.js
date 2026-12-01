@@ -9,10 +9,13 @@ import { WINDOWS_PRESETS, MAC_PRESETS, presetsForOs, generateHardwarePlan, CPU_V
 import { newProfileFingerprint } from './new-profile-defaults.js';
 import { verifyProfile, identityOf, newSeen, addSeen, parseResolution, newProfileVersions } from './fingerprint-verify.js';
 import { parseDelimitedText, parseXlsxBuffer, recordsFromRows, parseTemplateFile, buildProxyPayload, parseProxyString, parseTabs } from './template.js';
-import { finishedIds, idsByName, judge, GATE_OPEN, planBatch, splitPending, fillFields, emptyCreateBody, noiseOverrides, seenFromReport, languagesForRow, hiddenWindowSize } from './batch-create.js';
+import { finishedIds, idsByName, judge, GATE_OPEN, planBatch, splitPending, fillFields, emptyCreateBody, noiseOverrides, seenFromReport, languagesForRow, hiddenWindowSize, selectRows, createOptions } from './batch-create.js';
 import { AdsPower, AdsCliError } from './index.js';
+import { COUNTRY_LANGUAGE_LISTS, languagesForNewProfile, numberLanguageVariants, variantForName } from './languages.js';
+import { offsetsOfZone, zoneIsInCountry } from './timezones.js';
 import { screenSwitches } from './noise.js';
 import { FINGERPRINT_PROBE } from './fingerprint-probe.js';
+import { GATE_PROBE } from './gate-probe.js';
 import { startProbeServer } from './probe-server.js';
 
 // ---- host detection -------------------------------------------------------------------------
@@ -67,7 +70,13 @@ test('newProfileFingerprint: per-OS defaults, caller wins', () => {
     assert.equal(fp.device_name_switch, '1');
     assert.deepEqual(fp.mac_address_config, { model: '1', address: '' });
     assert.equal(fp.device_memory, '8');
+    assert.deepEqual([fp.fonts, fp.automatic_timezone, fp.location_switch, fp.location, fp.do_not_track], [['all'], '1', '1', 'ask', 'default']);
   }
+  for (const half of [{ latitude: '2' }, { longitude: '1' }]) assert.equal(newProfileFingerprint(half, WINDOWS_PRESETS[0], 'windows').location_switch, '0');
+  const off = newProfileFingerprint({ automatic_timezone: '0', location_switch: '0' }, WINDOWS_PRESETS[0], 'windows');
+  assert.deepEqual([off.automatic_timezone, off.location_switch], ['0', '0'], 'an explicit switch is kept');
+  const own = newProfileFingerprint({ timezone: 'Asia/Saigon', longitude: '1', latitude: '2', fonts: ['Arial'], do_not_track: 'true', location: 'block' }, WINDOWS_PRESETS[0], 'windows');
+  assert.deepEqual([own.automatic_timezone, own.location_switch, own.fonts, own.do_not_track, own.location], ['0', '0', ['Arial'], 'true', 'block']);
   const forced = newProfileFingerprint({ canvas: '0', screen_resolution: '1366_768', speech_switch: '1' }, WINDOWS_PRESETS[0], 'windows');
   assert.equal(forced.canvas, '0');
   assert.equal(forced.screen_resolution, '1366_768');
@@ -110,14 +119,14 @@ const goodWin = () => ({
     navigatorPlatform: 'Win32', uaOsToken: 'Windows NT 10.0; Win64; x64', webgpuAdapter: true, webgpuVendor: 'intel', webgpuArch: 'gen-12lp',
     screenW: 1920, screenH: 1080, availW: 1920, availH: 1040, dpr: 1, outerW: 1136, outerH: 640, availTop: 0, cssScreenMatch: true,
     canvasDiff1b: 4, canvasSameUrl: false, canvasDecodedDiff: 27, audioDeterministic: true, audioA1: '172.8', audioA2: '172.8',
-    voicesCount: 22, voicesLocal: 3, fontsWindowsOnly: 'Segoe UI,Calibri', fontsMacOnly: '',
+    voicesCount: 22, voicesLocal: 3, fontsWindowsOnly: 'Segoe UI,Calibri', fontsMacOnly: '', timezone: 'Asia/Saigon', tzOffsets: '-420/-420',
   },
   kernel: '155.0.8059.40',
   seeds: { canvas_id: 11, webgl_image_id: 12, audio_id: 13, client_rects_id: 14 },
   switches: { scaleFactor: '1', windowSize: '1152,648' },
 });
 const winArgs = (over = {}) => ({
-  os: 'windows', preset: winPreset, chromeVersion: '155', allowedVersions: ['155'], screenResolution: '1920_1080', launchArgs: ARGS, languages: LANGS, ...goodWin(), ...over,
+  os: 'windows', preset: winPreset, chromeVersion: '155', allowedVersions: ['155'], screenResolution: '1920_1080', launchArgs: ARGS, languages: LANGS, country: 'VN', ...goodWin(), ...over,
 });
 
 test('windows gate: a coherent machine passes; canvas wobble is reported, not enforced', () => {
@@ -172,6 +181,10 @@ test('windows gate: every single incoherent value fails', () => {
     'languages: order': p({ languages: 'en-US,en,vi-VN,vi' }),
     'languages: none expected': { languages: undefined },
     'languages: empty expectation': { languages: [] },
+    'timezone: another country': x({ timezone: 'America/New_York', tzOffsets: '300/240' }),
+    'timezone: neighbour with the same offset': x({ timezone: 'Asia/Jakarta' }),
+    'timezone: Date disagrees': x({ tzOffsets: '300/240' }),
+    'timezone: Date unread': x({ tzOffsets: undefined }),
     noise: { seeds: { ...g.seeds, canvas_id: null } },
   };
   for (const [name, over] of Object.entries(cases)) {
@@ -266,11 +279,11 @@ const goodMac = () => ({
     navigatorPlatform: 'MacIntel', uaOsToken: 'Macintosh; Intel Mac OS X 10_15_7', webgpuAdapter: true, webgpuVendor: 'apple', webgpuArch: 'metal-3',
     screenW: 800, screenH: 600, outerW: 1280, outerH: 900, availTop: 0, cssScreenMatch: true, // hidden: no real screen
     canvasDiff1b: 0, canvasSameUrl: true, canvasDecodedDiff: 21, audioDeterministic: true, audioA1: '124.04', audioA2: '124.04',
-    voicesCount: 199, voicesLocal: 180, fontsWindowsOnly: '', fontsMacOnly: 'Menlo,Monaco',
+    voicesCount: 199, voicesLocal: 180, fontsWindowsOnly: '', fontsMacOnly: 'Menlo,Monaco', timezone: 'America/New_York', tzOffsets: '300/240',
   },
   kernel: '155.0.8059.40', seeds: null, switches: null,
 });
-const macArgs = (over = {}) => ({ os: 'mac', preset: m4max, chromeVersion: '155', allowedVersions: ['155'], languages: ['en-US', 'en'], launchArgs: null, screenResolution: 'none', ...goodMac(), ...over });
+const macArgs = (over = {}) => ({ os: 'mac', preset: m4max, chromeVersion: '155', allowedVersions: ['155'], languages: ['en-US', 'en'], country: 'us', launchArgs: null, screenResolution: 'none', ...goodMac(), ...over });
 
 test('mac gate: a coherent Apple Silicon Mac passes hidden; x86, old macOS, wrong chip, canvas wobble, 67 voices fail', () => {
   assert.deepEqual(verifyProfile(macArgs()).fails, []);
@@ -456,9 +469,10 @@ test('batch: plan per OS, resume split, data only after the gate, clean mode ref
   assert.equal(judge({ os: 'windows', measured: undefined, preset: prepared[0].preset }).ok, false);
   // judge passes on what createProfile returned
   const good = goodWin();
-  const createdAs = { chrome_version: '155', languages: LANGS, screen_resolution: '1920_1080', launch_args: ARGS };
+  const createdAs = { chrome_version: '155', languages: LANGS, country: 'VN', screen_resolution: '1920_1080', launch_args: ARGS };
   const ok = judge({ os: 'windows', measured: good, created: createdAs, preset: winPreset, allowedVersions: ['155'], seen: newSeen(), headless: true, noise: true });
   assert.deepEqual([ok.fails, ok.identity], [[], { canvas: 11, audio: 13 }]);
+  assert.match(judge({ os: 'windows', measured: good, created: { ...createdAs, country: 'US' }, preset: winPreset, allowedVersions: ['155'] }).fails.join(), /is not in US/, 'judge hands the country to the gate');
   assert.equal(judge({ os: 'windows', measured: good, created: { ...createdAs, languages: null }, preset: winPreset, allowedVersions: ['155'] }).ok, false);
   assert.equal(judge({ os: 'windows', measured: good, created: { ...createdAs, screen_resolution: '1366_768' }, preset: winPreset, allowedVersions: ['155'] }).ok, false);
   assert.equal(splitPending(prepared, new Set(['n2']), { allowDuplicateNames: true }).pending.length, 4);
@@ -588,13 +602,16 @@ test('deleteFreshProfiles: only empty profiles created by this run, never after 
 test('createProfile stores launch args and languages without ending freshness; a gate failure can be deleted', async () => {
   await withFake(async (ads) => {
     const p = await freshCreate(ads, 'real-a');
+    const langs = languagesForNewProfile({ country: 'VN', variant: variantForName('real-a') });
     const stored = ads.log.find(([c]) => c === 'update-browser');
     assert.deepEqual(stored[2], { profile_id: p.profile_id, launch_args: p.launch_args });
     assert.match(p.screen_resolution, /^\d+_\d+$/);
+    const sent = ads.log.find(([c]) => c === 'create-browser')[2].fingerprint_config;
+    assert.deepEqual([sent.fonts, sent.automatic_timezone, sent.location_switch, sent.location, sent.do_not_track], [['all'], '1', '1', 'ask', 'default'], 'the create request carries them');
     assert.equal(p.launch_args[0], '--force-device-scale-factor=1');
     assert.equal(ads.log.find(([c]) => c === 'create-browser')[2].launch_args, undefined, 'create-browser does not take launch_args');
-    assert.deepEqual(ads.direct.map((d) => d.body), [{ profile_id: p.profile_id, fingerprint_config: { language: LANGS, language_switch: '0', page_language_switch: '1' } }]);
-    assert.deepEqual(p.languages, LANGS);
+    assert.deepEqual(ads.direct.map((d) => d.body), [{ profile_id: p.profile_id, fingerprint_config: { language: langs, language_switch: '0', page_language_switch: '1' } }]);
+    assert.deepEqual([p.languages, p.country], [langs, 'VN']);
     assert.equal(ads.isFresh(p.profile_id), true, 'the merge trap: the internal store must not end freshness');
     await ads.openProfile(p.profile_id, GATE_OPEN);
     await ads.deleteFreshProfiles([p.profile_id]);
@@ -669,7 +686,7 @@ test('createProfile: the recreate path (version named) is untouched', async () =
   await withFake(async (ads) => {
     const p = await ads.createProfile({ name: 'x', proxyid: '5', fingerprint_config: { random_ua: { ua_version: ['155'] } } });
     assert.equal(p.kernel_pick, 'named');
-    for (const k of ['hardware_preset', 'host_os', 'screen_resolution', 'launch_args', 'languages', 'fingerprint_config']) assert.equal(p[k], null, k);
+    for (const k of ['hardware_preset', 'host_os', 'screen_resolution', 'launch_args', 'languages', 'country', 'fingerprint_config']) assert.equal(p[k], null, k);
     assert.deepEqual(ads.log.find(([c]) => c === 'create-browser')[2].fingerprint_config,
       { random_ua: { ua_version: ['155'] }, browser_kernel_config: { type: 'chrome', version: 'ua_auto' }, audio: '1' });
     assert.ok(!ads.log.some(([c]) => c === 'update-browser'));
@@ -719,4 +736,142 @@ test('createProfile refuses a preset of the other OS', async () => {
     () => ads.createProfile({ name: 'x', proxyid: '5' }, { os: 'windows', country: 'VN', preset: MAC_PRESETS[2] }),
     /is a mac machine but this host is windows/,
   );
+});
+
+// ---- timezone ------------------------------------------------------------------------------------
+test('timezones: country zones and offsets, whatever spelling', () => {
+  for (const [zone, country, want] of [['Asia/Saigon', 'VN', true], ['Asia/Ho_Chi_Minh', 'vn', true], ['Asia/Jakarta', 'VN', false], ['Asia/Makassar', 'ID', true],
+    ['America/Los_Angeles', 'US', true], ['America/Toronto', 'US', false], [null, 'VN', false], ['nonsense', 'VN', false], ['Asia/Saigon', null, null], ['Asia/Saigon', 'XX', null]]) {
+    assert.equal(zoneIsInCountry(zone, country), want, `${zone} in ${country}`);
+  }
+  assert.deepEqual(['Asia/Saigon', 'America/New_York', 'Asia/Kolkata', 'Australia/Sydney', 'UTC', 'nonsense', undefined].map(offsetsOfZone),
+    ['-420/-420', '300/240', '-330/-330', '-660/-600', '0/0', null, null]);
+  for (const c of Object.keys(COUNTRY_LANGUAGE_LISTS)) assert.equal(zoneIsInCountry('nonsense', c), false, `${c}: zones known`);
+});
+
+test('timezone gate: no country -> the country part is reported, the offset part still fails', () => {
+  const g = goodWin();
+  const r = verifyProfile(winArgs({ country: null }));
+  const tz = r.checks.find((c) => c.id === 'timezone');
+  assert.deepEqual([r.fails, tz.ok, tz.enforced], [[], false, false]);
+  assert.match(tz.detail, /cannot be checked/);
+  assert.equal(verifyProfile(winArgs({ country: null, gate: { ...g.gate, tzOffsets: '0/0' } })).fails.length, 1);
+  assert.match(verifyProfile(winArgs({ gate: { ...g.gate, timezone: 'America/New_York', tzOffsets: '300/240' } })).fails[0], /America\/New_York" is not in VN/);
+  assert.ok(!verifyProfile(winArgs({ country: null, gate: { ...g.gate, timezone: null } })).ok);
+});
+
+// ---- language variants ----------------------------------------------------------------------------
+test('language variants: VN has the three lists, every list of every country is clean and distinct', () => {
+  assert.deepEqual(COUNTRY_LANGUAGE_LISTS.VN, [['vi-VN', 'vi', 'en-US', 'en'], ['vi-VN', 'vi'], ['en-US', 'en', 'vi-VN', 'vi']]);
+  for (const [code, lists] of Object.entries(COUNTRY_LANGUAGE_LISTS)) {
+    assert.ok(lists.length >= 1 && new Set(lists.map(String)).size === lists.length, code);
+    // the usual list names every language of the country: no other list may add one
+    const own = new Set(lists[0].map((t) => t.split('-')[0]));
+    for (const l of lists) {
+      assert.ok(l.every((t) => own.has(t.split('-')[0])), `${code}: ${l}`);
+      if (!['FR', 'CA'].includes(code)) assert.ok(!l.some((t) => /^fr\b/i.test(t)), `${code}: ${l}`);
+      assert.deepEqual(languagesForNewProfile({ country: code, variant: lists.indexOf(l) }), l);
+    }
+  }
+  for (const variant of [-1, 0.5, '1', null]) assert.throws(() => languagesForNewProfile({ country: 'VN', variant }), /whole number/);
+});
+
+test('language variants: rotate per country, survive --offset / --limit and a resume, explicit list wins', () => {
+  // vn and us alternate: numbering by plain row would give every vn row an even number
+  const recs = Array.from({ length: 12 }, (_, i) => ({ rowNumber: i + 2, name: `r${i}`, proxyid: '5', tabs: [], countrycode: i % 2 ? 'us' : 'VN' }));
+  const langs = (rows, opts) => planBatch(rows, 'windows', opts).map((p) => p.languages.join());
+  const whole = numberLanguageVariants(recs);
+  const vn = COUNTRY_LANGUAGE_LISTS.VN.map(String);
+  assert.deepEqual(langs(whole).filter((_, i) => i % 2 === 0), [...vn, ...vn]);
+  assert.deepEqual(langs(whole.slice(5, 9)), langs(whole).slice(5, 9), 'a part of the template keeps the lists of the whole');
+  assert.deepEqual(langs(numberLanguageVariants(recs)), langs(whole), 'a second run draws nothing new');
+  assert.ok(langs(whole, { languages: ['en-SG', 'en'] }).every((l) => l === 'en-SG,en'));
+  const noCode = numberLanguageVariants(recs.map((r) => ({ ...r, countrycode: '' })), 'vn');
+  assert.deepEqual(langs(noCode, { country: 'vn' }), [...vn, ...vn, ...vn, ...vn], 'rows without a code use --country');
+  assert.deepEqual(planBatch(whole, 'windows').map((p) => p.country).slice(0, 2), ['VN', 'us']);
+  assert.equal(recs[0].langVariant, undefined, 'the records are not changed');
+});
+
+test('language variants: createProfile picks by number, else by name (a retry gets the same), explicit list wins', async () => {
+  await withFake(async (ads) => {
+    const make = async (name, opts) => (await ads.createProfile({ name, proxyid: '5' }, { os: 'windows', country: 'VN', ...opts })).languages;
+    for (const [i, l] of COUNTRY_LANGUAGE_LISTS.VN.entries()) assert.deepEqual(await make('a', { languageVariant: i }), l);
+    assert.deepEqual(await make('same@x.com'), await make('same@x.com'));
+    assert.deepEqual(await make('a', { languages: ['vi-VN'], languageVariant: 2 }), ['vi-VN']);
+  });
+  const n = 300;
+  const counts = [0, 0, 0];
+  for (let i = 0; i < n; i++) counts[variantForName(`user${i}@x.com`) % 3]++;
+  for (const c of counts) assert.ok(c > n / 3 - 30 && c < n / 3 + 30, counts.join());
+});
+
+test('language variants: the gate accepts the list written for THAT profile and no other variant', () => {
+  const g = goodWin();
+  for (const written of COUNTRY_LANGUAGE_LISTS.VN) {
+    for (const shown of COUNTRY_LANGUAGE_LISTS.VN) {
+      const r = verifyProfile(winArgs({ languages: written, probe: { ...g.probe, languages: shown.join(',') } }));
+      assert.equal(r.ok, written === shown, `written ${written}, shown ${shown}`);
+    }
+  }
+});
+
+test('timezone gate: a country that has no known zones fails (a typo must not switch the check off)', () => {
+  for (const country of ['Vietnam', 'XK', 'V']) assert.match(verifyProfile(winArgs({ country })).fails.join(), /cannot be checked/, country);
+});
+
+test('GATE_PROBE: tzOffsets is what the gate computes for the zone', () => {
+  assert.match(GATE_PROBE, /^ {2}out\.timezone = Intl\.DateTimeFormat\(\)\.resolvedOptions\(\)\.timeZone;$/m);
+  const line = /^ {2}out\.tzOffsets = (.+);$/m.exec(GATE_PROBE)[1];
+  const before = process.env.TZ;
+  try {
+    for (const zone of ['America/New_York', 'Asia/Saigon', 'Australia/Sydney']) {
+      process.env.TZ = zone;
+      assert.equal(new Function(`return ${line}`)(), offsetsOfZone(zone), zone);
+    }
+  } finally {
+    if (before === undefined) delete process.env.TZ;
+    else process.env.TZ = before;
+  }
+});
+
+test('batch driver: rows are numbered per country before the cut, and the country reaches createProfile', () => {
+  const all = Array.from({ length: 6 }, (_, i) => ({ rowNumber: i + 2, name: `r${i}`, proxyid: '5', tabs: [], countrycode: i === 0 ? 'us' : '' }));
+  assert.deepEqual(selectRows(all, { country: 'vn' }).map((r) => r.langVariant), [0, 0, 1, 2, 3, 4]);
+  assert.deepEqual(selectRows(all, { country: 'vn', offset: 2, limit: 2 }).map((r) => [r.name, r.langVariant]), [['r2', 1], ['r3', 2]]);
+  const tasks = planBatch(selectRows(all, { country: 'vn' }), 'windows', { country: 'vn' });
+  assert.deepEqual(tasks.slice(0, 2).map((t) => createOptions(t, 'windows').country), ['us', 'vn']);
+  const o = createOptions(tasks[2], 'windows', { fresh: true });
+  assert.deepEqual(o, { preset: tasks[2].preset, os: 'windows', languages: ['vi-VN', 'vi'], country: 'vn', fresh: true });
+  // the driver must use both, or the tests above prove nothing about it
+  const driver = fs.readFileSync(new URL('../../../scripts/browser/adspower-batch-create.mjs', import.meta.url), 'utf8');
+  for (const wiring of ['const records = selectRows(all, args);', 'planBatch(records, os, { country: args.country, languages: args.languages })',
+    'createOptions(task, os, { fresh: true })', 'judge({ os, measured: m.measured, created: m, ']) assert.ok(driver.includes(wiring), wiring);
+  // a row that names the --country itself counts together with the rows that leave it blank
+  assert.deepEqual(selectRows([{ countrycode: 'vn' }, { countrycode: '' }, { countrycode: 'VN' }], { country: 'vn' }).map((r) => r.langVariant), [0, 1, 2]);
+  for (const countrycode of ['vnm', 'xk']) {
+    assert.throws(() => planBatch([{ ...all[0], countrycode }], 'windows', { languages: ['vi-VN', 'vi'] }), (e) => e.code === 'COUNTRY_UNKNOWN', 'refused before anything is created');
+  }
+  assert.equal(planBatch([{ ...all[0], countrycode: '' }], 'windows', { languages: ['vi-VN', 'vi'] })[0].country, null);
+  assert.equal(driver.match(/ads\.createProfile\(/g).length, driver.match(/createOptions\(task, os/g).length);
+});
+
+test('language lists: only the languages of the country (and English), and how many lists', () => {
+  const own = { VN: 'vi', US: '', GB: '', CA: 'fr', AU: '', FR: 'fr', DE: 'de', ES: 'es', IT: 'it', NL: 'nl', JP: 'ja', KR: 'ko', TH: 'th', ID: 'id', PH: 'fil', BR: 'pt', RU: 'ru', IN: 'hi' };
+  assert.deepEqual(Object.keys(COUNTRY_LANGUAGE_LISTS).sort(), Object.keys(own).sort());
+  for (const [code, lists] of Object.entries(COUNTRY_LANGUAGE_LISTS)) {
+    assert.equal(lists.length, { US: 1, GB: 2, AU: 2 }[code] ?? 3, code);
+    for (const tag of lists.flat()) {
+      const [lang, region] = tag.split('-');
+      assert.ok(lang === 'en' || lang === own[code], `${code}: ${tag}`);
+      assert.ok(!region || region === code || tag === 'en-US', `${code}: ${tag}`);
+    }
+  }
+});
+
+test('language variants: profiles without a name do not all share one list', async () => {
+  await withFake(async (ads) => {
+    const seen = new Set();
+    for (let i = 0; i < 40; i++) seen.add(String((await ads.createProfile({ proxyid: '5' }, { os: 'windows', country: 'VN' })).languages));
+    assert.equal(seen.size, 3);
+  });
 });
