@@ -20,7 +20,7 @@ import { JobManager, HttpError } from './jobs.js';
 import { Monitor } from './monitor.js';
 import { createActions } from './actions.js';
 import { listBundles } from './bundles.js';
-import { buildVault, PLAN_LIMIT, WARN_DAYS } from './vault.js';
+import { buildVault, planLimit, WARN_DAYS } from './vault.js';
 import { createAccountStore } from './accounts.js';
 import { setEmailApiKey, mailboxes, settingsView } from './settings.js';
 import { kernelOverview, saveKernels } from './kernels.js';
@@ -101,7 +101,7 @@ function hello() {
     jobs: jobs.list(),
     sites: knownSites(),
     // clientHints: a recreate can copy the source's uaData (platformVersion); see recreateDiffs in app.js
-    config: { mail: mailStatus().ok, testPrefix: TEST_PREFIX, headlessDefault: ads.cfg.headless, planLimit: PLAN_LIMIT, warnDays: WARN_DAYS, clientHints: canWriteClientHints(ads) },
+    config: { mail: mailStatus().ok, testPrefix: TEST_PREFIX, headlessDefault: ads.cfg.headless, planLimit: planLimit({ used: monitor.profiles.length }), warnDays: WARN_DAYS, clientHints: canWriteClientHints(ads) },
   };
 }
 

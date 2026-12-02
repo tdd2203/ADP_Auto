@@ -57,10 +57,10 @@ Mỗi **email là một tài khoản**, gắn với tối đa **1 profile** tạ
 
 Đo trên máy này ngày 2026-11-15, bằng profile TEST và proxy thử:
 
-- **Gói cho tối đa 22 profile.** Lần tạo thứ 23 bị từ chối: "exceeds the limit of 22". Nếu gói thay đổi thì đổi số này bằng biến `UI_PROFILE_LIMIT`.
+- **Hạn mức profile theo AdsPower, không ghi cứng.** AdsPower Local API / CLI `ads` không có lệnh trả hạn mức; tín hiệu duy nhất là lời từ chối khi tạo ("exceeds the limit of N", đo 2026-11-15 với N = 22 trên tài khoản cũ). Dashboard lấy hạn mức theo thứ tự: biến `UI_PROFILE_LIMIT` nếu đặt; không thì số học được từ lần từ chối gần nhất (`data/ui/plan-limit.json`, tự ghi khi việc tạo / khôi phục của dashboard bị từ chối); không thì **chưa biết**. Số profile đang có lớn hơn hạn mức thì hạn mức đó sai, coi như chưa biết. Biết hạn mức: hiện "25/52 · 27 chỗ trống" và chặn trước khi hết chỗ. Chưa biết: hiện "25 profile · hạn mức chưa biết", không tự chặn; AdsPower quyết, việc báo lại lời từ chối và ghi nhớ số trong đó.
 - **Nước của proxy** (`UI_NEW_PROFILE_COUNTRY` trong `.env`, ví dụ `VN`): nút tạo profile cần biến này để ghim ngôn ngữ; thiếu hoặc không có trong bảng ngôn ngữ thì báo lỗi, không tạo gì. Một giá trị dùng chung cho mọi proxy.
-- **Profile trong thùng rác không chiếm chỗ.** Ở 22/22, xóa 1 profile thì tạo được 1 profile mới ngay.
-- **Đã đầy 22/22 thì không khôi phục được** ("after restoration the number of profiles exceeds the package limit").
+- **Profile trong thùng rác không chiếm chỗ.** Ở 22/22 (đo 2026-11-15), xóa 1 profile thì tạo được 1 profile mới ngay.
+- **Đã đầy hạn mức thì không khôi phục được** ("after restoration the number of profiles exceeds the package limit"; lời này không nêu số nên không học được hạn mức từ nó).
 - **Gia hạn có tác dụng.** Khôi phục rồi xóa lại giữ nguyên profile ID, và thời điểm xóa chuyển sang lần xóa mới, nên lại còn 30 ngày (đo 2026-11-15 khi còn xóa thẳng; từ khi đổi luật 1, bước xóa lại đi qua retire).
 
 | Nút | Làm gì |

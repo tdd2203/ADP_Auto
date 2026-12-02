@@ -256,6 +256,18 @@ function renderHeader() {
   el.innerHTML = `<span class="dot ${tone}"></span><span>${label}</span><span class="muted">· cập nhật ${timeTag(a.checkedAt)}</span>${a.error ? `<span class="err">· ${esc(a.error)}</span>` : ''}`;
 }
 
+// Plan limit, mirrors planLimit / slotText in vault.js. null = unknown: AdsPower has no API that
+// returns it (learned only from a refused create), and a live count above it proves it wrong.
+// Unknown never disables a button: AdsPower decides and the job reports its refusal.
+const UNKNOWN_LIMIT_TEXT = 'hạn mức chưa biết (AdsPower không trả qua API)';
+function knownLimit(limit, used) {
+  return limit == null || used > limit ? null : limit;
+}
+function freeSlots(limit, used) {
+  const l = knownLimit(limit, used);
+  return l == null ? Infinity : l - used;
+}
+
 function renderStats() {
   if (!S.snap) return;
   const ps = S.snap.profiles;
@@ -278,8 +290,12 @@ function renderStats() {
       <div class="stat-value">${esc(value)}</div>
       <div class="stat-sub">${filter ? `<button class="link-btn" type="button" data-filter-jump="${filter}">${esc(sub)}</button>` : esc(sub)}</div>
     </div>`;
+  const lim = knownLimit(S.config.planLimit, ps.length);
+  const tests = `${ps.filter((p) => p.isTest).length} TEST`;
   $('#stats').innerHTML = [
-    tile('Profile', `${ps.length}/${S.config.planLimit ?? '?'}`, `${Math.max(0, (S.config.planLimit ?? 0) - ps.length)} chỗ trống · ${ps.filter((p) => p.isTest).length} TEST`, (S.config.planLimit ?? 99) - ps.length <= 0 ? 'bad' : ''),
+    lim == null
+      ? tile('Profile', `${ps.length}`, `${UNKNOWN_LIMIT_TEXT} · ${tests}`)
+      : tile('Profile', `${ps.length}/${lim}`, `${Math.max(0, lim - ps.length)} chỗ trống · ${tests}`, lim - ps.length <= 0 ? 'bad' : ''),
     tile('Đang mở', open, open ? 'Xem các profile đang mở' : 'Không có profile nào mở', open ? 'good' : '', open ? 'open' : ''),
     tile('Còn đăng nhập', good, 'theo lần kiểm gần nhất', good ? 'good' : ''),
     tile('Cần chú ý', attention, attention ? 'Mất đăng nhập hoặc lỗi' : 'Không có', attention ? 'bad' : '', attention ? 'attention' : ''),
@@ -822,6 +838,11 @@ async function loadVault() {
   try {
     S.vault = (await api('/api/vault')).vault;
     S.vaultStale = false;
+    // The vault reads the limit fresh (it may have been learned from a refusal since the page connected).
+    if (S.config && 'limit' in S.vault && S.config.planLimit !== S.vault.limit) {
+      S.config.planLimit = S.vault.limit;
+      renderStats();
+    }
   } catch (err) {
     tbody.innerHTML = `<tr><td colspan="5" class="empty"><strong>Không đọc được kho</strong>${esc(err.message)}</td></tr>`;
     return;
@@ -917,7 +938,7 @@ function profileLine(x) {
 }
 
 function accountActions(a, v) {
-  const free = v.limit - v.used;
+  const free = freeSlots(v.limit, v.used);
   const noSlot = free <= 0 ? `disabled title="Hết chỗ (${v.used}/${v.limit}): xóa bớt một tài khoản trước"` : '';
   const ref = esc(`acc:${a.email}`);
   const busy = a.profile ? Boolean(busyOf(a.profile.id)) : false;
@@ -952,7 +973,7 @@ function accountActions(a, v) {
 }
 
 function unlinkedActions(u, v) {
-  const free = v.limit - v.used;
+  const free = freeSlots(v.limit, v.used);
   const noSlot = free <= 0 ? `disabled title="Hết chỗ (${v.used}/${v.limit})"` : '';
   const ref = esc(`unl:${u.profile.id}`);
   const busy = Boolean(busyOf(u.profile.id));
@@ -979,7 +1000,8 @@ function renderVault() {
   const unlinked = v.unlinked.filter((u) => S.vaultShowTest || !u.isTest);
   const by = (s) => accounts.filter((a) => a.status === s).length;
   const soon = [...accounts, ...unlinked].filter((x) => x.status === 'stored' && (x.daysLeft ?? 0) <= v.warnDays);
-  const free = v.limit - v.used;
+  const lim = knownLimit(v.limit, v.used);
+  const free = freeSlots(v.limit, v.used);
   for (const e of [...S.vaultSel]) if (!accounts.some((a) => a.email === e && ['none', 'active'].includes(a.status))) S.vaultSel.delete(e);
   const selNone = accounts.filter((a) => S.vaultSel.has(a.email) && a.status === 'none');
   const selActive = accounts.filter((a) => S.vaultSel.has(a.email) && a.status === 'active');
@@ -991,7 +1013,7 @@ function renderVault() {
   const toChange = v.proxies.filter((p) => p.needsChange && (S.vaultShowTest || !p.test));
   const lost = by('expired') + by('lost');
   const parts = [
-    `<strong>${v.used}/${v.limit}</strong> chỗ`,
+    lim == null ? `<strong>${v.used}</strong> profile · ${UNKNOWN_LIMIT_TEXT}` : `<strong>${v.used}/${lim}</strong> · ${Math.max(0, lim - v.used)} chỗ trống`,
     `<strong>${accounts.length}</strong> email`,
     by('stored') ? `${by('stored')} trong thùng rác` : '',
     by('none') ? `${by('none')} chưa có profile` : '',
@@ -1017,7 +1039,7 @@ function renderVault() {
     <div class="vault-row">
       <div class="slots">
         <div class="slots-label">${parts.join(' · ')}</div>
-        <meter min="0" max="${v.limit}" low="${Math.floor(v.limit * 0.8)}" high="${v.limit - 1}" optimum="0" value="${v.used}" aria-label="Chỗ đã dùng ${v.used}/${v.limit}"></meter>
+        ${lim == null ? '' : `<meter min="0" max="${lim}" low="${Math.floor(lim * 0.8)}" high="${lim - 1}" optimum="0" value="${v.used}" aria-label="Chỗ đã dùng ${v.used}/${lim}"></meter>`}
       </div>
       <div class="row-actions">
         <button class="btn btn-primary" type="button" data-vault="add">+ Thêm email</button>
@@ -1391,7 +1413,7 @@ function createDialog(emails) {
     title: `Tạo profile cho ${emails.length} email`,
     confirm: 'Tạo profile',
     body: `
-      <div class="note">Mỗi email một profile mới, tên = email. Bản Chrome theo tỉ lệ, proxy tự gán (tối đa ${esc(v.proxyLimit)} tài khoản/proxy). Còn ${esc(Math.max(0, v.limit - v.used))} chỗ trống.</div>
+      <div class="note">Mỗi email một profile mới, tên = email. Bản Chrome theo tỉ lệ, proxy tự gán (tối đa ${esc(v.proxyLimit)} tài khoản/proxy). ${knownLimit(v.limit, v.used) == null ? `Đang có ${esc(v.used)} profile, ${esc(UNKNOWN_LIMIT_TEXT)}: nếu đầy, AdsPower sẽ từ chối và việc sẽ báo lại.` : `Còn ${esc(Math.max(0, v.limit - v.used))} chỗ trống.`}</div>
       <label class="field"><span>Nhóm</span><select class="input" id="f-group"><option value="0">Chưa nhóm</option>${(S.snap?.groups ?? []).map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}</select></label>
       <ul class="plain">${emails.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>
       <div class="cell-sub">Tạo xong, profile được mở ẩn để qua cổng kiểm (khoảng 15 giây). Trượt thì bị xóa ngay (profile còn rỗng) hoặc bị khóa, kèm lý do. Đạt thì bấm "Kiểm & đăng nhập" để đăng nhập.</div>`,

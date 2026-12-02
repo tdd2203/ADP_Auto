@@ -23,7 +23,7 @@ import { HttpError, CancelledError } from './jobs.js';
 import { checkProfile } from './login-runner.js';
 import { bundlePath, listBundles } from './bundles.js';
 import { fidelityReport } from './fidelity.js';
-import { PLAN_LIMIT, baselineBundles, recycleBin } from './vault.js';
+import { planLimit, learnLimitFrom, PACKAGE_LIMIT_RE, PLAN_LIMIT_FILE, baselineBundles, recycleBin } from './vault.js';
 import { savedProxies, proxyUsage, proxyHistory, pickProxy, proxyIdOf, proxyKey, isTestEmail, profileNameFor, REMOVE_GRACE_DAYS } from './accounts.js';
 import { saveBaseline, syncCookies } from './retention.js';
 import { mailboxes } from './settings.js';
@@ -60,7 +60,19 @@ export function verdictLine(r) {
 const SITE_RE = /^[a-z0-9.-]+\.[a-z]{2,}$/i;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-export function createActions({ ads, jobs, monitor, state, persist, store, runGate = runNewProfileGate, runRebuiltGate = gateRebuilt }) {
+/**
+ * AdsPower's own refusal for a full plan, made plain. A create refusal carries the quota, which is
+ * remembered (vault.js learnLimitFrom) so the dashboard knows it from then on. Returns the new
+ * message, or null when the error is not a quota refusal.
+ */
+export function quotaRefusal(message, { file = PLAN_LIMIT_FILE } = {}) {
+  const n = learnLimitFrom(message, { file });
+  if (n) return `AdsPower từ chối: tài khoản AdsPower chỉ cho ${n} profile (đã ghi nhớ hạn mức ${n}). Cất bớt tài khoản rồi thử lại. AdsPower báo: ${message}`;
+  if (PACKAGE_LIMIT_RE.test(String(message ?? ''))) return `AdsPower từ chối: đã đầy hạn mức profile của gói (AdsPower không nêu số). Cất bớt tài khoản rồi thử lại. AdsPower báo: ${message}`;
+  return null;
+}
+
+export function createActions({ ads, jobs, monitor, state, persist, store, runGate = runNewProfileGate, runRebuiltGate = gateRebuilt, limitFile = PLAN_LIMIT_FILE }) {
   state.gate ??= {};
   function pickProfiles(ids) {
     if (!Array.isArray(ids) || !ids.length) throw new HttpError(400, 'Chưa chọn profile nào');
@@ -107,8 +119,9 @@ export function createActions({ ads, jobs, monitor, state, persist, store, runGa
       } catch (err) {
         if (err instanceof CancelledError) throw err;
         failed++;
-        ctx.update(key, 'error', err.message);
-        ctx.log(err.message, { key, level: 'error' });
+        const msg = quotaRefusal(err.message, { file: limitFile }) ?? err.message;
+        ctx.update(key, 'error', msg);
+        ctx.log(msg, { key, level: 'error' });
       }
     }
     return { failed };
@@ -168,10 +181,14 @@ export function createActions({ ads, jobs, monitor, state, persist, store, runGa
     ctx.log(`Chưa chép được phiên bản hệ điều hành (platformVersion) của profile gốc: profile mới lấy theo UA${notYet ? '' : ` (${h.error})`}`, { key, level: notYet ? 'info' : 'warn' });
   }
 
+  /** Pre-check only when the limit is known; unknown (no API returns it) leaves the decision to AdsPower. */
   function requireSlots(n) {
-    const free = PLAN_LIMIT - monitor.profiles.length;
+    const used = monitor.profiles.length;
+    const limit = planLimit({ used, file: limitFile });
+    if (limit == null) return;
+    const free = limit - used;
     if (n > free) {
-      throw new HttpError(409, `Không đủ chỗ: còn ${Math.max(0, free)}/${PLAN_LIMIT} chỗ trống, cần ${n}. Cất bớt tài khoản trước (AdsPower từ chối khôi phục khi đã đầy ${PLAN_LIMIT}).`);
+      throw new HttpError(409, `Không đủ chỗ: còn ${Math.max(0, free)}/${limit} chỗ trống, cần ${n}. Cất bớt tài khoản trước (AdsPower từ chối khôi phục khi đã đầy ${limit}).`);
     }
   }
 
@@ -533,8 +550,9 @@ export function createActions({ ads, jobs, monitor, state, persist, store, runGa
                 for (const rest of ids.slice(i + 1)) ctx.update(rest, 'skipped', 'Chưa chạy: dừng vì tài khoản trước không xóa lại được');
                 break;
               }
-              ctx.update(id, 'error', err.message);
-              ctx.log(err.message, { key: id, level: 'error' });
+              const msg = quotaRefusal(err.message, { file: limitFile }) ?? err.message;
+              ctx.update(id, 'error', msg);
+              ctx.log(msg, { key: id, level: 'error' });
             }
           }
           monitor.tick({ full: true });

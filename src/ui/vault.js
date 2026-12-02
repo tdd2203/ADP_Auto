@@ -11,16 +11,100 @@
 // Removed emails (accounts.js) are listed apart too: waiting to be purged, then history only. Their
 // deleted profiles and saved bundles are not shown as "unlinked" - they belong to the removed email.
 //
-// Measured 2026-11-15 on this machine (TEST profiles): the plan allows 22 profiles; a profile in the
-// recycle bin does NOT use a slot (create after delete succeeded at 22/22); restore-recycle-bin is
-// refused at 22/22 ("after restoration the number of profiles exceeds the package limit").
+// Measured 2026-11-15 on this machine (TEST profiles): a profile in the recycle bin does NOT use a
+// slot (create after delete succeeded at a full plan); restore-recycle-bin is refused on a full plan
+// ("after restoration the number of profiles exceeds the package limit").
+//
+// Plan limit (owner 2026-12-02, "cập nhật theo API"): the AdsPower Local API / `ads` CLI has no call
+// that returns the quota. The only signal is a refused create ("... exceeds the limit of 22 ...").
+// So the limit is, in order: UI_PROFILE_LIMIT; else the number learned from the last such refusal
+// (data/ui/plan-limit.json); else unknown (null). A live profile count above the resolved limit
+// proves it wrong: unknown again. Unknown never blocks on our side: AdsPower decides.
+import fs from 'node:fs';
+import path from 'node:path';
 import { RECYCLE_DAYS } from '../browser/session/index.js';
+import { UI_DATA_DIR } from './state.js';
 import { listBundles } from './bundles.js';
 import { savedProxies, proxyUsage, proxyHistory, proxyIdOf, isTestEmail, profileNameFor, REMOVE_GRACE_DAYS } from './accounts.js';
 import { mailboxes } from './settings.js';
 import { publicGate } from './new-profile-gate.js';
 
-export const PLAN_LIMIT = Number(process.env.UI_PROFILE_LIMIT) || 22;
+export const PLAN_LIMIT_FILE = path.join(UI_DATA_DIR, 'plan-limit.json');
+/** AdsPower's refusal of a create over the quota, e.g. "... exceeds the limit of 22, please delete ...". */
+export const LIMIT_REFUSAL_RE = /exceeds the limit of (\d+)/i;
+/** A restore refused for a full plan; carries no number. */
+export const PACKAGE_LIMIT_RE = /exceeds the package limit/i;
+export const UNKNOWN_LIMIT_TEXT = 'hạn mức chưa biết (AdsPower không trả qua API)';
+
+const positiveInt = (v) => {
+  const n = Number(v);
+  return Number.isInteger(n) && n > 0 ? n : null;
+};
+
+/** UI_PROFILE_LIMIT when set to a positive integer, else null. */
+export function envLimit(env = process.env) {
+  return positiveInt(env.UI_PROFILE_LIMIT);
+}
+
+/** The limit learned from AdsPower's last refusal: { limit, at, message } or null. */
+export function learnedLimit(file = PLAN_LIMIT_FILE) {
+  try {
+    const d = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const limit = positiveInt(d?.limit);
+    return limit ? { limit, at: d.at ?? null, message: String(d.message ?? '') } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Learn the quota from an AdsPower error message. Returns the number when the message is a quota
+ * refusal (and stores it), else null. Never throws: a failed write only means it is not remembered.
+ */
+export function learnLimitFrom(message, { file = PLAN_LIMIT_FILE, now = Date.now() } = {}) {
+  const m = LIMIT_REFUSAL_RE.exec(String(message ?? ''));
+  const limit = m ? positiveInt(m[1]) : null;
+  if (!limit) return null;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ limit, at: now, message: String(message).slice(0, 500) }, null, 2), 'utf8');
+    fs.renameSync(tmp, file);
+  } catch {
+    /* not remembered; the number is still returned */
+  }
+  return limit;
+}
+
+/**
+ * Where the plan limit stands: { limit (number|null), source ('env'|'learned'|null), learnedAt,
+ * disproved: {limit, source} when the live count is above it }.
+ */
+export function planLimitInfo({ used = null, env = process.env, file = PLAN_LIMIT_FILE } = {}) {
+  const fromEnv = envLimit(env);
+  const learned = fromEnv ? null : learnedLimit(file);
+  const limit = fromEnv ?? learned?.limit ?? null;
+  const source = fromEnv ? 'env' : learned ? 'learned' : null;
+  if (limit != null && Number.isFinite(used) && used > limit) return { limit: null, source: null, learnedAt: null, disproved: { limit, source } };
+  return { limit, source, learnedAt: learned?.at ?? null, disproved: null };
+}
+
+/** The plan limit, or null when unknown (or proven wrong by `used`). */
+export function planLimit(opts) {
+  return planLimitInfo(opts).limit;
+}
+
+/** "25/52 · 27 chỗ trống" when the limit is known, "25 profile · hạn mức chưa biết (...)" when not. */
+export function slotText(used, limit) {
+  if (limit == null || used > limit) return `${used} profile · ${UNKNOWN_LIMIT_TEXT}`;
+  return `${used}/${limit} · ${Math.max(0, limit - used)} chỗ trống`;
+}
+
+/**
+ * Deprecated snapshot taken at load (env, else learned, else null). Kept for modules that still
+ * import it; use planLimit({ used }) for the current value. No default of 22 any more.
+ */
+export const PLAN_LIMIT = planLimit();
 export const WARN_DAYS = 5;
 
 /** Every entry of the AdsPower recycle bin (100 per page). */
@@ -128,9 +212,12 @@ export async function buildVault({ ads, monitor, state, store }) {
   for (const p of monitor.profiles) push(p.id, { isTest: p.isTest, proxyId: proxyIdOf(proxies, p) });
   for (const x of bin) if (!String(x.name ?? '').startsWith('TEST')) push(String(x.profile_id), { isTest: false });
   for (const [id, b] of bundles) push(id, { isTest: String(b.source.name).startsWith('TEST') });
+  const plan = planLimitInfo({ used: monitor.profiles.length });
 
   return {
-    limit: PLAN_LIMIT,
+    limit: plan.limit, // null: unknown, the dashboard does not block on its own
+    limitSource: plan.source,
+    limitDisproved: plan.disproved,
     used: monitor.profiles.length,
     warnDays: WARN_DAYS,
     recycleDays: RECYCLE_DAYS,
