@@ -1,64 +1,94 @@
-// Plan limit follows AdsPower (owner 2026-12-02): env override, else the number from AdsPower's
-// last refusal, else unknown. Unknown never blocks on the dashboard's side.
+// Plan limit (owner 2026-12-02: "mặc định 52. có thể sửa được"): env wins, else the newer of the
+// owner's number and AdsPower's last refusal, else 52. A count above the number disproves it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { envLimit, learnedLimit, learnLimitFrom, planLimit, planLimitInfo, slotText, PLAN_LIMIT } from './vault.js';
+import { envLimit, learnedLimit, ownerLimit, learnLimitFrom, setOwnerLimit, planLimit, planLimitInfo, slotText, PLAN_LIMIT, DEFAULT_PLAN_LIMIT } from './vault.js';
 import { createActions, quotaRefusal } from './actions.js';
 
 const REFUSAL = 'If the number of imported accounts exceeds the limit of 52, please delete some accounts and try again';
 const tmpFile = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'plan-limit-')), 'plan-limit.json');
 
-test('UI_PROFILE_LIMIT wins when it is a positive integer, and is ignored otherwise', () => {
+test('default is 52 when nothing is set or learned', () => {
   const file = tmpFile();
-  learnLimitFrom(REFUSAL, { file });
-  assert.equal(planLimit({ env: { UI_PROFILE_LIMIT: '60' }, file, used: 25 }), 60);
-  assert.equal(planLimitInfo({ env: { UI_PROFILE_LIMIT: '60' }, file }).source, 'env');
+  assert.equal(DEFAULT_PLAN_LIMIT, 52);
+  assert.deepEqual(planLimitInfo({ env: {}, file, used: 25 }), { limit: 52, stated: 52, source: 'default', at: null, disproved: false });
+  assert.equal(slotText(25, planLimit({ env: {}, file, used: 25 })), '25/52 · 27 chỗ trống');
+});
+
+test('UI_PROFILE_LIMIT wins over the owner and AdsPower, and the owner cannot edit over it', () => {
+  const file = tmpFile();
+  setOwnerLimit(40, { file, env: {}, now: 1 });
+  learnLimitFrom(REFUSAL, { file, now: 2 });
+  assert.deepEqual(planLimitInfo({ env: { UI_PROFILE_LIMIT: '60' }, file, used: 25 }), { limit: 60, stated: 60, source: 'env', at: null, disproved: false });
+  assert.throws(() => setOwnerLimit(70, { file, env: { UI_PROFILE_LIMIT: '60' } }), (e) => e.status === 409 && /UI_PROFILE_LIMIT=60/.test(e.message));
+  assert.equal(ownerLimit(file).limit, 40, 'refused edit wrote nothing');
   for (const bad of ['', '0', '-3', 'abc', '2.5']) assert.equal(envLimit({ UI_PROFILE_LIMIT: bad }), null, bad);
-  assert.equal(planLimit({ env: { UI_PROFILE_LIMIT: 'abc' }, file, used: 25 }), 52);
+  assert.equal(planLimit({ env: { UI_PROFILE_LIMIT: 'abc' }, file, used: 25 }), 52, 'invalid env falls through');
 });
 
-test('the limit is learned from an AdsPower refusal and kept in a file', () => {
+test('the owner sets the number: validated, persisted', () => {
   const file = tmpFile();
-  assert.equal(planLimit({ env: {}, file }), null, 'nothing learned yet: unknown, no default 22');
-  assert.equal(learnLimitFrom('network error', { file }), null);
+  for (const bad of [0, -1, 2.5, 'abc', '', null, undefined, 10_001]) {
+    assert.throws(() => setOwnerLimit(bad, { file, env: {} }), (e) => e.status === 400, String(bad));
+  }
   assert.equal(fs.existsSync(file), false);
-  assert.equal(learnLimitFrom(REFUSAL, { file, now: 123 }), 52);
-  assert.deepEqual(learnedLimit(file), { limit: 52, at: 123, message: REFUSAL });
-  assert.deepEqual(planLimitInfo({ env: {}, file, used: 25 }), { limit: 52, source: 'learned', learnedAt: 123, disproved: null });
-  // A newer refusal replaces it.
-  learnLimitFrom('... exceeds the limit of 22 ...', { file });
-  assert.equal(planLimit({ env: {}, file }), 22);
+  assert.equal(setOwnerLimit('60', { file, env: {}, now: 5 }), 60);
+  assert.deepEqual(ownerLimit(file), { limit: 60, at: 5 });
+  assert.deepEqual(planLimitInfo({ env: {}, file, used: 25 }), { limit: 60, stated: 60, source: 'owner', at: 5, disproved: false });
 });
 
-test('a live count above the limit proves it wrong: unknown', () => {
+test('owner and learned: the newer one wins, and each write keeps the other', () => {
   const file = tmpFile();
-  learnLimitFrom('exceeds the limit of 22', { file });
-  assert.deepEqual(planLimitInfo({ env: {}, file, used: 25 }), { limit: null, source: null, learnedAt: null, disproved: { limit: 22, source: 'learned' } });
+  setOwnerLimit(60, { file, env: {}, now: 10 });
+  assert.equal(learnLimitFrom('network error', { file }), null);
+  assert.equal(learnLimitFrom(REFUSAL, { file, now: 20 }), 52);
+  assert.deepEqual(learnedLimit(file), { limit: 52, at: 20, message: REFUSAL });
+  assert.deepEqual(planLimitInfo({ env: {}, file, used: 25 }), { limit: 52, stated: 52, source: 'learned', at: 20, disproved: false });
+  setOwnerLimit(70, { file, env: {}, now: 30 });
+  assert.equal(learnedLimit(file).limit, 52, 'learned value kept');
+  assert.equal(planLimitInfo({ env: {}, file }).source, 'owner');
+  assert.equal(planLimit({ env: {}, file }), 70);
+});
+
+test('the first file format ({limit, at, message}) still reads as a learned value', () => {
+  const file = tmpFile();
+  fs.writeFileSync(file, JSON.stringify({ limit: 22, at: 3, message: 'x' }));
+  assert.deepEqual(learnedLimit(file), { limit: 22, at: 3, message: 'x' });
+  setOwnerLimit(52, { file, env: {}, now: 4 });
+  assert.equal(planLimit({ env: {}, file }), 52);
+  assert.equal(learnedLimit(file).limit, 22);
+});
+
+test('a live count above the number proves it wrong: not used to block', () => {
+  const file = tmpFile();
+  learnLimitFrom('exceeds the limit of 22', { file, now: 1 });
+  assert.deepEqual(planLimitInfo({ env: {}, file, used: 25 }), { limit: null, stated: 22, source: 'learned', at: 1, disproved: true });
   assert.equal(planLimit({ env: { UI_PROFILE_LIMIT: '22' }, file, used: 25 }), null);
   assert.equal(planLimit({ env: {}, file, used: 22 }), 22, 'full is not wrong');
+  assert.equal(planLimit({ env: {}, file: tmpFile(), used: 60 }), null, 'default 52 disproved too');
 });
 
-test('display text: known shows free slots, unknown invents no limit', () => {
+test('display text: free slots, or the count and a hint to fix the number', () => {
   assert.equal(slotText(25, 52), '25/52 · 27 chỗ trống');
   assert.equal(slotText(52, 52), '52/52 · 0 chỗ trống');
-  assert.equal(slotText(25, null), '25 profile · hạn mức chưa biết (AdsPower không trả qua API)');
-  assert.equal(slotText(25, 22), '25 profile · hạn mức chưa biết (AdsPower không trả qua API)');
+  assert.equal(slotText(25, null), '25 profile · hạn mức đang đặt nhỏ hơn số profile đang có: sửa lại số');
+  assert.equal(slotText(25, 22), '25 profile · hạn mức đang đặt nhỏ hơn số profile đang có: sửa lại số');
 });
 
-test('PLAN_LIMIT is still exported (snapshot, never the old default 22 unless configured or learned)', () => {
+test('PLAN_LIMIT is still exported', () => {
   assert.ok(PLAN_LIMIT === null || Number.isInteger(PLAN_LIMIT));
 });
 
 test('quota refusals are reworded and learned; a restore refusal without a number is reworded only', () => {
   const file = tmpFile();
   assert.match(quotaRefusal(REFUSAL, { file }), /chỉ cho 52 profile/);
-  assert.equal(planLimit({ env: {}, file }), 52);
+  assert.equal(learnedLimit(file).limit, 52);
   const file2 = tmpFile();
   assert.match(quotaRefusal('after restoration the number of profiles exceeds the package limit', { file: file2 }), /không nêu số/);
-  assert.equal(planLimit({ env: {}, file: file2 }), null);
+  assert.equal(learnedLimit(file2), null);
   assert.equal(quotaRefusal('boom', { file: file2 }), null);
 });
 
@@ -93,10 +123,12 @@ async function withCountry(fn) {
   }
 }
 
-test('unknown limit: the dashboard does not block create on its own', () => withCountry(() => {
+test('default 52: create is allowed while there are slots, refused at 52/52', () => withCountry(() => {
   const { actions, made } = actionsWith({ file: tmpFile(), used: 25 });
   actions.createFor({ emails: ['a@x.com', 'b@x.com'] });
   assert.equal(made.length, 1);
+  const full = actionsWith({ file: tmpFile(), used: 52 });
+  assert.throws(() => full.actions.createFor({ emails: ['a@x.com'] }), (e) => e.status === 409 && /còn 0\/52/.test(e.message));
 }));
 
 test('known limit: the pre-check still refuses when full; a disproved limit does not block', () => withCountry(() => {

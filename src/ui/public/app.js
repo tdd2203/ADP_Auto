@@ -256,10 +256,12 @@ function renderHeader() {
   el.innerHTML = `<span class="dot ${tone}"></span><span>${label}</span><span class="muted">· cập nhật ${timeTag(a.checkedAt)}</span>${a.error ? `<span class="err">· ${esc(a.error)}</span>` : ''}`;
 }
 
-// Plan limit, mirrors planLimit / slotText in vault.js. null = unknown: AdsPower has no API that
-// returns it (learned only from a refused create), and a live count above it proves it wrong.
-// Unknown never disables a button: AdsPower decides and the job reports its refusal.
-const UNKNOWN_LIMIT_TEXT = 'hạn mức chưa biết (AdsPower không trả qua API)';
+// Plan limit, mirrors planLimitInfo / slotText in vault.js: UI_PROFILE_LIMIT (.env) wins, else the newer
+// of the owner's number (edited here) and the number from AdsPower's last quota refusal, else 52.
+// null = the live count is above the number, which proves it wrong: nothing is disabled for slots
+// (AdsPower decides, the job reports its refusal) and the owner is asked to fix the number.
+const WRONG_LIMIT_TEXT = 'hạn mức đang đặt nhỏ hơn số profile đang có: sửa lại số';
+const LIMIT_SOURCE = { env: 'từ UI_PROFILE_LIMIT trong .env', owner: 'bạn đặt', learned: 'AdsPower báo khi từ chối', default: 'mặc định' };
 function knownLimit(limit, used) {
   return limit == null || used > limit ? null : limit;
 }
@@ -294,7 +296,7 @@ function renderStats() {
   const tests = `${ps.filter((p) => p.isTest).length} TEST`;
   $('#stats').innerHTML = [
     lim == null
-      ? tile('Profile', `${ps.length}`, `${UNKNOWN_LIMIT_TEXT} · ${tests}`)
+      ? tile('Profile', `${ps.length}`, `${WRONG_LIMIT_TEXT}${S.config.planLimitStated ? ` (${S.config.planLimitStated})` : ''} · ${tests}`, 'warn')
       : tile('Profile', `${ps.length}/${lim}`, `${Math.max(0, lim - ps.length)} chỗ trống · ${tests}`, lim - ps.length <= 0 ? 'bad' : ''),
     tile('Đang mở', open, open ? 'Xem các profile đang mở' : 'Không có profile nào mở', open ? 'good' : '', open ? 'open' : ''),
     tile('Còn đăng nhập', good, 'theo lần kiểm gần nhất', good ? 'good' : ''),
@@ -839,8 +841,9 @@ async function loadVault() {
     S.vault = (await api('/api/vault')).vault;
     S.vaultStale = false;
     // The vault reads the limit fresh (it may have been learned from a refusal since the page connected).
-    if (S.config && 'limit' in S.vault && S.config.planLimit !== S.vault.limit) {
+    if (S.config && 'limit' in S.vault && (S.config.planLimit !== S.vault.limit || S.config.planLimitStated !== S.vault.limitStated)) {
       S.config.planLimit = S.vault.limit;
+      S.config.planLimitStated = S.vault.limitStated;
       renderStats();
     }
   } catch (err) {
@@ -1013,7 +1016,7 @@ function renderVault() {
   const toChange = v.proxies.filter((p) => p.needsChange && (S.vaultShowTest || !p.test));
   const lost = by('expired') + by('lost');
   const parts = [
-    lim == null ? `<strong>${v.used}</strong> profile · ${UNKNOWN_LIMIT_TEXT}` : `<strong>${v.used}/${lim}</strong> · ${Math.max(0, lim - v.used)} chỗ trống`,
+    `${lim == null ? `<strong>${v.used}</strong> profile · <span class="err-text">${WRONG_LIMIT_TEXT} (${esc(v.limitStated)}, ${esc(LIMIT_SOURCE[v.limitSource] ?? v.limitSource)})</span>` : `<strong>${v.used}/${lim}</strong> · ${Math.max(0, lim - v.used)} chỗ trống`} <button class="link-btn" type="button" data-vault="plan-limit" title="Hạn mức profile của tài khoản AdsPower: ${esc(LIMIT_SOURCE[v.limitSource] ?? v.limitSource)}">${v.limitSource === 'env' ? 'Hạn mức (.env)' : 'Sửa hạn mức'}</button>`,
     `<strong>${accounts.length}</strong> email`,
     by('stored') ? `${by('stored')} trong thùng rác` : '',
     by('none') ? `${by('none')} chưa có profile` : '',
@@ -1279,6 +1282,41 @@ function settingsDialog() {
   });
 }
 
+/** Plan limit (owner 2026-12-02: default 52, editable). UI_PROFILE_LIMIT in .env wins and makes this read-only. */
+function planLimitDialog() {
+  const v = S.vault;
+  const env = v.limitSource === 'env';
+  const src = LIMIT_SOURCE[v.limitSource] ?? v.limitSource;
+  const max = v.limitMax ?? 10000;
+  openDialog({
+    title: 'Hạn mức profile',
+    confirm: env ? 'Đóng' : 'Lưu',
+    viewOnly: env,
+    body: `
+      <div class="note">AdsPower không trả hạn mức qua API. Dashboard dùng: UI_PROFILE_LIMIT trong .env nếu có; không thì số mới hơn giữa số bạn đặt ở đây và số AdsPower báo khi từ chối tạo profile; không thì 52.</div>
+      <label class="field"><span>Số profile tối đa của tài khoản AdsPower</span>
+        <input class="input" id="f-plan" type="number" min="1" max="${esc(max)}" step="1" value="${esc(v.limitStated)}" ${env ? 'readonly' : ''}></label>
+      <div class="cell-sub">Đang dùng ${esc(v.limitStated)} (${esc(src)}${v.limitAt ? `, ${timeTag(v.limitAt)}` : ''}) · đang có ${esc(v.used)} profile.${v.limitDisproved ? ' <span class="err-text">Số này nhỏ hơn số profile đang có nên chắc chắn sai: dashboard không chặn theo nó.</span>' : ''}</div>
+      ${env ? '<div class="note warn">Số trong .env thắng: muốn đổi thì sửa UI_PROFILE_LIMIT trong .env rồi chạy lại dashboard.</div>' : ''}`,
+    validate: (dlg) => {
+      if (env) return true;
+      const n = Number($('#f-plan', dlg).value);
+      return Number.isInteger(n) && n >= 1 && n <= max;
+    },
+    onConfirm: async (dlg) => {
+      if (env) return;
+      try {
+        const r = await api('/api/plan-limit', { limit: Number($('#f-plan', dlg).value) });
+        toast(`Đã lưu hạn mức ${r.plan.stated} profile`);
+        loadVault();
+      } catch (err) {
+        toast(err.message, 'bad');
+        throw err;
+      }
+    },
+  });
+}
+
 function addEmailsDialog() {
   openDialog({
     title: 'Thêm email vào kho',
@@ -1413,7 +1451,7 @@ function createDialog(emails) {
     title: `Tạo profile cho ${emails.length} email`,
     confirm: 'Tạo profile',
     body: `
-      <div class="note">Mỗi email một profile mới, tên = email. Bản Chrome theo tỉ lệ, proxy tự gán (tối đa ${esc(v.proxyLimit)} tài khoản/proxy). ${knownLimit(v.limit, v.used) == null ? `Đang có ${esc(v.used)} profile, ${esc(UNKNOWN_LIMIT_TEXT)}: nếu đầy, AdsPower sẽ từ chối và việc sẽ báo lại.` : `Còn ${esc(Math.max(0, v.limit - v.used))} chỗ trống.`}</div>
+      <div class="note">Mỗi email một profile mới, tên = email. Bản Chrome theo tỉ lệ, proxy tự gán (tối đa ${esc(v.proxyLimit)} tài khoản/proxy). ${knownLimit(v.limit, v.used) == null ? `Đang có ${esc(v.used)} profile, ${esc(WRONG_LIMIT_TEXT)}: không chặn trước, nếu đầy AdsPower sẽ từ chối và việc sẽ báo lại.` : `Còn ${esc(Math.max(0, v.limit - v.used))} chỗ trống.`}</div>
       <label class="field"><span>Nhóm</span><select class="input" id="f-group"><option value="0">Chưa nhóm</option>${(S.snap?.groups ?? []).map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}</select></label>
       <ul class="plain">${emails.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>
       <div class="cell-sub">Tạo xong, profile được mở ẩn để qua cổng kiểm (khoảng 15 giây). Trượt thì bị xóa ngay (profile còn rỗng) hoặc bị khóa, kèm lý do. Đạt thì bấm "Kiểm & đăng nhập" để đăng nhập.</div>`,
@@ -1538,6 +1576,7 @@ function vaultAction(kind, ref) {
     case 'add': return addEmailsDialog();
     case 'settings': return settingsDialog();
     case 'kernels': return kernelsDialog();
+    case 'plan-limit': return planLimitDialog();
     case 'create': return createDialog([x.email]);
     case 'create-selected': return createDialog(v.accounts.filter((a) => S.vaultSel.has(a.email) && a.status === 'none').map((a) => a.email));
     case 'login-selected': return runAction('login', v.accounts.filter((a) => S.vaultSel.has(a.email) && a.status === 'active').map((a) => a.profile.id));

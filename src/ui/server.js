@@ -20,7 +20,7 @@ import { JobManager, HttpError } from './jobs.js';
 import { Monitor } from './monitor.js';
 import { createActions } from './actions.js';
 import { listBundles } from './bundles.js';
-import { buildVault, planLimit, WARN_DAYS } from './vault.js';
+import { buildVault, planLimit, planLimitInfo, setOwnerLimit, WARN_DAYS } from './vault.js';
 import { createAccountStore } from './accounts.js';
 import { setEmailApiKey, mailboxes, settingsView } from './settings.js';
 import { kernelOverview, saveKernels } from './kernels.js';
@@ -101,7 +101,7 @@ function hello() {
     jobs: jobs.list(),
     sites: knownSites(),
     // clientHints: a recreate can copy the source's uaData (platformVersion); see recreateDiffs in app.js
-    config: { mail: mailStatus().ok, testPrefix: TEST_PREFIX, headlessDefault: ads.cfg.headless, planLimit: planLimit({ used: monitor.profiles.length }), warnDays: WARN_DAYS, clientHints: canWriteClientHints(ads) },
+    config: { mail: mailStatus().ok, testPrefix: TEST_PREFIX, headlessDefault: ads.cfg.headless, planLimit: planLimit({ used: monitor.profiles.length }), planLimitStated: planLimitInfo().stated, warnDays: WARN_DAYS, clientHints: canWriteClientHints(ads) },
   };
 }
 
@@ -161,6 +161,12 @@ async function api(req, res, url) {
     if (body.proxyLimit !== undefined) store.setProxyLimit(body.proxyLimit);
     if (body.emailApiKey) out.mail = await setEmailApiKey(body.emailApiKey);
     return sendJson(res, 200, { settings: settingsView(store), ...out });
+  }
+  if (method === 'POST' && pathname === '/api/plan-limit') {
+    // Validation (integer 1..MAX_PLAN_LIMIT, UI_PROFILE_LIMIT wins) is setOwnerLimit's; errors carry status and Vietnamese text.
+    const body = await readJson(req);
+    setOwnerLimit(body.limit);
+    return sendJson(res, 200, { plan: planLimitInfo({ used: monitor.profiles.length }) });
   }
   if (method === 'GET' && pathname === '/api/mailboxes') {
     const list = await mailboxes({ fresh: url.searchParams.has('fresh') });

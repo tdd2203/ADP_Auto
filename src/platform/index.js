@@ -18,6 +18,7 @@ export const browserProcessCommandLine = impl.browserProcessCommandLine;
 export const readHostScreen = impl.readHostScreen;
 
 export { detectHostOs, assertHostOs, HOST_OS_LABEL, HOST_TRAITS } from './host.js';
+export { uaOsFamily, hostOsFamily, checkProfileHost, assertProfileHost } from './profile-host.js';
 export { describeScreen, screenInfoArg } from './host-screen.js';
 export { MAC_PRESETS } from './mac-presets.js';
 export { GATE_RULES, versionNumber } from './gate-rules.js';
