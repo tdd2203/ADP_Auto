@@ -15,11 +15,17 @@
 // slot (create after delete succeeded at a full plan); restore-recycle-bin is refused on a full plan
 // ("after restoration the number of profiles exceeds the package limit").
 //
-// Plan limit (owner 2026-12-02, "cập nhật theo API"): the AdsPower Local API / `ads` CLI has no call
-// that returns the quota. The only signal is a refused create ("... exceeds the limit of 22 ...").
-// So the limit is, in order: UI_PROFILE_LIMIT; else the number learned from the last such refusal
-// (data/ui/plan-limit.json); else unknown (null). A live profile count above the resolved limit
-// proves it wrong: unknown again. Unknown never blocks on our side: AdsPower decides.
+// Plan limit. The AdsPower Local API / `ads` CLI has no call that returns the quota; the only signal
+// is a refused create ("... exceeds the limit of 22 ..."). Owner 2026-12-02: "mặc định 52. có thể
+// sửa được." Resolution, first that applies:
+//   1. UI_PROFILE_LIMIT in the environment (.env): wins over everything, the dashboard cannot edit it;
+//   2. the newer of (a) the number the owner typed on the dashboard and (b) the number learned from
+//      AdsPower's last quota refusal. Newer wins: a refusal after the owner's edit is fresher
+//      evidence, and an edit after a refusal is the owner correcting it. Both live in
+//      data/ui/plan-limit.json as { owner: {limit, at}, learned: {limit, at, message} };
+//   3. DEFAULT_PLAN_LIMIT (52).
+// A live profile count above the resolved number proves it wrong: limit becomes null, nothing is
+// blocked on our side (AdsPower decides) and the dashboard asks for the number to be fixed.
 import fs from 'node:fs';
 import path from 'node:path';
 import { RECYCLE_DAYS } from '../browser/session/index.js';
@@ -30,15 +36,17 @@ import { mailboxes } from './settings.js';
 import { publicGate } from './new-profile-gate.js';
 
 export const PLAN_LIMIT_FILE = path.join(UI_DATA_DIR, 'plan-limit.json');
+export const DEFAULT_PLAN_LIMIT = 52;
+export const MAX_PLAN_LIMIT = 10_000;
 /** AdsPower's refusal of a create over the quota, e.g. "... exceeds the limit of 22, please delete ...". */
 export const LIMIT_REFUSAL_RE = /exceeds the limit of (\d+)/i;
 /** A restore refused for a full plan; carries no number. */
 export const PACKAGE_LIMIT_RE = /exceeds the package limit/i;
-export const UNKNOWN_LIMIT_TEXT = 'hạn mức chưa biết (AdsPower không trả qua API)';
+export const WRONG_LIMIT_TEXT = 'hạn mức đang đặt nhỏ hơn số profile đang có: sửa lại số';
 
 const positiveInt = (v) => {
   const n = Number(v);
-  return Number.isInteger(n) && n > 0 ? n : null;
+  return Number.isInteger(n) && n > 0 && n <= MAX_PLAN_LIMIT ? n : null;
 };
 
 /** UI_PROFILE_LIMIT when set to a positive integer, else null. */
@@ -46,15 +54,34 @@ export function envLimit(env = process.env) {
   return positiveInt(env.UI_PROFILE_LIMIT);
 }
 
+function readLimitFile(file) {
+  let d;
+  try {
+    d = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return { owner: null, learned: null };
+  }
+  const entry = (x, extra = {}) => (positiveInt(x?.limit) ? { limit: Number(x.limit), at: Number(x.at) || 0, ...extra } : null);
+  // First format (b75c596): { limit, at, message } = a learned value.
+  if (d && d.limit !== undefined && !d.owner && !d.learned) return { owner: null, learned: entry(d, { message: String(d.message ?? '') }) };
+  return { owner: entry(d?.owner), learned: entry(d?.learned, { message: String(d?.learned?.message ?? '') }) };
+}
+
+function writeLimitFile(file, data) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+  fs.renameSync(tmp, file);
+}
+
 /** The limit learned from AdsPower's last refusal: { limit, at, message } or null. */
 export function learnedLimit(file = PLAN_LIMIT_FILE) {
-  try {
-    const d = JSON.parse(fs.readFileSync(file, 'utf8'));
-    const limit = positiveInt(d?.limit);
-    return limit ? { limit, at: d.at ?? null, message: String(d.message ?? '') } : null;
-  } catch {
-    return null;
-  }
+  return readLimitFile(file).learned;
+}
+
+/** The number the owner set on the dashboard: { limit, at } or null. */
+export function ownerLimit(file = PLAN_LIMIT_FILE) {
+  return readLimitFile(file).owner;
 }
 
 /**
@@ -66,10 +93,7 @@ export function learnLimitFrom(message, { file = PLAN_LIMIT_FILE, now = Date.now
   const limit = m ? positiveInt(m[1]) : null;
   if (!limit) return null;
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = `${file}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ limit, at: now, message: String(message).slice(0, 500) }, null, 2), 'utf8');
-    fs.renameSync(tmp, file);
+    writeLimitFile(file, { ...readLimitFile(file), learned: { limit, at: now, message: String(message).slice(0, 500) } });
   } catch {
     /* not remembered; the number is still returned */
   }
@@ -77,32 +101,58 @@ export function learnLimitFrom(message, { file = PLAN_LIMIT_FILE, now = Date.now
 }
 
 /**
- * Where the plan limit stands: { limit (number|null), source ('env'|'learned'|null), learnedAt,
- * disproved: {limit, source} when the live count is above it }.
+ * Store the number the owner typed. Throws an Error with a Vietnamese message (and .status 400/409)
+ * when it is not an integer in 1..MAX_PLAN_LIMIT or when UI_PROFILE_LIMIT decides instead.
+ */
+export function setOwnerLimit(value, { file = PLAN_LIMIT_FILE, env = process.env, now = Date.now() } = {}) {
+  const fromEnv = envLimit(env);
+  if (fromEnv) throw Object.assign(new Error(`Hạn mức đang lấy từ UI_PROFILE_LIMIT=${fromEnv} trong .env, số đó thắng: sửa .env rồi chạy lại dashboard.`), { status: 409 });
+  const raw = typeof value === 'string' ? value.trim() : value;
+  const limit = raw === '' || raw == null ? null : positiveInt(raw);
+  if (!limit) throw Object.assign(new Error(`Hạn mức phải là số nguyên từ 1 đến ${MAX_PLAN_LIMIT}`), { status: 400 });
+  writeLimitFile(file, { ...readLimitFile(file), owner: { limit, at: now } });
+  return limit;
+}
+
+/**
+ * Where the plan limit stands: { limit (number, null when the count disproves it), stated (the
+ * resolved number before that check), source ('env'|'owner'|'learned'|'default'), at, disproved }.
  */
 export function planLimitInfo({ used = null, env = process.env, file = PLAN_LIMIT_FILE } = {}) {
   const fromEnv = envLimit(env);
-  const learned = fromEnv ? null : learnedLimit(file);
-  const limit = fromEnv ?? learned?.limit ?? null;
-  const source = fromEnv ? 'env' : learned ? 'learned' : null;
-  if (limit != null && Number.isFinite(used) && used > limit) return { limit: null, source: null, learnedAt: null, disproved: { limit, source } };
-  return { limit, source, learnedAt: learned?.at ?? null, disproved: null };
+  let stated = DEFAULT_PLAN_LIMIT;
+  let source = 'default';
+  let at = null;
+  if (fromEnv) {
+    stated = fromEnv;
+    source = 'env';
+  } else {
+    const { owner, learned } = readLimitFile(file);
+    const pick = owner && learned ? (learned.at > owner.at ? learned : owner) : owner ?? learned;
+    if (pick) {
+      stated = pick.limit;
+      source = pick === owner ? 'owner' : 'learned';
+      at = pick.at || null;
+    }
+  }
+  const disproved = Number.isFinite(used) && used > stated;
+  return { limit: disproved ? null : stated, stated, source, at, disproved };
 }
 
-/** The plan limit, or null when unknown (or proven wrong by `used`). */
+/** The plan limit, or null when the live count proves the resolved number wrong. */
 export function planLimit(opts) {
   return planLimitInfo(opts).limit;
 }
 
-/** "25/52 · 27 chỗ trống" when the limit is known, "25 profile · hạn mức chưa biết (...)" when not. */
+/** "25/52 · 27 chỗ trống"; when the count is above the number: "25 profile · hạn mức đang đặt nhỏ hơn ...". */
 export function slotText(used, limit) {
-  if (limit == null || used > limit) return `${used} profile · ${UNKNOWN_LIMIT_TEXT}`;
+  if (limit == null || used > limit) return `${used} profile · ${WRONG_LIMIT_TEXT}`;
   return `${used}/${limit} · ${Math.max(0, limit - used)} chỗ trống`;
 }
 
 /**
- * Deprecated snapshot taken at load (env, else learned, else null). Kept for modules that still
- * import it; use planLimit({ used }) for the current value. No default of 22 any more.
+ * Deprecated snapshot taken at load. Kept for modules that still import it; use planLimit({ used })
+ * for the current value.
  */
 export const PLAN_LIMIT = planLimit();
 export const WARN_DAYS = 5;
@@ -215,9 +265,12 @@ export async function buildVault({ ads, monitor, state, store }) {
   const plan = planLimitInfo({ used: monitor.profiles.length });
 
   return {
-    limit: plan.limit, // null: unknown, the dashboard does not block on its own
-    limitSource: plan.source,
+    limit: plan.limit, // null: the count proves the number wrong, the dashboard does not block on its own
+    limitStated: plan.stated,
+    limitSource: plan.source, // env | owner | learned | default
+    limitAt: plan.at,
     limitDisproved: plan.disproved,
+    limitMax: MAX_PLAN_LIMIT,
     used: monitor.profiles.length,
     warnDays: WARN_DAYS,
     recycleDays: RECYCLE_DAYS,

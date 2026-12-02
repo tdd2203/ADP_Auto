@@ -181,14 +181,14 @@ export function createActions({ ads, jobs, monitor, state, persist, store, runGa
     ctx.log(`Chưa chép được phiên bản hệ điều hành (platformVersion) của profile gốc: profile mới lấy theo UA${notYet ? '' : ` (${h.error})`}`, { key, level: notYet ? 'info' : 'warn' });
   }
 
-  /** Pre-check only when the limit is known; unknown (no API returns it) leaves the decision to AdsPower. */
+  /** Pre-check against the plan limit (vault.js); a number the live count disproves blocks nothing: AdsPower decides. */
   function requireSlots(n) {
     const used = monitor.profiles.length;
     const limit = planLimit({ used, file: limitFile });
     if (limit == null) return;
     const free = limit - used;
     if (n > free) {
-      throw new HttpError(409, `Không đủ chỗ: còn ${Math.max(0, free)}/${limit} chỗ trống, cần ${n}. Cất bớt tài khoản trước (AdsPower từ chối khôi phục khi đã đầy ${limit}).`);
+      throw new HttpError(409, `Không đủ chỗ: còn ${Math.max(0, free)}/${limit} chỗ trống, cần ${n}. Cất bớt tài khoản trước, hoặc sửa hạn mức (Kho tài khoản → Sửa hạn mức) nếu tài khoản AdsPower cho nhiều hơn ${limit}.`);
     }
   }
 
