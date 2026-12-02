@@ -87,7 +87,7 @@ try {
 
   const other = host === 'windows' ? 'mac' : 'windows';
   r = run(five, ['--dry-run', '--os', other]);
-  check('S2', `dry run with --os ${other} plans ${other} machines`, r.code === 0 && (other === 'mac' ? /mac_m\d/ : /iris_xe|rtx|rx7600/).test(r.out), (r.out.match(/^ {2}\S+ +\d+$/gm) || []).map((s) => s.trim().replace(/\s+/g, '×')).join(', '));
+  check('S2', `dry run with --os ${other} plans ${other} machines`, r.code === 0 && (other === 'mac' ? /mac_m\d/ : /iris_xe|uhd770|rtx|rx7600/).test(r.out), (r.out.match(/^ {2}\S+ +\d+$/gm) || []).map((s) => s.trim().replace(/\s+/g, '×')).join(', '));
   r = run(five, ['--os', other, '--limit', '1']);
   check('S3', `creating ${other} profiles on a ${host} host is refused`, r.code === 1 && /allowed with --dry-run only/.test(r.out) && (await countAll()) === before, `exit ${r.code}, profiles ${await countAll()}/${before}`);
 

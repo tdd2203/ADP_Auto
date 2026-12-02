@@ -2,7 +2,7 @@
 // empty temporary --user-data-dir (never the owner's profile), background networking off, loads only the local
 // probe page, saves the result in out/ and deletes the temporary directory.
 //
-// Usage: node scripts/browser/gpu-surface-chrome.mjs [--headless] [--chrome <path to chrome.exe>]
+// Usage: node scripts/browser/adspower-gpu-surface-chrome.mjs [--headless] [--chrome <path to chrome.exe>]
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

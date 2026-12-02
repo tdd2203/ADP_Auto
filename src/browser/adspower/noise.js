@@ -156,15 +156,15 @@ export async function readBrowserProcess(profileId, {
   throw new Error(`profile ${profileId}: no SunBrowser main process found (is the profile open on this computer?)`);
 }
 
-/** Keys that must never appear in the WebGLFP file; if one does, it is not returned. */
-const SECRET_LIKE = /(pass|pwd|token|secret|proxy|user|cookie|key)/i;
-
 /**
- * The GPU part of an OPEN profile's launch: the parsed WebGLFP file (the WebGL / WebGPU strings SunBrowser reports)
- * and the GPU-related switches of the command line (names and values of --use-angle, --use-gl, --enable-features,
- * --disable-features, --enable-unsafe-webgpu, --use-webgpu-*, --disable-gpu*, --enable-dawn-*). Nothing else of the
- * command line leaves this module. Throws when the file holds a secret-looking key.
- * @returns {Promise<{webglFp:object|null, gpuSwitches:Record<string,string>}>}
+ * The GPU part of an OPEN profile's launch, as an allow-list: from the WebGLFP file only the unmasked vendor / renderer,
+ * the WebGPU adapter label, the extension override and the NAMES of any other keys; from the command line only the
+ * GPU-related switches (--use-angle, --use-gl, --enable-features, --disable-features, --enable-unsafe-webgpu,
+ * --use-webgpu-*, --disable-gpu*, --enable-dawn-*, --ignore-gpu-blocklist, --enable-webgpu-*). Nothing else leaves
+ * this module. commandLine / readFile are replaced in unit tests only.
+ * @returns {Promise<{webglFp:{UNMASKED_VENDOR_WEBGL?:string, UNMASKED_RENDERER_WEBGL?:string,
+ *   GPUAdapterInfo?:{vendor?:string, architecture?:string}, SUPPORTED_EXTENSIONS?:string[], otherKeys:string[]}|null,
+ *   gpuSwitches:Record<string,string>}>}
  */
 export async function readGpuLaunch(profileId, { commandLine = mainProcessCommandLine, readFile = (file) => fs.readFileSync(file, 'utf8') } = {}) {
   const line = await commandLine(profileId);
@@ -176,9 +176,17 @@ export async function readGpuLaunch(profileId, { commandLine = mainProcessComman
   } catch {
     throw new Error('could not decode --extended-parameters (format changed?)');
   }
-  const webglFp = readWebglFp(file, readFile);
-  const walk = (o) => (o && typeof o === 'object' ? Object.entries(o).some(([k, v]) => SECRET_LIKE.test(k) || walk(v)) : false);
-  if (walk(webglFp)) throw new Error('WebGLFP holds a secret-looking key: not returned');
+  const raw = readWebglFp(file, readFile);
+  const str = (v) => (typeof v === 'string' ? v : undefined);
+  const KNOWN = ['UNMASKED_VENDOR_WEBGL', 'UNMASKED_RENDERER_WEBGL', 'GPUAdapterInfo', 'SUPPORTED_EXTENSIONS'];
+  const webglFp = raw && typeof raw === 'object' ? {
+    UNMASKED_VENDOR_WEBGL: str(raw.UNMASKED_VENDOR_WEBGL),
+    UNMASKED_RENDERER_WEBGL: str(raw.UNMASKED_RENDERER_WEBGL),
+    GPUAdapterInfo: raw.GPUAdapterInfo && typeof raw.GPUAdapterInfo === 'object'
+      ? { vendor: str(raw.GPUAdapterInfo.vendor), architecture: str(raw.GPUAdapterInfo.architecture) } : undefined,
+    SUPPORTED_EXTENSIONS: Array.isArray(raw.SUPPORTED_EXTENSIONS) ? raw.SUPPORTED_EXTENSIONS.filter((x) => typeof x === 'string' && /^[A-Za-z0-9_]+$/.test(x)) : undefined,
+    otherKeys: Object.keys(raw).filter((k) => !KNOWN.includes(k)),
+  } : null;
   const gpuSwitches = {};
   for (const s of String(line).matchAll(/(?:^|\s)"?--([a-z0-9-]+)(?:=([^\s"]*))?/g)) {
     if (/^(use-angle|use-gl|enable-features|disable-features|enable-unsafe-webgpu|use-webgpu-.*|disable-gpu.*|enable-dawn-.*|ignore-gpu-blocklist|enable-webgpu-.*)$/.test(s[1])) {

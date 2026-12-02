@@ -38,11 +38,11 @@ test('every preset is internally coherent and well-formed', () => {
   }
 });
 
-test('presets span integrated and discrete GPUs and more than one core count', () => {
+test('the list keeps integrated and discrete GPUs and more than one core count', () => {
   const cores = new Set(WINDOWS_PRESETS.map((p) => p.hardware_concurrency));
   assert.ok(cores.size >= 2, 'presets should not all share one core count');
   const vendors = new Set(WINDOWS_PRESETS.map((p) => RENDERER_RE.exec(p.webgl_config.unmasked_renderer)[1]));
-  assert.ok(vendors.has('Intel') && (vendors.has('NVIDIA') || vendors.has('AMD')), 'need integrated + discrete');
+  assert.ok(vendors.has('Intel') && (vendors.has('NVIDIA') || vendors.has('AMD')), 'integrated + discrete listed (discrete at weight 0 on this host)');
 });
 
 test('pickPreset lands in the right weight band for boundary randoms (pool-agnostic)', () => {
@@ -277,4 +277,21 @@ test('the per-country table is clean (no stray French, all tags valid)', () => {
     if (code === 'FR' || code === 'CA') continue; // FR has fr-*, CA is officially bilingual
     assert.ok(!langs.some((l) => /^fr\b/i.test(l)), `${code} must not carry a French tag`);
   }
+});
+
+test('on this Intel host only Intel gen-12lp machines are drawn; the discrete cards stay listed with weight 0', () => {
+  const drawn = WINDOWS_PRESETS.filter((p) => p.weight > 0);
+  assert.ok(drawn.length >= 4, 'a few machines');
+  for (const p of drawn) {
+    assert.equal(p.gpu_vendor, 'intel', p.key);
+    assert.equal(p.gpu_arch, 'gen-12lp', p.key);
+    // Never the host's own card (Intel Arc 140T, xe-lpg).
+    assert.doesNotMatch(p.webgl_config.unmasked_renderer, /Arc\(TM\) 140T|0x00007D51/, p.key);
+  }
+  assert.ok(new Set(drawn.map((p) => p.form)).size === 2, 'laptops and desktops');
+  assert.ok(new Set(drawn.map((p) => p.hardware_concurrency)).size >= 3, 'several core counts');
+  for (const key of ['desktop_rtx3060', 'desktop_rtx4060', 'desktop_rtx4060ti', 'gaming_laptop_rtx4060', 'desktop_rx7600']) {
+    assert.equal(WINDOWS_PRESETS.find((p) => p.key === key)?.weight, 0, key);
+  }
+  for (let i = 0; i < 500; i++) assert.equal(pickPreset().gpu_vendor, 'intel');
 });

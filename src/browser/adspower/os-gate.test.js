@@ -88,7 +88,8 @@ test('newProfileFingerprint: per-OS defaults, caller wins', () => {
 test('a 1-profile plan is not always the same machine, and shares stay within one place', () => {
   const keys = new Set();
   for (let i = 0; i < 200; i++) keys.add(generateHardwarePlan(1)[0].key);
-  assert.equal(keys.size, WINDOWS_PRESETS.length, `single-profile plans reached ${[...keys].join(', ')}`);
+  // Every preset with a weight is reached; a weight-0 one never is.
+  assert.deepEqual([...keys].sort(), WINDOWS_PRESETS.filter((p) => p.weight > 0).map((p) => p.key).sort(), `single-profile plans reached ${[...keys].join(', ')}`);
   const total = WINDOWS_PRESETS.reduce((s, p) => s + p.weight, 0);
   for (const n of [1, 3, 7, 10, 23]) {
     const plan = generateHardwarePlan(n);

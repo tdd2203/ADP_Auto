@@ -84,7 +84,7 @@ export const GPU_FAMILY_CAPS = Object.freeze({
   amd: Object.freeze({ subgroup_min: 32, subgroup_max: 64, webgl_max_vertex_uniform_vectors: 4096 }),
 });
 
-function makePreset(key, { label, weight, form, cores, vendor, model, hex, arch }) {
+export function makePreset(key, { label, weight, form, cores, vendor, model, hex, arch }) {
   if (!CPU_VALUES.includes(cores)) {
     throw new Error(`hardware preset ${key}: hardware_concurrency ${cores} is not one of ${CPU_VALUES.join('/')}`);
   }
@@ -133,32 +133,61 @@ function makePreset(key, { label, weight, form, cores, vendor, model, hex, arch 
 // architecture (vendor only on a preset without it). All six were measured on this host 2026-12-01, Chrome
 // 155, hidden (gate-measure-20261201-170951, create-verified-hidden-20261201-170025 / -170156): Iris Xe,
 // RTX 3060, 4060, 4060 Ti and RX 7600 on two or more profiles, the RTX 4060 Laptop on one.
+// 2026-12-02 (OWNER DECISION PENDING before merge): only Intel gen-12lp machines are drawn on this host.
+// AdsPower replaces only the WebGPU vendor / architecture label (GPU_FAMILY_CAPS); subgroup sizes, features, limits
+// and the WebGL maxima stay the real Intel Arc 140T's. Measured on 13 + 6 TEST profiles (Chrome 155, hidden,
+// gpu-surface-ads-20261202-110013 / -110305): every one of the six old presets showed subgroup 8/32 and WebGL
+// MAX_VERTEX_UNIFORM_VECTORS 4096, so the RTX and RX presets contradict their own card (NVIDIA 32/32 and 4095,
+// AMD 32/64) and the gate (gpuCaps) rejects them. They stay in the list with weight 0: a rebuild or an old report can
+// still name them, a new profile is never one. On a host with an NVIDIA or AMD GPU the weights would have to be
+// turned around; that is not measured.
+// The Intel machines below: AdsPower labels each of them gen-12lp (measured, 2026-12-02), their real capabilities
+// (Intel subgroup 8/32, 4096) are what this host shows, and none is the host's own model (Arc 140T, xe-lpg). Thread
+// counts are those of the CPUs these iGPUs ship with; all are on AdsPower's accepted list. Device ids: public PCI ids.
 export const WINDOWS_PRESETS = [
-  // Decent thin-and-light laptop (integrated) — the floor of the fleet, an 8-thread CPU.
+  // Thin-and-light laptops (Iris Xe: Tiger Lake i5-1135G7 8 threads, Alder Lake-P i5-1240P / i7-1260P 16 threads,
+  // Raptor Lake-U i5-1335U 12 threads).
   makePreset('ultrabook_iris_xe', {
-    label: 'Ultrabook · Intel Iris Xe Graphics', weight: 2, form: 'laptop', cores: '8',
+    label: 'Ultrabook · Intel Iris Xe Graphics (Tiger Lake)', weight: 2, form: 'laptop', cores: '8',
     vendor: 'Intel', model: 'Intel(R) Iris(R) Xe Graphics', hex: '00009A49', arch: 'gen-12lp',
   }),
-  // Mainstream gaming laptop (discrete).
+  makePreset('laptop_iris_xe_adl', {
+    label: 'Laptop · Intel Iris Xe Graphics (Alder Lake-P)', weight: 3, form: 'laptop', cores: '16',
+    vendor: 'Intel', model: 'Intel(R) Iris(R) Xe Graphics', hex: '000046A6', arch: 'gen-12lp',
+  }),
+  makePreset('laptop_iris_xe_rpl', {
+    label: 'Laptop · Intel Iris Xe Graphics (Raptor Lake-U)', weight: 2, form: 'laptop', cores: '12',
+    vendor: 'Intel', model: 'Intel(R) Iris(R) Xe Graphics', hex: '0000A7A1', arch: 'gen-12lp',
+  }),
+  // Office / mid desktops without a graphics card (UHD 770: Alder Lake-S i5-12500 12 threads, Raptor Lake-S
+  // i5-13500 20 threads).
+  makePreset('desktop_uhd770_adl', {
+    label: 'Desktop · Intel UHD Graphics 770 (Alder Lake-S)', weight: 2, form: 'desktop', cores: '12',
+    vendor: 'Intel', model: 'Intel(R) UHD Graphics 770', hex: '00004680', arch: 'gen-12lp',
+  }),
+  makePreset('desktop_uhd770_rpl', {
+    label: 'Desktop · Intel UHD Graphics 770 (Raptor Lake-S)', weight: 2, form: 'desktop', cores: '20',
+    vendor: 'Intel', model: 'Intel(R) UHD Graphics 770', hex: '0000A780', arch: 'gen-12lp',
+  }),
+  // Weight 0 on this Intel host (gpuCaps): kept for rebuilds and old reports.
   makePreset('gaming_laptop_rtx4060', {
-    label: 'Gaming laptop · NVIDIA GeForce RTX 4060 Laptop GPU', weight: 2, form: 'laptop', cores: '16',
+    label: 'Gaming laptop · NVIDIA GeForce RTX 4060 Laptop GPU', weight: 0, form: 'laptop', cores: '16',
     vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4060 Laptop GPU', hex: '000028E0', arch: 'lovelace',
   }),
-  // Mid-range desktops (the commonest real gaming builds).
   makePreset('desktop_rtx3060', {
-    label: 'Mid desktop · NVIDIA GeForce RTX 3060', weight: 3, form: 'desktop', cores: '8',
+    label: 'Mid desktop · NVIDIA GeForce RTX 3060', weight: 0, form: 'desktop', cores: '8',
     vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 3060', hex: '00002503', arch: 'ampere',
   }),
   makePreset('desktop_rtx4060', {
-    label: 'Mid desktop · NVIDIA GeForce RTX 4060', weight: 3, form: 'desktop', cores: '16',
+    label: 'Mid desktop · NVIDIA GeForce RTX 4060', weight: 0, form: 'desktop', cores: '16',
     vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4060', hex: '00002882', arch: 'lovelace',
   }),
   makePreset('desktop_rtx4060ti', {
-    label: 'Upper-mid desktop · NVIDIA GeForce RTX 4060 Ti', weight: 2, form: 'desktop', cores: '16',
+    label: 'Upper-mid desktop · NVIDIA GeForce RTX 4060 Ti', weight: 0, form: 'desktop', cores: '16',
     vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4060 Ti', hex: '00002803', arch: 'lovelace',
   }),
   makePreset('desktop_rx7600', {
-    label: 'Mid AMD desktop · Radeon RX 7600', weight: 2, form: 'desktop', cores: '16',
+    label: 'Mid AMD desktop · Radeon RX 7600', weight: 0, form: 'desktop', cores: '16',
     vendor: 'AMD', model: 'AMD Radeon RX 7600', hex: '00007480', arch: 'rdna-3',
   }),
 ];

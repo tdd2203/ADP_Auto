@@ -74,6 +74,12 @@ export function excused(bundle, { probe, gate, seeds } = {}, os) {
   if (probe?.deviceMemory === measured.deviceMemory) out.memory = asSource(`deviceMemory ${measured.deviceMemory}`);
   for (const [id, seed] of Object.entries(bundle.noise?.seeds ?? {})) if (seed === null && seeds?.[id] === null) out[`noise:${id}`] = asSource('launched without this noise');
   if (settings.webgpu_switch === '0' && gate?.webgpuAdapter === false) out.webgpu = asSource('WebGPU disabled');
+  // Bundles do not record WebGPU subgroup sizes or the WebGL vertex-uniform maximum, and AdsPower changes only the GPU
+  // label: on this host a source that claimed another vendor's card showed this host's values too (measured 2026-12-02).
+  // The result is listed with its real values; a rebuild cannot make it any truer than the source was.
+  out.gpuCaps = settings.webgpu_switch === '0' && gate?.webgpuAdapter === false
+    ? asSource('WebGPU disabled')
+    : 'cannot be checked: the bundle did not record the GPU capabilities (AdsPower changes only the label)';
   if (settings.config.speech_switch === '1' && Number(gate?.voicesCount) > 0) out.voices = asSource('replaced voice list');
   if (!bundle.settings && Number(gate?.voicesCount) > 0) out.voices = 'cannot be checked: the bundle did not record the voice setting';
   // Only the expected size is unknown: CSS == JS and a window inside the screen still have to hold.

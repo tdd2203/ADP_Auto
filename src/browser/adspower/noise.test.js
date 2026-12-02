@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readBrowserProcess, launchSettings } from './noise.js';
+import { readBrowserProcess, launchSettings, readGpuLaunch } from './noise.js';
 
 const STD = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const ADS = 'hTy1bfRJz4nLPcBCO7WtmNIaGvVeul5Zo8kq32UxrYw_-0gsjp96SDFXQiEMKdHA';
@@ -80,4 +80,22 @@ test('unreadable StaticConfig: an error that echoes nothing', async () => {
       return SECRETS.every((s) => !e.message.includes(s)) && !e.cause;
     });
   }
+});
+
+test('readGpuLaunch: only the GPU allow-list leaves; secrets in the blob, the file or the command line never do', async () => {
+  const blob = { WebGLFP: 'C:/fp.json', ProxyPassword: 'secret-pass', CanvasMark: 1 };
+  const cmd = `chrome.exe --proxy-server=http://user:secret-pass@1.2.3.4:8000 --disable-features=WebGPU,Foo --use-angle=d3d11 --extended-parameters=${encode(blob)} --user-data-dir=C:/x`;
+  const fp = {
+    UNMASKED_VENDOR_WEBGL: 'Google Inc. (Intel)', UNMASKED_RENDERER_WEBGL: 'ANGLE (Intel, X)', GPUAdapterInfo: { vendor: 'intel', architecture: 'gen-12lp', token: 'secret-pass' },
+    SUPPORTED_EXTENSIONS: ['EXT_a', 'bad value; secret-pass'], ProxyUser: 'secret-pass',
+  };
+  const r = await readGpuLaunch('abc1', { commandLine: async () => cmd, readFile: () => JSON.stringify(fp) });
+  assert.doesNotMatch(JSON.stringify(r), /secret-pass|1\.2\.3\.4|user-data-dir/);
+  assert.deepEqual(r.webglFp.GPUAdapterInfo, { vendor: 'intel', architecture: 'gen-12lp' });
+  assert.deepEqual(r.webglFp.SUPPORTED_EXTENSIONS, ['EXT_a']);
+  assert.deepEqual(r.webglFp.otherKeys, ['ProxyUser']);
+  assert.deepEqual(r.gpuSwitches, { 'disable-features': 'WebGPU,Foo', 'use-angle': 'd3d11' });
+  // An unreadable file is "not known" (null), and no process is an error that names only the profile.
+  assert.equal((await readGpuLaunch('abc1', { commandLine: async () => cmd, readFile: () => { throw new Error('x'); } })).webglFp, null);
+  await assert.rejects(readGpuLaunch('abc1', { commandLine: async () => '' }), /abc1/);
 });

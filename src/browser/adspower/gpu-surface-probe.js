@@ -58,9 +58,9 @@ async function gpuSurfaceProbe() {
     const src = `${webgpuSurface.toString()}\nwebgpuSurface().then((r) => postMessage(r), (e) => postMessage('ERR: ' + e.message));`;
     const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
     const w = new Worker(url);
-    const t = setTimeout(() => { w.terminate(); resolve('ERR: worker timeout'); }, 20000);
+    const t = setTimeout(() => { w.terminate(); URL.revokeObjectURL(url); resolve('ERR: worker timeout'); }, 20000);
     w.onmessage = (ev) => { clearTimeout(t); w.terminate(); URL.revokeObjectURL(url); resolve(ev.data); };
-    w.onerror = (ev) => { clearTimeout(t); w.terminate(); resolve('ERR: ' + (ev.message || 'worker error')); };
+    w.onerror = (ev) => { clearTimeout(t); w.terminate(); URL.revokeObjectURL(url); resolve('ERR: ' + (ev.message || 'worker error')); };
   }));
 
   // ---- WebGL1 / WebGL2 ---------------------------------------------------------------------------

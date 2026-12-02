@@ -105,7 +105,9 @@ async function gateProbe() {
   out.webgpuAdapter = gpuOk ? Boolean(gpu.adapter) : null;
   out.webgpuVendor = gpuOk ? (gpu.vendor ?? null) : null;
   out.webgpuArch = gpuOk ? (gpu.arch ?? null) : null;
-  // What the adapter can do, beyond its label (gpu-surface-probe.js measures the full surface).
+  // What the adapter can do, beyond its label (gpu-surface-probe.js measures the full surface). The gate checks the
+  // subgroup sizes and the WebGL vertex-uniform maximum (gpuCaps); features, limits and extension lists are only kept in
+  // the report: they were the same for every preset and the real Chrome on this host (2026-12-02).
   out.webgpuSubgroupMin = gpuOk ? (gpu.subgroupMin ?? null) : null;
   out.webgpuSubgroupMax = gpuOk ? (gpu.subgroupMax ?? null) : null;
   out.webgpuFeatures = gpuOk ? (gpu.features ?? null) : null;

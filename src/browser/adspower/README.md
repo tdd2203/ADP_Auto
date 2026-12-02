@@ -111,7 +111,7 @@ Gộp từ hai nhánh `claude/zen-cerf-db348b` và `claude/verify-gate-os` (2026
 
 | Trường | Windows | Mac (chưa chạy trên máy Mac) | Lý do |
 |---|---|---|---|
-| GPU, số nhân, RAM 8 | một trong 6 máy tầm trung (`hardware-presets.js`) | một trong 14 máy chip Apple (`src/platform/mac-presets.js`) | một máy thật, không bốc rời |
+| GPU, số nhân, RAM 8 | một trong 5 máy Intel gen-12lp (`hardware-presets.js`; 5 máy card rời giữ trong danh sách với tỉ lệ 0, xem "Năng lực GPU") | một trong 14 máy chip Apple (`src/platform/mac-presets.js`) | một máy thật, không bốc rời |
 | `screen_resolution` | ghim theo kiểu máy, kèm `launch_args` lưu vào profile | `none` | chủ dự án 2026-12-01 |
 | `webrtc` | `forward` | `forward` | chủ dự án 2026-12-01 |
 | `canvas`, `webgl_image`, `client_rects`, `audio` | `1` | `1` | không lộ hash của máy thật |
@@ -136,6 +136,7 @@ Gộp từ hai nhánh `claude/zen-cerf-db348b` và `claude/verify-gate-os` (2026
 | Kiến trúc, tên và bản hệ điều hành | x86 / 64, `Windows` / `Win32`, `platformVersion` 1-10 hoặc >= 13 | arm / 64, `macOS` / `MacIntel`, >= bản đầu tiên của chip |
 | Số nhân, RAM, WebGL | = máy mẫu | = máy mẫu (chứa tên chip) |
 | WebGPU | hãng và kiến trúc = máy mẫu | hãng = apple |
+| Năng lực GPU (`gpuCaps`) | subgroup min / max của WebGPU và `MAX_VERTEX_UNIFORM_VECTORS` của WebGL = của hãng máy mẫu (`GPU_FAMILY_CAPS`) | chỉ khi máy mẫu có `gpu_caps` |
 | Màn hình | CSS = JS, cửa sổ nằm trong vùng dùng được, cỡ = cỡ ghim, dpr 1; ẩn và hiện như nhau | ẩn: CSS = JS; hiện: thêm cửa sổ vừa màn, `availTop` > 0 |
 | `launch_args` | đọc lại từ tiến trình trình duyệt, phải đúng cái đã lưu (mở không truyền) | không dùng |
 | Canvas ổn định | chỉ báo (GPU-2D dao động kể cả khi tắt nhiễu) | loại |
@@ -180,6 +181,22 @@ File số đo trong `out/` (git bỏ qua).
 | RTX 4060 Ti, 16 nhân | nvidia / lovelace | `gate-measure-20261201-170951`, `create-verified-hidden-20261201-170025` |
 | RTX 4060 Laptop, 16 nhân | nvidia / lovelace | `gate-measure-20261201-170951`, `batch-e2e/20261201-171035` |
 | RX 7600, 16 nhân | amd / rdna-3 | `gate-measure-20261201-170951`, `create-verified-hidden-20261201-170025` |
+| Iris Xe Alder Lake-P 16 nhân, Iris Xe Raptor Lake-U 12, UHD 770 Alder Lake-S 12, UHD 770 Raptor Lake-S 20 | intel / gen-12lp | `gpu-surface-ads-20261202-110305`, `create-verified-hidden-20261202-110702` |
+
+### Năng lực GPU: chỉ nhãn được đổi (đo 2026-12-02)
+
+SunBrowser 155 chỉ thay hai thứ của WebGPU: `adapter.info.vendor` và `architecture` (`chrome.dll` có đúng hai khóa `GPUAdapterInfo.vendor`, `GPUAdapterInfo.architecture`). Subgroup, features, limits, WGSL, định dạng canvas và mọi tham số WebGL ngoài hai chuỗi unmasked là của card thật (Intel Arc 140T). AdsPower ghi `SUPPORTED_EXTENSIONS: []` vào file WebGLFP: danh sách extension cũng là của máy. CLI không có trường nào khác cho GPU (`webgl_config` chỉ có `unmasked_vendor`, `unmasked_renderer`, `webgpu`).
+
+| Đo trên 19 profile `TEST-` | Kết quả |
+|---|---|
+| 6 máy mẫu cũ, mỗi máy một profile | subgroup 8 / 32, `MAX_VERTEX_UNIFORM_VECTORS` 4096, 20 features, limits như nhau: của Intel. RTX phải là 4095 (mã nguồn ANGLE) và subgroup 32 / 32 (suy từ wave 32 của NVIDIA, chưa có bản đo công khai); RX 7600 subgroup 32 / 64 (suy từ RDNA, chưa có bản đo công khai) |
+| `webgpu_switch` 0 | `--disable-features=WebGPU`: có `navigator.gpu`, `requestAdapter()` trả `null` |
+| `webgpu_switch` 2 | intel / xe-lpg (máy thật), kể cả khi WebGL nói RTX 3060 |
+| `webgl` 0 | WebGL lộ đúng `Intel(R) Arc(TM) 140T GPU (16GB)` |
+| `webgl` 3 | GTX 1650 / turing, năng lực vẫn của Intel |
+| `gpu` 2 (tắt tăng tốc phần cứng) | không có adapter WebGPU, WebGL vẫn chuỗi NVIDIA nhưng `MAX_SAMPLES` 16 và thiếu `EXT_disjoint_timer_query` |
+
+Vì vậy trên máy Intel này, profile mới chỉ bốc máy Intel gen-12lp; `gpuCaps` loại profile nào có năng lực GPU khác hãng máy mẫu (đối chứng: RTX 4060 Ti trượt đúng `gpuCaps subgroup=8/32 webglVertexUniforms=4096 != nvidia 32/32 4095`). Máy có card NVIDIA / AMD thật thì phải đổi tỉ lệ; chưa đo. Dựng lại từ gói: `gpuCaps` được đo và in ra với giá trị thật nhưng không tính là trượt (gói cũ không ghi các giá trị này; nguồn NVIDIA / AMD trên máy này vốn đã mang số của Intel). Script đo: `node scripts/browser/adspower-gpu-surface.mjs [--only a,b]` đo các trường hợp trên, `node scripts/browser/adspower-gpu-surface-chrome.mjs [--headless]` đo Chrome thật bằng profile tạm rỗng.
 
 | Trường hợp | Kết quả đo |
 |---|---|

@@ -21,7 +21,7 @@ const good = () => ({
     uaData: JSON.stringify({ platform: 'Windows', platformVersion: '15.0.0', architecture: 'x86', bitness: '64', fullVersionList: [{ brand: 'Google Chrome', version: '155.0.8059.40' }] }),
   },
   gate: {
-    navigatorPlatform: 'Win32', uaOsToken: 'Windows NT 10.0; Win64; x64', webgpuAdapter: true, webgpuVendor: 'nvidia', webgpuArch: 'lovelace', webgpuSubgroupMin: 32, webgpuSubgroupMax: 32, webglMaxVertexUniformVectors: 4095,
+    navigatorPlatform: 'Win32', uaOsToken: 'Windows NT 10.0; Win64; x64', webgpuAdapter: true, webgpuVendor: 'nvidia', webgpuArch: 'lovelace', webgpuSubgroupMin: 8, webgpuSubgroupMax: 32, webglMaxVertexUniformVectors: 4096, // what this Intel host shows under an NVIDIA label
     screenW: 1920, screenH: 1080, availW: 1920, availH: 1040, dpr: 1, outerW: 1136, outerH: 640, availTop: 0, cssScreenMatch: true,
     canvasDiff1b: 4, canvasSameUrl: false, canvasDecodedDiff: 30, audioDeterministic: true, voicesCount: 22, voicesLocal: 3,
     fontsWindowsOnly: 'Segoe UI', fontsMacOnly: '', timezone: 'Asia/Saigon', tzOffsets: '-420/-420',
@@ -59,7 +59,9 @@ test('pass: every check listed, canvas read-back only reported', async () => {
   const r = await run(good());
   assert.deepEqual([r.verdict, r.fails], ['pass', []]);
   assert.ok(r.passed === r.total && r.total > 15);
-  assert.equal(r.reported.length, 1);
+  // Reported, not counted: canvas read-back, and gpuCaps (Intel values under an NVIDIA label; bundles do not record them).
+  assert.equal(r.reported.length, 2);
+  assert.ok(r.checks.some((c) => c.id === 'gpuCaps' && !c.ok && !c.enforced && /cannot be checked/.test(c.detail) && /8\/32/.test(c.detail)));
   assert.ok(r.checks.some((c) => c.id === 'webgpu' && c.ok && c.detail === ''));
 });
 
@@ -149,4 +151,12 @@ test('opened exactly as stored, hidden, on a local page', async () => {
   await gateRebuilt(watchedAds(), 'new1', bundle(), { os: 'windows', measure: async (a, id, o) => { seen = { id, ...o }; return good(); } });
   assert.deepEqual([seen.id, seen.headless, seen.openArgs], ['new1', true, []]);
   assert.match(seen.url, /^http:\/\/localhost:\d+\/$/);
+});
+
+test('gpuCaps on a rebuild: listed with the real values, excused (bundles do not record them), WebGPU-disabled source as on the source', () => {
+  const g = good();
+  const ex = excused(bundle(), g, 'windows');
+  assert.match(ex.gpuCaps, /cannot be checked: the bundle did not record the GPU capabilities/);
+  const exp = expectedOfBundle(bundle(), { os: 'windows' });
+  assert.deepEqual([exp.preset.gpu_caps.subgroup_min, exp.preset.gpu_caps.webgl_max_vertex_uniform_vectors], [32, 4095], 'an NVIDIA source is expected to have NVIDIA values');
 });
