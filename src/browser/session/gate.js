@@ -9,7 +9,7 @@
 // screen and Chrome version come from the bundle, not from a preset. Rule 7's weights are for new profiles only,
 // so the allowed version is the source's own.
 import { detectHostOs } from '../../platform/index.js';
-import { presetsForOs } from '../adspower/hardware-presets.js';
+import { presetsForOs, GPU_FAMILY_CAPS } from '../adspower/hardware-presets.js';
 import { measureProfile, judge } from '../adspower/batch-create.js';
 import { uaDataOf } from '../adspower/fingerprint-verify.js';
 import { startProbeServer } from '../adspower/probe-server.js';
@@ -43,6 +43,9 @@ export function expectedOfBundle(bundle, { os, country = null } = {}) {
       key: known?.key ?? 'source',
       hardware_concurrency: String(measured.hardwareConcurrency ?? ''),
       gpu_vendor: known?.gpu_vendor ?? gpuVendor(gl?.vendor),
+      // What that vendor's real adapter reports beyond the label (null for a vendor without a reference: then the
+      // check fails and says so).
+      gpu_caps: known?.gpu_caps ?? GPU_FAMILY_CAPS[gpuVendor(gl?.vendor)] ?? null,
       webgl_config: { unmasked_vendor: gl?.vendor ?? null, unmasked_renderer: gl?.renderer ?? null },
     },
     created: {

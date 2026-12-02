@@ -1,7 +1,7 @@
 // Unit tests for the Windows verify gate (pure). Run: node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { WINDOWS_PRESETS } from './hardware-presets.js';
+import { WINDOWS_PRESETS, GPU_FAMILY_CAPS } from './hardware-presets.js';
 import { GATE_RULES } from '../../platform/index.js';
 import { verifyProfile, rendererOf, vendorOf, uaMajorOf, uaDataOf, newSeen, addSeen, identityOf, REQUIRED_NOISE_SEEDS } from './fingerprint-verify.js';
 
@@ -22,6 +22,7 @@ function goodProbe(preset = PRESET, { chrome = '155', arch = WINDOWS_ARCH, bitne
 const coherentScreen = { screenW: 1920, screenH: 1080, availW: 1920, availH: 1032, availTop: 0, outerW: 1280, outerH: 720, cssScreenMatch: true, dpr: 1 };
 const goodGate = (preset = PRESET) => ({
   ...coherentScreen, navigatorPlatform: 'Win32', uaOsToken: 'Windows NT 10.0; Win64; x64', webgpuAdapter: true, webgpuVendor: preset.gpu_vendor, webgpuArch: preset.gpu_arch ?? 'x',
+  webgpuSubgroupMin: preset.gpu_caps?.subgroup_min, webgpuSubgroupMax: preset.gpu_caps?.subgroup_max, webglMaxVertexUniformVectors: preset.gpu_caps?.webgl_max_vertex_uniform_vectors,
   canvasDiff1b: 4, canvasSameUrl: false, canvasDecodedDiff: 25, audioDeterministic: true, voicesCount: 22, voicesLocal: 3, fontsWindowsOnly: 'Segoe UI', fontsMacOnly: '', timezone: 'Asia/Saigon', tzOffsets: '-420/-420',
 });
 const goodSeeds = () => ({ canvas_id: 111, webgl_image_id: 222, audio_id: 333, client_rects_id: -5 });
@@ -159,4 +160,55 @@ test('stored launch args must be on the browser process', () => {
 
 test('a missing available area is not a pass', () => {
   assert.ok(!verifyProfile(base({ gate: { ...goodGate(), availW: undefined, availH: undefined } })).ok);
+});
+
+// ---- GPU capabilities beyond the label (gpuCaps) ------------------------------------------------------------
+// Measured 2026-12-02 on this host (Intel Arc 140T): every preset showed subgroup 8/32 and WebGL vertex uniforms 4096,
+// the real Intel adapter's, because AdsPower replaces only the WebGPU vendor / architecture label.
+const HOST_INTEL = { webgpuSubgroupMin: 8, webgpuSubgroupMax: 32, webglMaxVertexUniformVectors: 4096 };
+const caps = (id) => (r) => r.checks.find((c) => c.id === id);
+
+test('gpuCaps: an NVIDIA or AMD preset showing the Intel adapter underneath fails with the measured values', () => {
+  for (const preset of WINDOWS_PRESETS.filter((p) => p.gpu_vendor !== 'intel')) {
+    const r = verifyProfile(base({ preset, probe: goodProbe(preset), gate: { ...goodGate(preset), ...HOST_INTEL } }));
+    assert.ok(!r.ok, preset.key);
+    const c = caps('gpuCaps')(r);
+    assert.equal(c.ok, false, preset.key);
+    assert.match(c.detail, /subgroup=8\/32 webglVertexUniforms=4096 != (nvidia 32\/32 4095|amd 32\/64 4096)/, preset.key);
+    assert.deepEqual(r.fails, [c.detail], `${preset.key}: only gpuCaps fails`);
+  }
+});
+
+test('gpuCaps: an Intel preset on the Intel host passes; each of the three values alone fails it', () => {
+  for (const preset of WINDOWS_PRESETS.filter((p) => p.gpu_vendor === 'intel')) {
+    const ok = verifyProfile(base({ preset, probe: goodProbe(preset), gate: { ...goodGate(preset), ...HOST_INTEL } }));
+    assert.ok(ok.ok, `${preset.key}: ${ok.fails.join(', ')}`);
+    for (const bad of [{ webgpuSubgroupMin: 32 }, { webgpuSubgroupMax: 64 }, { webglMaxVertexUniformVectors: 4095 }]) {
+      const r = verifyProfile(base({ preset, probe: goodProbe(preset), gate: { ...goodGate(preset), ...HOST_INTEL, ...bad } }));
+      assert.equal(caps('gpuCaps')(r).ok, false, `${preset.key} ${JSON.stringify(bad)}`);
+    }
+  }
+});
+
+test('gpuCaps: WebGPU missing (no adapter, no subgroup values) fails, never passes by default', () => {
+  const r = verifyProfile(base({ gate: { ...goodGate(), webgpuAdapter: false, webgpuSubgroupMin: null, webgpuSubgroupMax: null } }));
+  assert.equal(caps('gpuCaps')(r).ok, false);
+});
+
+test('gpuCaps: a Windows preset without a capability reference fails (cannot be checked); a Mac one is skipped', () => {
+  const noCaps = { ...PRESET, key: 'nocaps', gpu_caps: null };
+  const r = verifyProfile(base({ preset: noCaps, gate: { ...goodGate(), ...HOST_INTEL } }));
+  assert.match(caps('gpuCaps')(r).detail, /no capability reference/);
+  assert.equal(caps('gpuCaps')(r).ok, false);
+  assert.equal(GATE_RULES.mac.gpuCapsRequired, false);
+});
+
+test('every Windows preset carries the capability set of its own vendor, and the vendors differ where references say', () => {
+  for (const p of WINDOWS_PRESETS) {
+    assert.ok(p.gpu_caps, `${p.key}: no gpu_caps`);
+    assert.equal(p.gpu_caps, GPU_FAMILY_CAPS[p.gpu_vendor], p.key);
+  }
+  assert.notEqual(GPU_FAMILY_CAPS.nvidia.subgroup_min, GPU_FAMILY_CAPS.intel.subgroup_min);
+  assert.notEqual(GPU_FAMILY_CAPS.amd.subgroup_max, GPU_FAMILY_CAPS.intel.subgroup_max);
+  assert.equal(GPU_FAMILY_CAPS.nvidia.webgl_max_vertex_uniform_vectors, 4095);
 });

@@ -117,7 +117,7 @@ const goodWin = () => ({
     webgl: JSON.stringify({ vendor: winPreset.webgl_config.unmasked_vendor, renderer: winPreset.webgl_config.unmasked_renderer }),
   },
   gate: {
-    navigatorPlatform: 'Win32', uaOsToken: 'Windows NT 10.0; Win64; x64', webgpuAdapter: true, webgpuVendor: 'intel', webgpuArch: 'gen-12lp',
+    navigatorPlatform: 'Win32', uaOsToken: 'Windows NT 10.0; Win64; x64', webgpuAdapter: true, webgpuVendor: 'intel', webgpuArch: 'gen-12lp', webgpuSubgroupMin: 8, webgpuSubgroupMax: 32, webglMaxVertexUniformVectors: 4096,
     screenW: 1920, screenH: 1080, availW: 1920, availH: 1040, dpr: 1, outerW: 1136, outerH: 640, availTop: 0, cssScreenMatch: true,
     canvasDiff1b: 4, canvasSameUrl: false, canvasDecodedDiff: 27, audioDeterministic: true, audioA1: '172.8', audioA2: '172.8',
     voicesCount: 22, voicesLocal: 3, fontsWindowsOnly: 'Segoe UI,Calibri', fontsMacOnly: '', timezone: 'Asia/Saigon', tzOffsets: '-420/-420',

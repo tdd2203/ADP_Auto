@@ -20,6 +20,9 @@
 //   renderer           === preset's D3D11 string                 contains the preset's chip name
 //   webgpu             adapter vendor === preset.gpu_vendor,     vendor === 'apple'
 //                      architecture too where measured
+//   gpuCaps            WebGPU subgroup min / max and WebGL       only on a preset with gpu_caps
+//                      MAX_VERTEX_UNIFORM_VECTORS === the
+//                      preset vendor's (GPU_FAMILY_CAPS)
 //   screen             CSS == JS, window inside the available    hidden: CSS == JS only; visible: also
 //                      area, size === the pin, dpr 1             window fits and availTop > 0 (menu bar)
 //                      (a profile made with 'none': the host's)
@@ -149,6 +152,19 @@ export function verifyProfile({
   const archOk = !preset?.gpu_arch || gate.webgpuArch === preset.gpu_arch;
   check('webgpu', gate.webgpuAdapter === true && archOk && String(gate.webgpuVendor ?? '').toLowerCase() === preset?.gpu_vendor,
     `webgpu=${j(gate.webgpuVendor)}/${j(gate.webgpuArch)} adapter=${gate.webgpuAdapter}!=${preset?.gpu_vendor}/${preset?.gpu_arch ?? '*'}`);
+
+  // What the GPU can do must belong to the claimed card's vendor too: AdsPower replaces only the WebGPU label, so on
+  // a host whose real adapter is another vendor's the subgroup sizes and the WebGL vertex-uniform maximum give it away.
+  const caps = preset?.gpu_caps ?? null;
+  if (caps || rules.gpuCapsRequired) {
+    const capsOk = Boolean(caps) &&
+      gate.webgpuSubgroupMin === caps.subgroup_min && gate.webgpuSubgroupMax === caps.subgroup_max &&
+      gate.webglMaxVertexUniformVectors === caps.webgl_max_vertex_uniform_vectors;
+    check('gpuCaps', capsOk, caps
+      ? `gpuCaps subgroup=${j(gate.webgpuSubgroupMin)}/${j(gate.webgpuSubgroupMax)} webglVertexUniforms=${j(gate.webglMaxVertexUniformVectors)}` +
+        ` != ${preset.gpu_vendor} ${caps.subgroup_min}/${caps.subgroup_max} ${caps.webgl_max_vertex_uniform_vectors}`
+      : `gpuCaps: preset ${preset?.key ?? '?'} has no capability reference, cannot be checked`);
+  }
 
   // ---- screen ----------------------------------------------------------------------------------
   const pin = parseResolution(screenResolution);

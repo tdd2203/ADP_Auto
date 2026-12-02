@@ -21,7 +21,7 @@ const good = () => ({
     uaData: JSON.stringify({ platform: 'Windows', platformVersion: '15.0.0', architecture: 'x86', bitness: '64', fullVersionList: [{ brand: 'Google Chrome', version: '155.0.8059.40' }] }),
   },
   gate: {
-    navigatorPlatform: 'Win32', uaOsToken: 'Windows NT 10.0; Win64; x64', webgpuAdapter: true, webgpuVendor: 'nvidia', webgpuArch: 'lovelace',
+    navigatorPlatform: 'Win32', uaOsToken: 'Windows NT 10.0; Win64; x64', webgpuAdapter: true, webgpuVendor: 'nvidia', webgpuArch: 'lovelace', webgpuSubgroupMin: 32, webgpuSubgroupMax: 32, webglMaxVertexUniformVectors: 4095,
     screenW: 1920, screenH: 1080, availW: 1920, availH: 1040, dpr: 1, outerW: 1136, outerH: 640, availTop: 0, cssScreenMatch: true,
     canvasDiff1b: 4, canvasSameUrl: false, canvasDecodedDiff: 30, audioDeterministic: true, voicesCount: 22, voicesLocal: 3,
     fontsWindowsOnly: 'Segoe UI', fontsMacOnly: '', timezone: 'Asia/Saigon', tzOffsets: '-420/-420',

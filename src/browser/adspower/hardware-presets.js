@@ -58,6 +58,32 @@ export const DEVICE_MEMORY = '8';
 const angle = (vendor, model, hex) =>
   `ANGLE (${vendor}, ${model} (0x${hex}) Direct3D11 vs_5_0 ps_5_0, D3D11)`;
 
+/**
+ * What a page reads about a GPU beyond its label, per vendor, on Chrome 155+ / Windows (D3D12 WebGPU, ANGLE D3D11
+ * WebGL). Everything else measured (every WebGPU limit, the WGSL language features, the preferred canvas format, the
+ * WebGL maxima and precisions) is the same for NVIDIA, AMD and Intel desktop GPUs: Dawn rounds limits to tiers and
+ * ANGLE reports D3D11 feature-level constants (Dawn src/dawn/native/Limits.cpp, d3d12/PhysicalDeviceD3D12.cpp; ANGLE
+ * src/libANGLE/renderer/d3d/d3d11/renderer11_utils.cpp).
+ *
+ * SunBrowser (AdsPower's Chrome) replaces only adapter.info vendor and architecture: its chrome.dll has exactly two
+ * WebGPU keys, "GPUAdapterInfo.vendor" and "GPUAdapterInfo.architecture" (checked 2026-12-02, 155.0.8059.40). The values
+ * below therefore always come from the REAL adapter, and a profile is coherent only when its claimed card belongs to
+ * the vendor whose values the host really has.
+ *
+ *   intel  subgroup 8 / 32   measured on this host (Arc 140T, Chrome 158 and SunBrowser 155); min 8 on gen-12lp too
+ *                            (Dawn commit e0d7445, 2024-12-04)
+ *   nvidia subgroup 32 / 32  inferred from NVIDIA's fixed wave size 32 (Dawn uses D3D12 WaveLaneCountMin/Max); no
+ *                            public Chrome dump found
+ *   amd    subgroup 32 / 64  inferred from RDNA wave32/wave64; no public Chrome dump found
+ *   WebGL MAX_VERTEX_UNIFORM_VECTORS: 4095 on NVIDIA (ANGLE D3D11 reserves one register there), 4096 on the others
+ *   (ANGLE source; web3dsurvey Windows: >=4095 on 100 %, >=4096 on 69 % of reports).
+ */
+export const GPU_FAMILY_CAPS = Object.freeze({
+  intel: Object.freeze({ subgroup_min: 8, subgroup_max: 32, webgl_max_vertex_uniform_vectors: 4096 }),
+  nvidia: Object.freeze({ subgroup_min: 32, subgroup_max: 32, webgl_max_vertex_uniform_vectors: 4095 }),
+  amd: Object.freeze({ subgroup_min: 32, subgroup_max: 64, webgl_max_vertex_uniform_vectors: 4096 }),
+});
+
 function makePreset(key, { label, weight, form, cores, vendor, model, hex, arch }) {
   if (!CPU_VALUES.includes(cores)) {
     throw new Error(`hardware preset ${key}: hardware_concurrency ${cores} is not one of ${CPU_VALUES.join('/')}`);
@@ -76,6 +102,8 @@ function makePreset(key, { label, weight, form, cores, vendor, model, hex, arch 
     gpu_vendor: vendor.toLowerCase(),
     // adapter.info.architecture AdsPower reports for this card; only where measured (2026-12-01).
     ...(arch ? { gpu_arch: arch } : {}),
+    // What the real adapter of this vendor reports beyond the label (GPU_FAMILY_CAPS); the gate compares it.
+    gpu_caps: GPU_FAMILY_CAPS[vendor.toLowerCase()] ?? null,
     hardware_concurrency: cores,
     device_memory: DEVICE_MEMORY,
     webgl: '2',

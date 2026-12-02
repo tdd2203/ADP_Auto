@@ -28,6 +28,8 @@ export const GATE_RULES = Object.freeze({
     },
     renderer: (renderer, preset) => Boolean(renderer) && renderer === preset?.webgl_config?.unmasked_renderer,
     rendererWanted: (preset) => preset?.webgl_config?.unmasked_renderer ?? null,
+    // Every Windows preset must say what its vendor's adapter reports (hardware-presets.js GPU_FAMILY_CAPS).
+    gpuCapsRequired: true,
     // A pinned profile carries --force-device-scale-factor=1, hidden or visible.
     pinnedDpr: 1,
     // An unpinned profile can only be checked against the host's screen; without it 800x600 would pass.
@@ -56,6 +58,8 @@ export const GATE_RULES = Object.freeze({
     osVersion: (pv, preset) => pv != null && versionNumber(pv) >= versionNumber(preset?.min_os),
     renderer: (renderer, preset) => Boolean(renderer && preset?.chip && renderer.includes(`${preset.chip},`)),
     rendererWanted: (preset) => preset?.chip ?? null,
+    // Not measured on a Mac: checked only on a preset that carries gpu_caps.
+    gpuCapsRequired: false,
     pinnedDpr: null,
     screenSizeRequired: false,
     launchArgsRequired: false,

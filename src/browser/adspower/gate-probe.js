@@ -91,13 +91,38 @@ async function gateProbe() {
     const ad = await navigator.gpu.requestAdapter();
     if (!ad) return { present: true, adapter: false };
     const info = ad.info || (ad.requestAdapterInfo ? await ad.requestAdapterInfo() : null);
-    return { present: true, adapter: true, vendor: info?.vendor ?? null, arch: info?.architecture ?? null };
+    const limits = {};
+    for (const k in ad.limits) if (typeof ad.limits[k] !== 'function') limits[k] = ad.limits[k];
+    return {
+      present: true, adapter: true, vendor: info?.vendor ?? null, arch: info?.architecture ?? null,
+      subgroupMin: info?.subgroupMinSize ?? null, subgroupMax: info?.subgroupMaxSize ?? null,
+      features: [...ad.features].sort().join(','),
+      limits: JSON.stringify(Object.fromEntries(Object.keys(limits).sort().map((k) => [k, limits[k]]))),
+    };
   });
-  out.webgpuPresent = typeof gpu === 'object' ? Boolean(gpu.present) : null;
-  out.webgpuAdapter = typeof gpu === 'object' ? Boolean(gpu.adapter) : null;
-  out.webgpuVendor = typeof gpu === 'object' ? (gpu.vendor ?? null) : null;
-  out.webgpuArch = typeof gpu === 'object' ? (gpu.arch ?? null) : null;
+  const gpuOk = gpu !== null && typeof gpu === 'object';
+  out.webgpuPresent = gpuOk ? Boolean(gpu.present) : null;
+  out.webgpuAdapter = gpuOk ? Boolean(gpu.adapter) : null;
+  out.webgpuVendor = gpuOk ? (gpu.vendor ?? null) : null;
+  out.webgpuArch = gpuOk ? (gpu.arch ?? null) : null;
+  // What the adapter can do, beyond its label (gpu-surface-probe.js measures the full surface).
+  out.webgpuSubgroupMin = gpuOk ? (gpu.subgroupMin ?? null) : null;
+  out.webgpuSubgroupMax = gpuOk ? (gpu.subgroupMax ?? null) : null;
+  out.webgpuFeatures = gpuOk ? (gpu.features ?? null) : null;
+  out.webgpuLimits = gpuOk ? (gpu.limits ?? null) : null;
   out.webgpuError = typeof gpu === 'string' ? gpu : null;
+  out.webglMaxVertexUniformVectors = await safe(() => {
+    const gl = document.createElement('canvas').getContext('webgl');
+    return gl ? gl.getParameter(gl.MAX_VERTEX_UNIFORM_VECTORS) : null;
+  });
+  out.webglExtensions = await safe(() => {
+    const gl = document.createElement('canvas').getContext('webgl');
+    return gl ? (gl.getSupportedExtensions() || []).slice().sort().join(',') : null;
+  });
+  out.webgl2Extensions = await safe(() => {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    return gl ? (gl.getSupportedExtensions() || []).slice().sort().join(',') : null;
+  });
   out.webglVendorString = await safe(() => {
     const gl = document.createElement('canvas').getContext('webgl');
     const dbg = gl && gl.getExtension('WEBGL_debug_renderer_info');
