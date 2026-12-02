@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   WINDOWS_PRESETS, CPU_VALUES, DEVICE_MEMORY, PRESET_FIELDS,
+  LAPTOP_SCREENS, DESKTOP_SCREENS, screenPoolFor, pickScreenResolution,
   pickPreset, applyHardwarePreset, languageFields, languagesForCountry, COUNTRY_LANGUAGES,
 } from './hardware-presets.js';
 
@@ -78,6 +79,56 @@ test('pickPreset honours weights over many draws (within tolerance)', () => {
     const actual = (counts[p.key] ?? 0) / N;
     assert.ok(Math.abs(actual - expected) < 0.02, `${p.key}: ${actual.toFixed(3)} vs expected ${expected.toFixed(3)}`);
   }
+});
+
+test('every preset has a valid form factor and a non-empty screen pool', () => {
+  const RES_RE = /^\d{3,4}_\d{3,4}$/;
+  for (const p of WINDOWS_PRESETS) {
+    assert.ok(p.form === 'laptop' || p.form === 'desktop', `${p.key}: form must be laptop/desktop, got ${p.form}`);
+    const pool = screenPoolFor(p);
+    assert.ok(pool.length >= 1, `${p.key}: empty screen pool`);
+    for (const s of pool) {
+      assert.match(s.res, RES_RE, `${p.key}: bad resolution ${s.res}`);
+      assert.ok(Number.isInteger(s.weight) && s.weight > 0, `${p.key}: bad screen weight ${s.weight}`);
+    }
+  }
+});
+
+test('screenPoolFor maps form -> pool (laptop default)', () => {
+  assert.equal(screenPoolFor({ form: 'desktop' }), DESKTOP_SCREENS);
+  assert.equal(screenPoolFor({ form: 'laptop' }), LAPTOP_SCREENS);
+  assert.equal(screenPoolFor({}), LAPTOP_SCREENS, 'unknown/absent form falls back to laptop');
+  assert.equal(screenPoolFor(undefined), LAPTOP_SCREENS);
+});
+
+test('both screen pools weight 1920x1080 highest and use AdsPower <w>_<h> format', () => {
+  for (const pool of [LAPTOP_SCREENS, DESKTOP_SCREENS]) {
+    const top = pool.slice().sort((a, b) => b.weight - a.weight)[0];
+    assert.equal(top.res, '1920_1080', 'the heaviest entry must be 1920_1080');
+  }
+});
+
+test('pickScreenResolution lands in the right weight band (laptop 5/3/2, desktop 3/2)', () => {
+  const laptop = WINDOWS_PRESETS.find((p) => p.form === 'laptop');
+  const desktop = WINDOWS_PRESETS.find((p) => p.form === 'desktop');
+  // laptop total 10: 1920(0..5) 1366(5..8) 1536(8..10)
+  assert.equal(pickScreenResolution(laptop, () => 0), '1920_1080');
+  assert.equal(pickScreenResolution(laptop, () => 0.45), '1920_1080');
+  assert.equal(pickScreenResolution(laptop, () => 0.55), '1366_768');
+  assert.equal(pickScreenResolution(laptop, () => 0.85), '1536_864');
+  assert.equal(pickScreenResolution(laptop, () => 0.999999), '1536_864'); // fallback branch
+  // desktop total 5: 1920(0..3) 2560(3..5)
+  assert.equal(pickScreenResolution(desktop, () => 0), '1920_1080');
+  assert.equal(pickScreenResolution(desktop, () => 0.5), '1920_1080');
+  assert.equal(pickScreenResolution(desktop, () => 0.7), '2560_1440');
+  assert.equal(pickScreenResolution(desktop, () => 0.999999), '2560_1440');
+});
+
+test('pickScreenResolution only returns resolutions from the preset pool', () => {
+  const rng = mulberry32(999);
+  const laptop = WINDOWS_PRESETS.find((p) => p.form === 'laptop');
+  const allowed = new Set(LAPTOP_SCREENS.map((s) => s.res));
+  for (let i = 0; i < 2000; i++) assert.ok(allowed.has(pickScreenResolution(laptop, rng)));
 });
 
 test('applyHardwarePreset fills missing fields and never mutates input', () => {

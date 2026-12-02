@@ -39,6 +39,7 @@ export const DEVICE_MEMORY = '8';
  * @property {string} key    stable id, returned by createProfile as `hardware_preset`
  * @property {string} label  human description
  * @property {number} weight relative share in the weighted draw (0 = never picked)
+ * @property {'laptop'|'desktop'} form  machine form factor; decides the screen-resolution pool
  * @property {string} hardware_concurrency one of CPU_VALUES
  * @property {string} device_memory always DEVICE_MEMORY
  * @property {'2'} webgl
@@ -48,14 +49,18 @@ export const DEVICE_MEMORY = '8';
 const angle = (vendor, model, hex) =>
   `ANGLE (${vendor}, ${model} (0x${hex}) Direct3D11 vs_5_0 ps_5_0, D3D11)`;
 
-function makePreset(key, { label, weight, cores, vendor, model, hex }) {
+function makePreset(key, { label, weight, form, cores, vendor, model, hex }) {
   if (!CPU_VALUES.includes(cores)) {
     throw new Error(`hardware preset ${key}: hardware_concurrency ${cores} is not one of ${CPU_VALUES.join('/')}`);
+  }
+  if (form !== 'laptop' && form !== 'desktop') {
+    throw new Error(`hardware preset ${key}: form must be 'laptop' or 'desktop', got ${JSON.stringify(form)}`);
   }
   return {
     key,
     label,
     weight,
+    form,
     hardware_concurrency: cores,
     device_memory: DEVICE_MEMORY,
     webgl: '2',
@@ -74,24 +79,24 @@ function makePreset(key, { label, weight, cores, vendor, model, hex }) {
 export const WINDOWS_PRESETS = [
   // Integrated-GPU laptops: the commonest real machines, and the lower core counts live here.
   makePreset('office_intel_uhd', {
-    label: 'Office laptop · Intel UHD Graphics 620', weight: 3, cores: '4',
+    label: 'Office laptop · Intel UHD Graphics 620', weight: 3, form: 'laptop', cores: '4',
     vendor: 'Intel', model: 'Intel(R) UHD Graphics 620', hex: '00005917',
   }),
   makePreset('mainstream_iris_xe', {
-    label: 'Mainstream laptop · Intel Iris Xe Graphics', weight: 3, cores: '8',
+    label: 'Mainstream laptop · Intel Iris Xe Graphics', weight: 3, form: 'laptop', cores: '8',
     vendor: 'Intel', model: 'Intel(R) Iris(R) Xe Graphics', hex: '00009A49',
   }),
   // Discrete-GPU desktops.
   makePreset('mid_rtx_3060', {
-    label: 'Mid gaming desktop · NVIDIA GeForce RTX 3060', weight: 2, cores: '8',
+    label: 'Mid gaming desktop · NVIDIA GeForce RTX 3060', weight: 2, form: 'desktop', cores: '8',
     vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 3060', hex: '00002503',
   }),
   makePreset('high_rtx_4070', {
-    label: 'High-end desktop · NVIDIA GeForce RTX 4070', weight: 1, cores: '16',
+    label: 'High-end desktop · NVIDIA GeForce RTX 4070', weight: 1, form: 'desktop', cores: '16',
     vendor: 'NVIDIA', model: 'NVIDIA GeForce RTX 4070', hex: '00002786',
   }),
   makePreset('amd_rx_6600', {
-    label: 'AMD gaming desktop · Radeon RX 6600', weight: 1, cores: '8',
+    label: 'AMD gaming desktop · Radeon RX 6600', weight: 1, form: 'desktop', cores: '8',
     vendor: 'AMD', model: 'AMD Radeon RX 6600', hex: '000073FF',
   }),
 ];
@@ -136,6 +141,49 @@ export function applyHardwarePreset(fp = {}, preset) {
     if (out[key] === undefined) out[key] = preset[key];
   }
   return out;
+}
+
+// ---- screen resolution per machine form -----------------------------------------------------
+//
+// Why (measured 2026-12-01): with fingerprint_config.screen_resolution left at its default 'none'
+// ("follow computer") an API profile opened HIDDEN reports screen 800x600 — a headless/automation
+// tell. The `ads` CLI DOES forward screen_resolution (measured: '1920_1080' came out 1920x1080 even
+// hidden), so each new profile is pinned to a realistic resolution. It is drawn from a pool that fits
+// the preset's form factor (one real machine's screen), and NOT fixed across profiles — a single
+// shared resolution would itself correlate profiles on one host. Format is AdsPower's '<w>_<h>'.
+// 1920x1080 is weighted highest in both pools (the commonest real desktop/laptop resolution).
+
+/** Realistic screen-resolution pools (AdsPower '<w>_<h>'), weighted toward 1920x1080. */
+export const LAPTOP_SCREENS = [
+  { res: '1920_1080', weight: 5 },
+  { res: '1366_768', weight: 3 },
+  { res: '1536_864', weight: 2 },
+];
+export const DESKTOP_SCREENS = [
+  { res: '1920_1080', weight: 3 },
+  { res: '2560_1440', weight: 2 },
+];
+
+/** The screen pool for a preset's form factor (laptop by default). */
+export function screenPoolFor(preset) {
+  return preset?.form === 'desktop' ? DESKTOP_SCREENS : LAPTOP_SCREENS;
+}
+
+/**
+ * Pick one screen resolution for a preset, weighted toward 1920x1080. Pure apart from `random`.
+ * @param {HardwarePreset} preset
+ * @param {() => number} [random] float in [0,1); default Math.random
+ * @returns {string} AdsPower screen_resolution, e.g. '1920_1080'
+ */
+export function pickScreenResolution(preset, random = Math.random) {
+  const pool = screenPoolFor(preset);
+  const total = pool.reduce((s, p) => s + p.weight, 0);
+  let r = random() * total;
+  for (const p of pool) {
+    r -= p.weight;
+    if (r < 0) return p.res;
+  }
+  return pool[pool.length - 1].res; // float rounding fallback
 }
 
 // ---- per-country language pin (opt-in) ------------------------------------------------------

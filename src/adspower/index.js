@@ -13,7 +13,7 @@ import {
   readKernelSettings, writeKernelSettings, validateKernelVersions, readLedgerVersions, appendLedger, withFileLock,
 } from './kernel-settings.js';
 import { readSeedsFromProcess, seedsForWrite } from './noise.js';
-import { pickPreset, applyHardwarePreset, languagesForCountry, languageFields } from './hardware-presets.js';
+import { pickPreset, applyHardwarePreset, pickScreenResolution, languagesForCountry, languageFields } from './hardware-presets.js';
 
 export { AdsCliError, KernelVersionError };
 export { PROJECT_ROOT } from './config.js';
@@ -137,6 +137,28 @@ export class AdsPower {
     return list.find((p) => p.profile_id === profileId) ?? null;
   }
 
+  /**
+   * The ISO-3166 alpha-2 country AdsPower has stored for a saved proxy (get-proxy-list), upper-cased,
+   * or null when the proxy is not found or carries no country. Read-only; no credentials are read or
+   * printed. Used to auto-pin clean languages on new profiles (createProfile). Many saved proxies have
+   * no country field, so a null result is normal and simply means "cannot auto-derive".
+   * @param {string|number} proxyId
+   * @returns {Promise<string|null>}
+   */
+  async proxyCountry(proxyId) {
+    const id = String(proxyId);
+    for (let page = 1; ; page++) {
+      const data = await this.call('get-proxy-list', { page, limit: 200 });
+      const list = data?.list ?? (Array.isArray(data) ? data : []);
+      const hit = list.find((x) => String(x.proxy_id ?? x.id) === id);
+      if (hit) {
+        const c = String(hit.country ?? hit.ip_country ?? hit.country_code ?? '').trim().toUpperCase();
+        return /^[A-Z]{2}$/.test(c) ? c : null;
+      }
+      if (list.length < 200) return null;
+    }
+  }
+
   // ---- create / delete ------------------------------------------------------
 
   /**
@@ -170,13 +192,22 @@ export class AdsPower {
    * of being drawn independently by AdsPower. Anything the caller already set in fingerprint_config
    * wins. The recreate-from-bundle path (a version is named) keeps the source's exact hardware and is
    * NOT touched. The chosen preset's key is returned as `hardware_preset` (null on the recreate path).
-   * Language pin (opt-in, NEW profiles only): pass options.country (ISO-3166 alpha-2) or
-   * options.languages to pin a clean navigator.languages. It is written with writeLanguages (direct
-   * Local-API update) AFTER create and before the first open, because the `ads` CLI drops the language
-   * fields on create (measured). With neither given, languages are left as AdsPower's default (never
-   * guessed from the proxy). If the pin write fails the profile still exists and is attached as
+   * Also set for NEW profiles (caller value wins; forwarded by the `ads` CLI, measured):
+   *   - screen_resolution: a realistic resolution drawn from the preset's form-factor pool
+   *     (pickScreenResolution), so a hidden-opened profile does not report the 800x600 headless default.
+   *   - webrtc: 'proxy', so WebRTC exposes the proxy's exit IP like a real user (never the host IP),
+   *     instead of the 'disabled' default (no ICE candidates at all).
+   * Language pin (NEW profiles only): a clean navigator.languages is resolved, in order, from
+   * options.languages, then options.country (ISO-3166 alpha-2), then — unless options.autoLanguageFromProxy
+   * is false — the saved proxy's country (proxyCountry via get-proxy-list) when a proxyid is used and
+   * AdsPower knows it. It is written with writeLanguages (direct Local-API update) AFTER create and
+   * before the first open, because the `ads` CLI drops the language fields on create (measured). When
+   * none of these yields a known country the languages are left as AdsPower's default (PENDING: full
+   * by-exit-IP detection for country-less proxies needs an IP->country lookup at open time, which belongs
+   * to the open flow / src/session). If the pin write fails the profile still exists and is attached as
    * err.profile for cleanup.
-   * @param {object} [options] { country?:string, languages?:string[] } for the opt-in language pin
+   * @param {object} [options] { country?:string, languages?:string[], autoLanguageFromProxy?:boolean }
+   *        for the clean-language pin (autoLanguageFromProxy defaults to true)
    * @returns {Promise<{profile_id:string, profile_no:string, chrome_version:string, kernel_pick:'named'|'quota'|'quota-test', hardware_preset:string|null}>}
    */
   async createProfile(params = {}, options = {}) {
@@ -201,11 +232,26 @@ export class AdsPower {
     if (!requested.version) {
       hardwarePreset = pickPreset();
       fp = applyHardwarePreset(fp, hardwarePreset);
+      // Pin a realistic screen resolution (per the preset's form factor) so a hidden-opened profile does
+      // not report the 800x600 headless default. The `ads` CLI forwards screen_resolution (measured).
+      if (fp.screen_resolution === undefined) fp.screen_resolution = pickScreenResolution(hardwarePreset);
+      // Route WebRTC through the proxy so it exposes the proxy IP like a real user (measured: srflx = the
+      // proxy's exit IP, not the host), instead of the default 'disabled' (no candidates at all). Never
+      // the host's real IP. The `ads` CLI forwards webrtc (measured).
+      if (fp.webrtc === undefined) fp.webrtc = 'proxy';
     }
-    // Opt-in clean navigator.languages (owner approved the direct-API route 2026-12-01): resolved only
-    // from an explicit options.country / options.languages, never guessed from the proxy. Written AFTER
-    // create and BEFORE the first open (the CLI drops these fields on create), via pinAfter() below.
-    const pinLanguages = requested.version ? null : (options.languages ?? languagesForCountry(options.country));
+    // Clean navigator.languages (owner approved the direct-API route 2026-12-01). Resolved, in order,
+    // from: an explicit options.languages; options.country; or — when a saved proxyid is used and
+    // AdsPower knows that proxy's country — the proxy's country (so a new profile does not keep
+    // AdsPower's IP-injected list, e.g. the stray fr-FR on a VN proxy). Written AFTER create and BEFORE
+    // the first open (the CLI drops these fields on create), via pinAfter() below. PENDING: full
+    // by-exit-IP detection for proxies AdsPower has no country for (needs an IP->country lookup at open
+    // time, which belongs to the open flow / src/session); until then those stay on AdsPower's default.
+    let pinLanguages = requested.version ? null : (options.languages ?? languagesForCountry(options.country));
+    if (!requested.version && !pinLanguages && options.autoLanguageFromProxy !== false && body.proxyid) {
+      const country = await this.proxyCountry(body.proxyid).catch(() => null);
+      if (country) pinLanguages = languagesForCountry(country);
+    }
 
     const create = async (version, source) => {
       const settings = readKernelSettings(this.cfg.kernelSettingsFile);
