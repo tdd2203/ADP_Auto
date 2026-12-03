@@ -39,7 +39,9 @@
 //   audioStable        two renders equal                         same
 //   voices             at least one local voice                  count readable and !== 67
 //   fonts              Windows fonts present, no macOS-only      macOS fonts present, no Windows-only
-//   languages          exactly the list written on the profile   same
+//   languages          exactly the list written on the profile   same; and (new desktop profile) the browser's
+//                                                                locale, default voice and form strings are
+//                                                                the first language's
 //   timezone           a zone of the proxy's country; Date       same
 //                      offsets are that zone's (no country known:
 //                      the first part is only reported)
@@ -267,13 +269,14 @@ export function verifyProfile({
     const after = (list) => (list?.includes('-AppleLanguages') ? list[list.indexOf('-AppleLanguages') + 1] ?? null : null);
     const apple = after(launchArgs);
     const wantApple = wantLayout ? after(macUiLanguageArgs(languages?.[0])) : null;
+    const notRequired = wantLayout && !wantApple ? `; -AppleLanguages not required: the first language ${j(languages?.[0] ?? null)} was never measured` : '';
     const wrong = [
       wantApple && apple !== wantApple ? `stored -AppleLanguages=${j(apple)}, expected ${wantApple}` : null,
       apple && switches?.appleLanguages !== apple ? `-AppleLanguages on the process=${j(switches?.appleLanguages ?? null)}, stored ${apple}` : null,
       apple && headless && apple !== `(${switches?.lang})` ? `-AppleLanguages ${apple} is not the browser's --lang=${j(switches?.lang ?? null)}` : null,
     ].filter(Boolean);
     check('launchArgs', rows.every((r) => r.want !== null && r.got === r.want) && !wrong.length,
-      `launchArgs on the process: ${rows.map((r) => `${r.label}=${j(r.got)}`).join(' ')} stored=${launchArgs?.join(' ') ?? 'none'}${wrong.length ? `; ${wrong.join('; ')}` : ''}`);
+      `launchArgs on the process: ${rows.map((r) => `${r.label}=${j(r.got)}`).join(' ')} stored=${launchArgs?.join(' ') ?? 'none'}${wrong.length ? `; ${wrong.join('; ')}` : ''}${notRequired}`);
   }
 
   // ---- canvas read-back and audio stability -----------------------------------------------------
@@ -291,10 +294,29 @@ export function verifyProfile({
   const seenLangs = String(probe.languages ?? '').split(',').filter(Boolean);
   const expected = languages ?? [];
   const stray = seenLangs.filter((l) => !expected.some((e) => e.toLowerCase() === l.toLowerCase()));
-  check('languages', expected.length > 0 && seenLangs.join(',') === expected.join(','),
-    !expected.length
+  // This computer's own language must not show (part of the languages check): the default voice, the default locale and
+  // the strings the browser writes itself are those of a computer set to the profile's first language, hidden and shown.
+  // Held where a new profile must declare this computer (as -AppleLanguages is).
+  let ui = null;
+  if (rules.uiExpectation && expected.length) {
+    const first = expected[0];
+    const expect = rules.uiExpectation(first);
+    const primary = (tag) => String(tag ?? '').split('-')[0].toLowerCase();
+    // The locale needs no measured value; the voice and the message do.
+    const off = [
+      primary(gate.uiLocale) === primary(first) ? null : `locale=${j(gate.uiLocale)} is not ${primary(first)}`,
+      !expect || gate.voiceDefaultLang === expect.voice ? null : `defaultVoice=${j(gate.voiceDefaultLang)}!=${expect.voice}`,
+      !expect || gate.requiredMessage === expect.requiredMessage ? null : `formMessage=${j(gate.requiredMessage)}!=${j(expect.requiredMessage)}`,
+    ].filter(Boolean);
+    const unmeasured = expect ? '' : ' (voice and form message of this first language were never measured, not checked)';
+    const said = (off.join(' ') || (expect ? `locale=${gate.uiLocale} defaultVoice=${gate.voiceDefaultLang} as a computer set to ${first}` : `locale=${gate.uiLocale}`)) + unmeasured;
+    ui = { ok: !(wantLayout && off.length), detail: ` uiLanguage(${headless ? 'hidden' : 'shown'}${wantLayout ? '' : ', reported only'}): ${said}` };
+  }
+  const listOk = expected.length > 0 && seenLangs.join(',') === expected.join(',');
+  check('languages', listOk && ui?.ok !== false,
+    (!expected.length
       ? `languages=${j(probe.languages)}: no expected list, cannot be checked`
-      : `languages=${j(probe.languages)}!=${expected.join(',')}${stray.length ? ` stray: ${stray.join(',')}` : ''}`);
+      : `languages=${j(probe.languages)}${listOk ? '=' : '!='}${expected.join(',')}${stray.length ? ` stray: ${stray.join(',')}` : ''}`) + (ui?.detail ?? ''));
   // The zone must be one of the proxy's country and Date must agree with it. Without a country (explicit languages
   // only) the first part cannot be checked: reported. A country without known zones (a typo) fails.
   const offsets = offsetsOfZone(gate.timezone);

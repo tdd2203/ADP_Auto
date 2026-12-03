@@ -261,3 +261,28 @@ Phát hiện:
 4. Dòng thiếu trong bảng: font tự cài, ngôn ngữ máy qua giọng đọc, tên màn thật giống nhau ở mọi profile (sau quyền `window-management`), `isExtended` true ở cả 8, gamut khi hiện.
 
 Không nhận: màn dpr 2 (Studio Display 5K…), chưa có số đo thanh menu. Code vòng 9 chưa commit.
+
+Còn mở, ngoài ưu tiên hiện tại (phiên "UI điều phối" báo 2026-12-03): dựng lại profile thật từ gói giữ nguyên proxy gốc (`src/browser/session/import.js`, nhánh không `--test`: `user_proxy_config: bundle.config.user_proxy_config`) và không kiểm proxy đó còn trống không. Dashboard nay tự gán proxy trống cho profile mới, nên proxy gốc có thể đã bị profile mới lấy trong lúc profile cũ nằm ngoài AdsPower → hai profile chung một proxy. Phiên điều phối đã đọc code và thấy đúng là không có bước kiểm; chưa chạy, chưa có test. Hướng sửa được đề nghị: trước khi dựng lại kiểm proxy gốc còn trống, đang bị dùng thì dừng và hỏi, không tự đổi proxy.
+
+## Vòng 10: ngôn ngữ hệ thống của máy không lộ qua profile mới (2026-12-03)
+
+Số thô: `out/score/round-10/REPORT.md`, patch `round10.diff`. Người chấm: agent độc lập Sonnet 5.5 của phiên vòng 10 (3 lượt, PASS 19/19); phiên điều phối chạy lại `npm test` (708/708 cây làm việc) và thử áp patch lên `HEAD` (`2bafc39`).
+
+| | Kết quả |
+|---|---|
+| Lỗi nêu ở vòng 9 (giọng `Linh` ở profile `en-US` khi ẩn) | không còn tái hiện: đã được sửa trong vòng 9 (lưu `-AppleLanguages` cùng profile), đo lại 3 profile, ẩn = hiện ở mọi mục |
+| 16 profile `TEST-` mới (hai đợt 8) | cổng ẩn 16/16 đạt 26/26; cổng khi hiện 16/16 đạt 24/24 |
+| Mục mới "ngôn ngữ máy chủ không lộ" | 16/16 |
+| 18 ngôn ngữ đứng đầu × 20 danh sách so với Chrome thật cùng ngôn ngữ (giọng, câu báo lỗi, ô biểu mẫu, font mặc định) | 18/20 trước sửa, 20/20 sau sửa (`en-PH` bị ghim giao diện Filipino) |
+| Cổng thật trên mọi danh sách của bảng quốc gia (ẩn) | 39/50 đạt |
+| Dòng 23 (ẩn = hiện, không cần quyền) | 1/8 và 5/8; trần là số profile bốc trúng cỡ màn máy có, không đổi do bản sửa |
+
+Cổng nay kiểm thêm: `Intl` locale cùng ngôn ngữ chính, giọng mặc định và câu báo lỗi đúng với ngôn ngữ đứng đầu, ẩn và hiện.
+
+Còn mở:
+1. **11/50 danh sách quốc gia trượt cổng** vì AdsPower chèn thêm thẻ (`en-GB` hoặc `en-US`) vào `navigator.languages`: mọi danh sách CA, hai AU, ba IN, hai PH, một GB. Proxy AU, CA, IN hiện không tạo được profile đạt cổng. Có từ trước vòng 10.
+2. `Intl` locale do AdsPower đặt (`fr-FR` thay vì `fr`; `en-AU` / `en-CA` / `en-IN` định dạng khác Chrome thật); hai đối số đã thử không đổi được.
+3. Profile `en-*` hiện ô ngày Day/Month/Year theo vùng của máy chủ.
+4. Profile thật 15 → 16 trong lúc đo: profile thứ 16 do dashboard tạo ("Tạo nhanh từ dashboard"), không phải vòng 10.
+5. Một đợt đo hiện cửa sổ có dấu hiệu người chạm vào cửa sổ (suy ra), làm lệch 3 số đo; đợt 2 không bị.
+Code vòng 10 chưa commit.

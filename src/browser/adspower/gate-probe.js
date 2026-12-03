@@ -154,7 +154,8 @@ async function gateProbe() {
   const voices = await safe(async () => {
     let prev = -1;
     let v = speechSynthesis.getVoices();
-    for (let i = 0; i < 12 && (v.length === 0 || v.length !== prev); i++) {
+    // The local voices can arrive after the network ones: the default voice is read once they are there.
+    for (let i = 0; i < 12 && (v.length === 0 || v.length !== prev || !v.some((x) => x.localService)); i++) {
       prev = v.length;
       await new Promise((r) => setTimeout(r, 250));
       v = speechSynthesis.getVoices();
@@ -163,11 +164,20 @@ async function gateProbe() {
       count: v.length,
       local: v.filter((x) => x.localService).length,
       sample: v.slice(0, 6).map((x) => x.name).join(' | '),
+      first: (v.find((x) => x.default) ?? v[0])?.lang ?? null,
     };
   });
   out.voicesCount = voices?.count ?? null;
   out.voicesLocal = voices?.local ?? null;
   out.voicesSample = voices?.sample ?? null;
+  // ---- the language of the browser itself (not navigator.languages): default voice, locale, form strings ----
+  out.voiceDefaultLang = voices?.first ?? null;
+  out.uiLocale = await safe(() => Intl.DateTimeFormat().resolvedOptions().locale);
+  out.requiredMessage = await safe(() => {
+    const input = document.createElement('input');
+    input.required = true;
+    return input.validationMessage;
+  });
 
   // ---- media devices ---------------------------------------------------------------------------
   out.mediaDevices = await safe(async () => {

@@ -88,7 +88,9 @@ export const COUNTRY_LANGUAGE_LISTS = {
   KR: usual('ko-KR'),
   TH: usual('th-TH'),
   ID: usual('id-ID'),
-  PH: [['en-PH', 'fil-PH', 'fil', 'en-US', 'en'], ['en-PH', 'en-US', 'en'], ['en-US', 'en', 'fil-PH', 'fil']],
+  // en-US stands before fil: AdsPower makes the browser's own language the first tag of the list it has a UI for, and a
+  // list led by en-PH with fil first became a Filipino browser with an Arabic default voice (measured 2026-12-03, round 10).
+  PH: [['en-PH', 'en-US', 'en', 'fil-PH', 'fil'], ['en-PH', 'en-US', 'en'], ['en-US', 'en', 'fil-PH', 'fil']],
   BR: usual('pt-BR'),
   RU: usual('ru-RU'),
   IN: [['en-IN', 'hi-IN', 'hi', 'en-US', 'en'], ['en-IN', 'en-US', 'en'], ['en-IN', 'en', 'hi-IN', 'hi']],

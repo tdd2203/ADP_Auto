@@ -1,4 +1,5 @@
 import { parseScreenInfoArg } from './host-screen.js';
+import { macUiExpectation } from './mac-presets.js';
 
 // What a page must see on a NEW profile of each host OS. Data and small pure functions only; the verify gate
 // (src/browser/adspower/fingerprint-verify.js) walks through them and has no OS branch of its own.
@@ -172,6 +173,8 @@ export const GATE_RULES = Object.freeze({
     launchArgsAlways: true,
     // A desktop Mac's new profile declares the computer's own monitors, and a hidden one shows what a shown one does.
     hostLayoutRequired: true,
+    // What a computer whose system language is the profile's first language reports: this computer's must not show.
+    uiExpectation: macUiExpectation,
     windowLimit: (gate) => [gate.screenW, gate.screenH],
     windowFitsWhenHidden: true,
     menuBarWhenShown: true,

@@ -298,23 +298,59 @@ function layoutLaunchArgs(s, random) {
 /**
  * The UI language AdsPower gives a profile's browser, per first language of the profile: hidden as --lang=<value>, shown
  * as -AppleLanguages (<value>) with no --lang. Measured 2026-12-03 on one TEST profile for every language a new profile
- * can lead with (out/score/round-09/lang-map.json). en-PH really gives "fil".
+ * can lead with (out/score/round-09/lang-map.json). AdsPower takes the first tag of the LIST it has a UI for: an en-PH
+ * list that holds "fil" becomes a Filipino browser, which no real en-PH Mac is, so a list a new profile is given has
+ * en-US before it (languages.js; measured, round 10).
  */
 export const MAC_UI_LANGUAGES = Object.freeze({
-  'de-DE': 'de-DE', 'en-AU': 'en-AU', 'en-CA': 'en-CA', 'en-GB': 'en-GB', 'en-IN': 'en-IN', 'en-PH': 'fil', 'en-US': 'en-US', 'es-ES': 'es-ES', 'fr-FR': 'fr-FR',
+  'de-DE': 'de-DE', 'en-AU': 'en-AU', 'en-CA': 'en-CA', 'en-GB': 'en-GB', 'en-IN': 'en-IN', 'en-PH': 'en-US', 'en-US': 'en-US', 'es-ES': 'es-ES', 'fr-FR': 'fr-FR',
   'id-ID': 'id', 'it-IT': 'it-IT', 'ja-JP': 'ja', 'ko-KR': 'ko', 'nl-NL': 'nl', 'pt-BR': 'pt-BR', 'ru-RU': 'ru', 'th-TH': 'th', 'vi-VN': 'vi',
 });
 
 /**
- * The two launch arguments a new Mac profile stores so that a hidden browser speaks like a shown one: without them its
- * first speech voice and localized font names follow this computer's language, not the profile's (measured 2026-12-03,
- * round 9). They must stay two entries: as one string they do nothing. Empty for a first language that was not measured.
+ * The two launch arguments a new Mac profile stores for its hidden browser: without them its first speech voice, the
+ * strings the browser writes into form controls, the default fonts of Han text and localized font names follow this
+ * computer's language, not the profile's (measured 2026-12-03, rounds 9 and 10). A shown window gets the same value from
+ * AdsPower, which replaces the stored one (measured, round 10): the value cannot be chosen for a shown window. They must
+ * stay two entries: as one string they do nothing. Empty for a first language that was not measured.
  * @param {string} [language] the profile's first language
  * @returns {string[]}
  */
 export function macUiLanguageArgs(language) {
   const value = MAC_UI_LANGUAGES[language];
   return value ? ['-AppleLanguages', `(${value})`] : [];
+}
+
+/**
+ * What a page reads on a Mac whose system language is that first language: the language of the default speech voice and
+ * the message the browser writes for an empty required field. Measured with Chrome for Testing 155 on macOS 27.2.1,
+ * started with -AppleLanguages (<language>) (2026-12-03, round 10; out/score/round-10/real18.json).
+ */
+const UI_READINGS = {
+  'de-DE': ['de-DE', 'Fülle dieses Feld aus.'],
+  'en-AU': ['en-AU', 'Please fill in this field.'],
+  'en-CA': ['en-US', 'Please fill out this field.'],
+  'en-GB': ['en-GB', 'Please fill in this field.'],
+  'en-IN': ['en-IN', 'Please fill in this field.'],
+  'en-PH': ['en-US', 'Please fill out this field.'],
+  'en-US': ['en-US', 'Please fill out this field.'],
+  'es-ES': ['es-ES', 'Completa este campo'],
+  'fr-FR': ['fr-FR', 'Veuillez renseigner ce champ.'],
+  'id-ID': ['id-ID', 'Harap isi bidang ini.'],
+  'it-IT': ['it-IT', 'Compila questo campo.'],
+  'ja-JP': ['ja-JP', 'このフィールドを入力してください。'],
+  'ko-KR': ['ko-KR', '이 입력란을 작성하세요.'],
+  'nl-NL': ['nl-NL', 'Vul dit veld in.'],
+  'pt-BR': ['pt-BR', 'Preencha este campo.'],
+  'ru-RU': ['ru-RU', 'Заполните это поле.'],
+  'th-TH': ['th-TH', 'โปรดกรอกฟิลด์นี้'],
+  'vi-VN': ['vi-VN', 'Vui lòng điền vào trường này.'],
+};
+
+/** @returns {{voice:string, requiredMessage:string}|null} null for a first language that was not measured */
+export function macUiExpectation(language) {
+  const row = UI_READINGS[language];
+  return row ? { voice: row[0], requiredMessage: row[1] } : null;
 }
 
 /** Every screen above is a Display P3 panel, except one marked p3: false. */
