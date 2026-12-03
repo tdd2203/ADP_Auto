@@ -11,7 +11,7 @@
 import { detectHostOs, GATE_RULES, HOST_TRAITS, parseScreenInfoArg } from '../../platform/index.js';
 import { presetsForOs, GPU_FAMILY_CAPS } from '../adspower/hardware-presets.js';
 import { measureProfile, judge } from '../adspower/batch-create.js';
-import { uaDataOf } from '../adspower/fingerprint-verify.js';
+import { uaDataOf, parseResolution } from '../adspower/fingerprint-verify.js';
 import { startProbeServer } from '../adspower/probe-server.js';
 import { settingsForBundle, screenForRebuild } from './settings.js';
 import { kernelCheck } from './export.js';
@@ -47,6 +47,8 @@ export function expectedOfBundle(bundle, { os, country = null } = {}) {
       ...(chip ? { chip } : {}),
       ...(stored ? { screens: [stored] } : {}),
       key: known?.key ?? 'source',
+      // Read by the rules that want the source's own OS version (macOS); the others ignore it.
+      ...(uaDataOf(measured).platformVersion ? { source_platform_version: uaDataOf(measured).platformVersion } : {}),
       hardware_concurrency: String(measured.hardwareConcurrency ?? ''),
       ...(HOST_TRAITS[os]?.rebuildMemoryFromSource && measured.deviceMemory != null ? { device_memory: String(measured.deviceMemory) } : {}),
       gpu_vendor: known?.gpu_vendor ?? gpuVendor(gl?.vendor),
@@ -107,6 +109,29 @@ export function excused(bundle, { probe, gate, seeds } = {}, os) {
   return out;
 }
 
+/**
+ * Where the host's rules decide some checks of a REBUILT profile from what its source reported
+ * (GATE_RULES.rebuiltChecks), replace those checks.
+ */
+function againstSource(checks, { bundle, measured, expected, os }) {
+  const decide = GATE_RULES[os]?.rebuiltChecks;
+  if (!decide || !expected || !measured?.gate) return checks;
+  const source = bundle.fingerprint.measured;
+  // A drawn screen differs from the source on purpose (rebuildGaps); a shown window showed the computer's screen.
+  const comparable = !screenForRebuild(bundle, os).gap && source.mode !== 'visible';
+  const decided = decide({
+    gate: measured.gate,
+    switches: measured.switches ?? null,
+    source: comparable ? source.screen ?? null : null,
+    pin: parseResolution(expected.created.screen_resolution),
+    launchArgs: expected.created.launch_args,
+    screen: checks.find((c) => c.id === 'screen'),
+    osVersion: checks.find((c) => c.id === 'osVersion'),
+    wantedVersion: expected.preset.source_platform_version ?? null,
+  });
+  return checks.map((c) => (decided[c.id] ? { ...c, ...decided[c.id] } : c));
+}
+
 /** One line per check, in a fixed shape the dashboard and the CLI both print. */
 const rows = (checks, excuses) => checks.map(({ id, ok, enforced, detail }) => ({
   id, ok, enforced: enforced && (ok || !excuses[id]), detail: ok ? '' : excuses[id] ? `${excuses[id]} (${detail})` : detail,
@@ -138,7 +163,8 @@ export async function gateRebuilt(ads, profileId, bundle, { os, measure = measur
     const profile = await ads.getProfile(profileId).catch(() => null);
     const expected = expectedOfBundle(bundle, { os: host, country: profile?.ip_country || null });
     const result = judge({ os: host, measured, headless: true, ...(hostChip ? { hostChip } : {}), ...expected });
-    const checks = rows(result.checks, excused(bundle, measured ?? {}, host));
+    const judged = againstSource(result.checks, { bundle, measured, expected, os: host });
+    const checks = rows(judged, excused(bundle, measured ?? {}, host));
     const enforced = checks.filter((c) => c.enforced);
     const fails = enforced.filter((c) => !c.ok).map((c) => c.detail);
     return {

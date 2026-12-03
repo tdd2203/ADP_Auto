@@ -166,3 +166,15 @@ Số thô: `out/score/round-05/REPORT.md`. Người chấm: người rà soát �
 Chưa chạy: Windows, profile thật, login thật; khoảng chờ 6 giờ chỉ có test đơn vị. Còn mở: nút Tạo profile cần `UI_NEW_PROFILE_COUNTRY` trong `.env`. Code vòng 5 chưa commit.
 
 **Đã khép (chủ dự án xác nhận 2026-12-03, "Tôi đã xóa"):** profile thật 25 → 15 trong lúc vòng 5 chạy. Log AdsPower (`out/score/round-05/deletions-adspower-log.txt`) ghi `deleteCacheById` lúc 12:55:01 (11 mã) và 12:55:26 (1 mã) không có dòng `[local API]: UserDeleteHandler request` đi kèm; mọi lệnh xóa qua Local API trong log đều có dòng đó. Chủ dự án tự xóa 10 profile đó trong app AdsPower; không khôi phục. Số profile thật hiện là 15.
+
+## Vòng 6: hai lỗ của cổng dựng lại trên Mac (2026-12-03)
+
+Số thô: `out/score/round-06/REPORT.md`, patch `round6.diff`. Người chấm: người rà soát độc lập Sonnet 5.5 của phiên vòng 6 (2 lượt, PASS); phiên điều phối chạy lại `npm test` (293/293, cây gồm cả sửa đổi chưa commit của phiên UI).
+
+| Lỗ (dòng 5 "Còn mở sau vòng 4") | Code cũ, đo trên `TEST-` | Sau sửa |
+|---|---|---|
+| (a) cổng không đòi đúng bản macOS của nguồn | bản dựng lại ghi `26.2.0`, gốc `15.7.1`: đạt 24/24 (sai) | cùng phép thử: trượt 23/24 ở `osVersion`; bản dựng lại trung thực 23/23 |
+| (b) gốc ghim `screen_resolution`, không `--screen-info` | bản dựng lại trung thực trượt 21/23 (oan) | 23/23, 23/23 trường khớp; thêm `--screen-info` thì trượt 22/24 |
+| Profile mới | 26/26 | 26/26 |
+
+Còn mở sau vòng 6: gốc ghim có hệ số tỉ lệ khác 1 (chỉ giả lập, nhiều khả năng vẫn trượt); cỡ cửa sổ trong gói chưa được so; tiến trình báo mọi switch `null` vẫn qua `launchArgs` khi gốc không lưu cờ; Windows có cùng lỗ (a), chưa sửa vì chưa chạy được trên Windows. Profile thật 15 → 15, `TEST-` còn 0. Code vòng 6 chưa commit.

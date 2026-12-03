@@ -1,3 +1,5 @@
+import { parseScreenInfoArg } from './host-screen.js';
+
 // What a page must see on a NEW profile of each host OS. Data and small pure functions only; the verify gate
 // (src/browser/adspower/fingerprint-verify.js) walks through them and has no OS branch of its own.
 //
@@ -9,6 +11,74 @@
 export function versionNumber(v) {
   const p = String(v ?? '0').split('.').map((n) => Number(n) || 0);
   return (p[0] || 0) * 10000 + (p[1] || 0) * 100 + (p[2] || 0);
+}
+
+/**
+ * `screen` of FINGERPRINT_PROBE, "width height availWidth availHeight colorDepth devicePixelRatio", under the
+ * gate probe's names. null when it is not six numbers.
+ */
+export function screenOfProbe(text) {
+  const n = String(text ?? '').trim().split(/\s+/).map(Number);
+  if (n.length !== 6 || !n.every((v) => Number.isFinite(v) && v > 0)) return null;
+  const [screenW, screenH, availW, availH, colorDepth, dpr] = n;
+  return { screenW, screenH, availW, availH, colorDepth, dpr };
+}
+
+/**
+ * macOS, a profile REBUILT from a bundle: a failed osVersion names the source's version, and its screen must be the one the source reported, however the source set it.
+ * The rules of a new profile only know --screen-info; a source with a pinned screen_resolution and no --screen-info
+ * reports dpr 1, no menu bar and no P3 (measured 2026-12-03, round 6), and its faithful rebuild failed them.
+ * Pure. Returns only the checks it decides; the others keep the gate's own result.
+ * @param {object} args
+ * @param {object} args.gate           the gate probe of the rebuilt profile
+ * @param {object|null} args.switches  launch switches of its process
+ * @param {string|null} args.source    the source's measured `screen`; null when the rebuild's screen is not meant to
+ *                                     equal it (drawn) or the source was measured in a shown window
+ * @param {[number,number]|null} args.pin  the pinned screen_resolution carried to the rebuilt profile
+ * @param {string[]|null} args.launchArgs  the launch args carried to it
+ * @param {{ok:boolean, detail:string}|undefined} args.screen  the gate's own `screen` check
+ * @param {{ok:boolean, detail:string}|undefined} args.osVersion  the gate's own `osVersion` check
+ * @param {string|null} args.wantedVersion  the source's measured platformVersion
+ * @returns {Record<string, {ok:boolean, detail:string}>}
+ */
+export function rebuiltMacChecks(args) {
+  const { osVersion, wantedVersion } = args;
+  const version = osVersion && !osVersion.ok && wantedVersion
+    ? { osVersion: { ok: false, detail: `${osVersion.detail}; expected the source's ${wantedVersion}` } }
+    : {};
+  return { ...version, ...rebuiltMacScreen(args) };
+}
+
+function rebuiltMacScreen({ gate, switches, source, pin, launchArgs, screen }) {
+  const want = screenOfProbe(source);
+  const same = !want || Object.entries(want).every(([key, value]) => Number(gate[key]) === value);
+  const seen = `screen=${gate.screenW}x${gate.screenH} dpr=${gate.dpr} css=${gate.cssScreenMatch} cssDpr=${gate.cssDprMatch} ` +
+    `avail=${gate.availW}x${gate.availH} colorDepth=${gate.colorDepth} outer=${gate.outerW}x${gate.outerH}`;
+  const wanted = want ? `expected as the source reported "${source}"` : `expected the pinned ${pin?.join('x')} (the source's own screen cannot be compared)`;
+  if (parseScreenInfoArg(launchArgs)) {
+    // The gate's own check already holds the rebuild to the stored args; the source's report is one more condition.
+    return same || !screen ? {} : { screen: { ok: false, detail: `${screen.detail || seen}; ${wanted}` } };
+  }
+  if (!pin) return {};
+  const sized = want ? same : gate.screenW === pin[0] && gate.screenH === pin[1];
+  const fits = gate.outerW > 0 && gate.outerH > 0 && gate.outerW <= gate.screenW && gate.outerH <= gate.screenH;
+  const headlessDefault = gate.screenW === 800 && gate.screenH === 600;
+  // The source stored no --screen-info: the rebuilt process must have none, and every screen switch it did store.
+  const arg = (name) => launchArgs?.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) ?? null;
+  // The scale factor must be the stored one, also "none"; a window size the source did not store is AdsPower's own.
+  const scale = arg('force-device-scale-factor');
+  const args = Boolean(switches) && !switches.screenInfo && (switches.scaleFactor ?? null) === scale &&
+    (arg('window-size') === null || switches.windowSize === arg('window-size'));
+  // Without the source's own values the dpr is still known: the stored scale factor, else 1 (a pinned hidden screen).
+  const dpr = Boolean(want) || Number(gate.dpr) === Number(scale ?? 1);
+  return {
+    screen: { ok: gate.cssScreenMatch === true && gate.cssDprMatch === true && sized && dpr && fits && !headlessDefault, detail: `${seen}; ${wanted}` },
+    launchArgs: {
+      ok: args,
+      detail: `launchArgs on the process: screenInfo=${JSON.stringify(switches?.screenInfo ?? null)} window=${JSON.stringify(switches?.windowSize ?? null)} ` +
+        `scale=${JSON.stringify(switches?.scaleFactor ?? null)} stored=${launchArgs?.join(' ') ?? 'none'} (a source without --screen-info)`,
+    },
+  };
 }
 
 /** AdsPower's replaced SpeechVoices list on macOS has exactly this many entries (reference, measured there). */
@@ -34,6 +104,7 @@ export const GATE_RULES = Object.freeze({
     fullBuild: false, // AdsPower's full version is compared by major only
     hostChipRequired: false,
     storedScreen: false, // the screen comes from screen_resolution
+    rebuiltChecks: null, // checks decided differently on a rebuilt profile: none (unchanged on Windows)
     shownScreenFromHost: false,
     cssDprRequired: false,
     p3Required: false,
@@ -67,7 +138,11 @@ export const GATE_RULES = Object.freeze({
     uaPlatform: 'macOS',
     navigatorPlatform: 'MacIntel',
     uaOsToken: /^Macintosh; Intel Mac OS X /,
-    osVersion: (pv, preset) => pv != null && versionNumber(pv) >= versionNumber(preset?.min_os),
+    // New profile: no older than the chip's first macOS. Rebuilt profile (the preset carries
+    // source_platform_version, from the bundle's measurement): exactly the source's version.
+    osVersion: (pv, preset) => pv != null && (preset?.source_platform_version
+      ? pv === preset.source_platform_version
+      : versionNumber(pv) >= versionNumber(preset?.min_os)),
     renderer: (renderer, preset) => Boolean(renderer && preset?.chip && renderer.includes(`${preset.chip},`)),
     rendererWanted: (preset) => preset?.chip ?? null,
     // The UA is pinned to the kernel's build: userAgentData's full version must be exactly it.
@@ -80,6 +155,7 @@ export const GATE_RULES = Object.freeze({
     // Hidden, the screen is the one the stored --screen-info gives; it must be a screen of the preset's
     // machine. Shown, the window follows the computer.
     storedScreen: true,
+    rebuiltChecks: rebuiltMacChecks,
     // Shown (measured 2026-12-03): the page sees the computer's own screen, the same values as real Chrome there.
     shownScreenFromHost: true,
     screenFromPreset: true,
