@@ -166,6 +166,8 @@ export const GATE_RULES = Object.freeze({
     screenSizeRequired: true,
     launchArgsRequired: true,
     launchSwitches: Object.freeze([['screen-info', 'screenInfo', 'screenInfo'], ['window-size', 'windowSize', 'window']]),
+    // Held to the process only where the profile stores it (profiles made before it have none).
+    storedLaunchSwitches: Object.freeze([['disable-blink-features', 'blinkOff', 'blinkOff']]),
     launchArgsAlways: true,
     windowLimit: (gate) => [gate.screenW, gate.screenH],
     windowFitsWhenHidden: true,

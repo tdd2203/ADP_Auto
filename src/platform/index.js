@@ -24,5 +24,5 @@ export const hostDisplays = impl.hostDisplays;
 
 export { detectHostOs, assertHostOs, HOST_OS_LABEL, HOST_TRAITS } from './host.js';
 export { describeScreen, screenInfoArg, parseScreenInfoArg, parseMacDisplays } from './host-screen.js';
-export { MAC_PRESETS, MAC_CHIP_CAPS, macPresetsForChip, macScreenLaunchArgs, macClientHints, macUserAgent } from './mac-presets.js';
+export { MAC_PRESETS, MAC_CHIP_CAPS, MAC_API_SURFACE_ARG, macPresetsForChip, macScreenLaunchArgs, macClientHints, macUserAgent } from './mac-presets.js';
 export { GATE_RULES, versionNumber } from './gate-rules.js';

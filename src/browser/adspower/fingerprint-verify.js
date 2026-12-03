@@ -222,7 +222,8 @@ export function verifyProfile({
   if (rules.launchArgsRequired && (pin || rules.launchArgsAlways)) {
     // The page alone cannot prove the args are stored (Windows hidden: dpr 1 whatever they are).
     const arg = (name) => launchArgs?.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) ?? null;
-    const rows = rules.launchSwitches.map(([name, key, label]) => ({ label, want: arg(name), got: switches?.[key] ?? null }));
+    const stored = (rules.storedLaunchSwitches ?? []).filter(([name]) => arg(name) !== null);
+    const rows = [...rules.launchSwitches, ...stored].map(([name, key, label]) => ({ label, want: arg(name), got: switches?.[key] ?? null }));
     check('launchArgs', rows.every((r) => r.want !== null && r.got === r.want),
       `launchArgs on the process: ${rows.map((r) => `${r.label}=${j(r.got)}`).join(' ')} stored=${launchArgs?.join(' ') ?? 'none'}`);
   }

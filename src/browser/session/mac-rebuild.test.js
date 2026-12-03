@@ -26,7 +26,7 @@ const LANGS = ['vi-VN', 'vi', 'en-US', 'en'];
 const HINTS = macClientHints(m4max, () => 0);
 const SEEDS = { canvas_id: 11, webgl_image_id: 12, audio_id: 13, client_rects_id: -14 };
 const SWITCHES = { scaleFactor: null, windowSize: arg(ARGS, 'window-size'), screenInfo: arg(ARGS, 'screen-info'),
-  windowPosition: arg(ARGS, 'window-position'), colorProfile: arg(ARGS, 'force-color-profile') };
+  windowPosition: arg(ARGS, 'window-position'), colorProfile: arg(ARGS, 'force-color-profile'), blinkOff: arg(ARGS, 'disable-blink-features') };
 // What AdsPower launches a Mac profile of the new path with: no ScreenSize (screen_resolution 'none').
 const LAUNCH = { langs: LANGS.join(','), screenSize: null, webrtcDisabled: false, webrtcAddress: true, webrtcStun: true, webrtcPolicy: false,
   speechReplaced: false, mediaDevices: false, mediaMask: { audioinput: 0, videoinput: 0, audiooutput: 1 }, macAddress: 'AA-BB-CC-DD-EE-FF', deviceName: 'Mac-TEST', webgpu: 'match' };
@@ -52,7 +52,8 @@ function seen(args) {
   const [w, h] = args ? arg(args, 'window-size').split(',').map(Number) : [780, 500];
   return {
     kernel: BUILD, seeds: SEEDS,
-    switches: args ? { scaleFactor: null, windowSize: arg(args, 'window-size'), screenInfo: arg(args, 'screen-info') } : { scaleFactor: null, windowSize: null },
+    switches: args ? { scaleFactor: null, windowSize: arg(args, 'window-size'), screenInfo: arg(args, 'screen-info'),
+      blinkOff: args.some((a) => a.startsWith('--disable-blink-features=')) ? arg(args, 'disable-blink-features') : undefined } : { scaleFactor: null, windowSize: null },
     probe: { ...measuredSource(), canvas: 'c1' },
     gate: {
       navigatorPlatform: 'MacIntel', uaOsToken: 'Macintosh; Intel Mac OS X 10_15_7', uaFullVersion: BUILD,

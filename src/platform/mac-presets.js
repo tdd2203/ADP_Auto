@@ -107,6 +107,14 @@ export function macPresetsForChip(chip) {
 /** Dock heights (CSS px) drawn for the available area; 0 = the Dock hides itself. */
 export const MAC_DOCK_HEIGHTS = [0, 0, 70, 80];
 
+/**
+ * APIs the AdsPower kernel still shows that real Chrome on this host does not: the ad-auction methods of navigator,
+ * document.browsingTopics and XSLTProcessor (measured 2026-12-03, round 7: absent in Chrome for Testing
+ * 155.0.8059.39 and installed Chrome 158; present on 6 of 6 new profiles; gone with exactly this switch, which left
+ * navigator with the 71 members real 155 has). Branded Chrome 155 was not measured.
+ */
+export const MAC_API_SURFACE_ARG = '--disable-blink-features=AdInterestGroupAPI,Fledge,TopicsAPI,TopicsDocumentAPI,TopicsXHR,XSLT';
+
 /** Every screen above is a Display P3 panel. */
 export const MAC_COLOR_PROFILE_ARG = '--force-color-profile=display-p3-d65';
 
@@ -129,7 +137,7 @@ export function macScreenLaunchArgs(preset, random = Math.random) {
   const y = s.menuBar + even((availH - h) * random());
   const info = [`${s.width * s.dpr}x${s.height * s.dpr}`, `devicePixelRatio=${s.dpr}`, `colorDepth=${s.colorDepth}`,
     `workAreaTop=${s.menuBar * s.dpr}`, ...(dock ? [`workAreaBottom=${dock * s.dpr}`] : []), 'isInternal=1'];
-  return [`--screen-info={${info.join(' ')}}`, `--window-size=${w},${h}`, `--window-position=${x},${y}`, MAC_COLOR_PROFILE_ARG];
+  return [`--screen-info={${info.join(' ')}}`, `--window-size=${w},${h}`, `--window-position=${x},${y}`, MAC_COLOR_PROFILE_ARG, MAC_API_SURFACE_ARG];
 }
 
 // ---- a NEW Mac profile's client hints and User-Agent -------------------------------------------

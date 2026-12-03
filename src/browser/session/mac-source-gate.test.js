@@ -70,7 +70,7 @@ function rebuilt({ version = '15.7.1', page = PAGE, switches = { scaleFactor: nu
 const ads = { getActive: async () => ({ active: false }), getProfile: async () => ({ ip_country: 'vn' }) };
 const gate = (b, m) => gateRebuilt(ads, 'new1', b, { os: 'mac', hostChip: 'Apple M4 Max', measure: async () => m });
 const failing = (r) => r.checks.filter((c) => c.enforced && !c.ok).map((c) => c.id).sort();
-const infoSwitches = { scaleFactor: null, windowSize: arg(ARGS, 'window-size'), screenInfo: arg(ARGS, 'screen-info') };
+const infoSwitches = { scaleFactor: null, windowSize: arg(ARGS, 'window-size'), screenInfo: arg(ARGS, 'screen-info'), blinkOff: arg(ARGS, 'disable-blink-features') };
 
 test('a rebuild must report exactly the source\'s macOS version', async () => {
   // a --screen-info source, so that nothing about hole (b) is involved

@@ -27,7 +27,7 @@
 // those launch args are carried, and screenForRebuild draws them for a Mac bundle that has none.
 import { createHash } from 'node:crypto';
 import { uaDataOf } from '../adspower/fingerprint-verify.js';
-import { HOST_TRAITS, MAC_PRESETS, macScreenLaunchArgs, parseScreenInfoArg } from '../../platform/index.js';
+import { HOST_TRAITS, MAC_PRESETS, MAC_API_SURFACE_ARG, macScreenLaunchArgs, parseScreenInfoArg } from '../../platform/index.js';
 
 /**
  * @param {object|null|undefined} launch   ads.readBrowserProcess(id).launch
@@ -105,7 +105,9 @@ function screenInfoArgs(switches) {
   if (!/^\{[\w= .-]+\}$/.test(switches?.screenInfo ?? '')) return null;
   const rows = [['screen-info', switches.screenInfo, /./], ['window-size', switches.windowSize, /^\d+,\d+$/],
     ['window-position', switches.windowPosition, /^-?\d+,-?\d+$/], ['force-color-profile', switches.colorProfile, /^[\w-]+$/]];
-  return rows.filter(([, v, form]) => form.test(v ?? '')).map(([name, v]) => `--${name}=${v}`);
+  const args = rows.filter(([, v, form]) => form.test(v ?? '')).map(([name, v]) => `--${name}=${v}`);
+  // The one --disable-blink-features a new Mac profile stores; any other value is not ours to carry.
+  return `--disable-blink-features=${switches.blinkOff}` === MAC_API_SURFACE_ARG ? [...args, MAC_API_SURFACE_ARG] : args;
 }
 
 /** The same numbers for the same bundle: the import writes the screen and the gate, run later, expects it. */
@@ -140,7 +142,9 @@ export function screenForRebuild(bundle, os) {
   const [width, height, , , , dpr] = String(measured.screen ?? '').split(' ').map(Number);
   const own = preset.screens.filter((s) => s.width === width && s.height === height && s.dpr === dpr);
   return {
-    launch_args: macScreenLaunchArgs({ ...preset, screens: own.length ? own : preset.screens }, seededRandom(`${bundle.source?.profile_id}|${bundle.exported_at}`)),
+    // Only the screen is drawn: the source stored no API switch, so the rebuild gets none (it shows what the source did).
+    launch_args: macScreenLaunchArgs({ ...preset, screens: own.length ? own : preset.screens }, seededRandom(`${bundle.source?.profile_id}|${bundle.exported_at}`))
+      .filter((a) => a !== MAC_API_SURFACE_ARG),
     screen_resolution: 'none',
     gap: `screen: the bundle stored no screen launch args: ${own.length ? "the source's screen size with a drawn Dock and window" : 'a screen of its chip was drawn (differs from the source)'}`,
   };

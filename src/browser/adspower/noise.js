@@ -66,7 +66,7 @@ export function screenSwitches(commandLine) {
   // The last occurrence, which is the one Chrome takes: AdsPower puts its own --force-color-profile=srgb before the
   // stored one (measured 2026-12-03).
   const last = (name) => [...String(commandLine ?? '').matchAll(new RegExp(`(?:^|\\s)"?--${name}=([^\\s"]+)`, 'g'))].at(-1)?.[1] ?? null;
-  const extra = screenInfo ? Object.entries({ windowPosition: last('window-position'), colorProfile: last('force-color-profile') }).filter(([, v]) => v !== null) : [];
+  const extra = screenInfo ? Object.entries({ windowPosition: last('window-position'), colorProfile: last('force-color-profile'), blinkOff: last('disable-blink-features') }).filter(([, v]) => v !== null) : [];
   return { scaleFactor: value('force-device-scale-factor'), windowSize: value('window-size'), ...(screenInfo ? { screenInfo, ...Object.fromEntries(extra) } : {}) };
 }
 

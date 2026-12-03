@@ -178,3 +178,28 @@ Số thô: `out/score/round-06/REPORT.md`, patch `round6.diff`. Người chấm:
 | Profile mới | 26/26 | 26/26 |
 
 Còn mở sau vòng 6: gốc ghim có hệ số tỉ lệ khác 1 (chỉ giả lập, nhiều khả năng vẫn trượt); cỡ cửa sổ trong gói chưa được so; tiến trình báo mọi switch `null` vẫn qua `launchArgs` khi gốc không lưu cờ; Windows có cùng lỗ (a), chưa sửa vì chưa chạy được trên Windows. Profile thật 15 → 15, `TEST-` còn 0. Code vòng 6 chưa commit.
+
+## Vòng 7: độ chân thực của profile MỚI trên Mac (2026-12-03)
+
+Chủ dự án đặt ưu tiên (2026-12-03): "trước tiên cái tôi quan tâm hơn cả là việc tạo profile thật là chân thực trước đã". Số thô: `out/score/round-07/REPORT.md`, patch `round7.diff`. Bảng 24 mục, tổng trọng số 55, do phiên vòng 7 đặt (chủ dự án chưa duyệt trọng số); người rà soát độc lập Sonnet 5.5 hai lượt; phiên điều phối chạy lại `npm test` 305/305 trên cây làm việc.
+
+| | Trước | Sau |
+|---|---|---|
+| Điểm 6 profile `TEST-` mới so với Chrome thật (CfT 155.0.8059.39, Chrome 158) | 43/55 = 78,2% | 45/55 = 81,8% |
+| Cổng profile mới | 26/26 ở 6/6 | 26/26 ở 6/6 |
+| Thành viên `navigator` (CfT 155: 71) | 84 (đấu giá quảng cáo, `browsingTopics`, `XSLTProcessor`) | 71 |
+| Trang chấm: CreepJS / Pixelscan / BrowserScan / sannysoft | 31% like headless · consistent · 90% · 0 failed | như trước; không cờ nào chỉ có ở profile |
+
+Đã sửa: profile Mac mới lưu thêm cờ `--disable-blink-features=AdInterestGroupAPI,Fledge,TopicsAPI,TopicsDocumentAPI,TopicsXHR,XSLT`; cổng `launchArgs` đòi cờ này khi profile lưu nó.
+
+Còn trượt (10/55), xếp theo mức dễ bị phát hiện:
+
+| # | Mục | Sửa được? |
+|---|---|---|
+| 1 | MacBook không có mic / camera (`enumerateDevices` chỉ `audiooutput`) | không bằng tham số; AdsPower lấy thiết bị của máy chủ. Cắm webcam + mic thật: chưa đo |
+| 2 | Nhiễu canvas phát hiện được; hash canvas / audio không giống máy cùng đời | không sửa: chủ dự án quyết 2026-12-03 "Giữ nhiễu" (tắt nhiễu thì mọi profile cùng hash máy thật) |
+| 3 | Mọi profile một cấu hình (M4 Max, 16 nhân, 32 GB, 2 cỡ màn) | một phần (thêm Mac Studio + màn ngoài); chưa đo màn ngoài |
+| 4 | Ẩn và hiện cửa sổ báo hai màn hình khác nhau | không (`--screen-info` chỉ tác dụng khi ẩn) |
+| 5 | Không profile nào ở macOS 27 | được; cần sửa cả test của phiên UI (`create-preview.test.js`) |
+
+Phần cổng dựng lại làm dở trước khi đổi hướng: `out/score/round-07/rebuild-gate-wip.diff`, chưa rà soát, chưa commit. Chưa đo: Chrome 155 bản thương hiệu; MacBook thật; thanh cảnh báo cờ lạ chưa xem bằng mắt (đo `outer − inner` 87 có và không cờ). Profile thật 15 → 15, `TEST-` còn 0.
