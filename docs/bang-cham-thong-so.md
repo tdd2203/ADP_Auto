@@ -239,3 +239,25 @@ Số thô: `out/score/round-08/REPORT.md` mục 9, `studio.json`, `score-studio.
 | Bản macOS lớn | 26 và 27 | chỉ 27 |
 
 Loại máy chủ đọc từ macOS (`hostFormFactor()` trong `src/platform/macos.js`); máy để bàn chỉ bốc hàng để bàn cùng chip, hàng khác giữ trọng số 0. Cái phải trả: mọi profile Mac mới ở đây là Mac Studio macOS 27 (thanh menu màn ngoài chỉ đo được trên 27). Còn trượt: nhiễu canvas (giữ theo quyết định), hash không như máy cùng đời, đa dạng đội máy, ẩn ≠ hiện (profile 4K không Dock chỉ còn lệch `isExtended` và thanh cuộn). Tỉ lệ màn 60 : 40, bản 27.x 60 : 25 : 15, Dock, cửa sổ đều là suy ra.
+
+## Vòng 9: ẩn / hiện, font của máy, chấm lại độc lập (2026-12-03)
+
+Số thô: `out/score/round-09/REPORT.md`, `fleet.json`, `score.txt`, `regrade/REGRADE.md`, patch `round9.diff`. Người chấm: grader độc lập Sonnet 5.5 của phiên vòng 9 (3 lượt, PASS) và một người chấm lại bảng 24 mục từ JSON thô; phiên điều phối chạy lại `npm test` (559/559 cây làm việc) và thử áp patch lên `HEAD` (`d67c136`).
+
+Chủ dự án (2026-12-03): "cỡ màn hình thích màn hình nào mà chẳng được ?", "hợp lý về thông số màn hình là được mà ?" → Mac Studio khai nhiều cỡ màn, chỉ cần các số nhất quán.
+
+| 8 profile `TEST-` mới | Vòng 8 (chỉ Mac Studio) | Vòng 9 |
+|---|---|---|
+| Cổng ẩn 26/26 / cổng khi hiện 24/24 | 8/8 / – | 8/8 / 8/8 |
+| Cỡ màn | 2 | 5 trong 8 profile (bảng có 6: 2560x1440, 3840x2160 đo trên màn thật; 1920x1080, 3440x1440, 1920x1200, 2560x1080 suy ra) |
+| `isExtended` và thanh cuộn ẩn = hiện | 0/8 | 8/8 |
+| Mọi số đo không cần quyền ẩn = hiện (dòng 23) | 0/8 | 3/8 |
+| Điểm 24 mục | 48/55 | 48/55 (cận trên); 40/55 nếu chỉ tính cái chứng minh được |
+
+Phát hiện:
+1. Font người dùng tự cài `MF Serif Viet` (`~/Library/Fonts`) thấy được ở mọi profile và ở Chrome thật, không cần quyền; AdsPower `fonts` không chặn được (đo 3 cách đặt). Chờ chủ dự án: gỡ / dời font, hoặc chạy AdsPower dưới tài khoản macOS riêng (chưa đo).
+2. Ngôn ngữ hệ thống của máy (`vi-VN`) lộ qua giọng đọc đứng đầu khi ẩn (`Linh`) ở profile khai `en-US`; khi hiện là `Samantha`. Chưa sửa.
+3. Người chấm lại: dòng 16 chỉ chứng minh nước proxy ở 2/8 (`ip_country` AdsPower trả null), dòng 19 chỉ đo 2 profile, dòng 23 là 3/8 chứ không phải 4/8. Trọng số còn chưa ai duyệt; người chấm đề nghị đổi (gộp 20 + 21, bỏ 24, tăng 22 và 4).
+4. Dòng thiếu trong bảng: font tự cài, ngôn ngữ máy qua giọng đọc, tên màn thật giống nhau ở mọi profile (sau quyền `window-management`), `isExtended` true ở cả 8, gamut khi hiện.
+
+Không nhận: màn dpr 2 (Studio Display 5K…), chưa có số đo thanh menu. Code vòng 9 chưa commit.

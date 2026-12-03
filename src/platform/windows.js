@@ -68,6 +68,11 @@ export function kernelBuild() {
   return null;
 }
 
+/** The monitor layout a new profile declares: a macOS feature (mac-presets.js). Not read on Windows. */
+export function hostMonitors() {
+  return null;
+}
+
 /** Not used on Windows: its gate compares a shown window with the pinned screen. */
 export function hostDisplays() {
   return null;

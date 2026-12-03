@@ -4,7 +4,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseMacDisplays } from './host-screen.js';
+import { parseMacDisplays, parseMacMonitors } from './host-screen.js';
 import { macFormOf } from './mac-presets.js';
 
 export const name = 'macos';
@@ -69,6 +69,31 @@ export function hostFormFactor() {
 /** This Mac's displays (logical size, dpr), read each time: monitors can be plugged in or out. */
 export function hostDisplays() {
   return parseMacDisplays(JSON.parse(execFileSync('/usr/sbin/system_profiler', ['SPDisplaysDataType', '-json'], { encoding: 'utf8', timeout: 30_000 })));
+}
+
+// AppKit settles the scroller style (which depends on the pointing devices) only when it was asked once and its run
+// loop ran then: the first answer on a Mac with a mouse, where Chrome shows 15 px scrollbars, is "overlay" (1), the
+// one after the run loop "legacy" (0). Without the first question the answer stayed "overlay" (2026-12-03).
+const MONITORS_SCRIPT = `ObjC.import('AppKit');
+$.NSScroller.preferredScrollerStyle;
+$.NSApplication.sharedApplication;
+$.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(1));
+const r = (f) => [f.origin.x, f.origin.y, f.size.width, f.size.height];
+const list = $.NSScreen.screens;
+const screens = [];
+for (let i = 0; i < list.count; i++) {
+  const s = list.objectAtIndex(i);
+  screens.push({ frame: r(s.frame), visible: r(s.visibleFrame), scale: s.backingScaleFactor, depth: Number($.NSBitsPerPixelFromDepth(s.depth)), p3: Boolean(s.canRepresentDisplayGamut($.NSDisplayGamutP3)), name: ObjC.unwrap(s.localizedName) });
+}
+JSON.stringify({ screens, separateSpaces: Boolean($.NSScreen.screensHaveSeparateSpaces), scrollerStyle: Number($.NSScroller.preferredScrollerStyle) });`;
+
+/**
+ * This Mac's monitors (position, size, reserved areas, gamut) and its scrollbar style, read each time. Measured on
+ * 1x external monitors only. Throws when AppKit cannot be read (no window server).
+ */
+export function hostMonitors() {
+  const out = execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', MONITORS_SCRIPT], { encoding: 'utf8', timeout: 30_000 });
+  return parseMacMonitors(JSON.parse(out));
 }
 
 /**

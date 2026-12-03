@@ -27,7 +27,7 @@
 // those launch args are carried, and screenForRebuild draws them for a Mac bundle that has none.
 import { createHash } from 'node:crypto';
 import { uaDataOf } from '../adspower/fingerprint-verify.js';
-import { HOST_TRAITS, MAC_PRESETS, MAC_API_SURFACE_ARG, macScreenLaunchArgs, parseScreenInfoArg } from '../../platform/index.js';
+import { HOST_TRAITS, MAC_PRESETS, MAC_API_SURFACE_ARG, MAC_SCROLLBAR_ARG, macScreenLaunchArgs, parseScreenInfoArg } from '../../platform/index.js';
 
 /**
  * @param {object|null|undefined} launch   ads.readBrowserProcess(id).launch
@@ -102,12 +102,19 @@ export function settingsFromLaunch(launch, switches = null) {
 
 /** The stored launch args of a --screen-info profile, in the order the new-profile path writes them; null without one. */
 function screenInfoArgs(switches) {
-  if (!/^\{[\w= .-]+\}$/.test(switches?.screenInfo ?? '')) return null;
+  // One {...} per screen; a monitor name stands quoted and may hold more characters than the numbers do.
+  if (!/^(?:\{(?:[\w= ,.-]|label='[^'{}"\\]*')+\})+$/.test(switches?.screenInfo ?? '')) return null;
   const rows = [['screen-info', switches.screenInfo, /./], ['window-size', switches.windowSize, /^\d+,\d+$/],
     ['window-position', switches.windowPosition, /^-?\d+,-?\d+$/], ['force-color-profile', switches.colorProfile, /^[\w-]+$/]];
   const args = rows.filter(([, v, form]) => form.test(v ?? '')).map(([name, v]) => `--${name}=${v}`);
   // The one --disable-blink-features a new Mac profile stores; any other value is not ours to carry.
-  return `--disable-blink-features=${switches.blinkOff}` === MAC_API_SURFACE_ARG ? [...args, MAC_API_SURFACE_ARG] : args;
+  if (`--disable-blink-features=${switches.blinkOff}` === MAC_API_SURFACE_ARG) args.push(MAC_API_SURFACE_ARG);
+  // Likewise the one --blink-settings (scrollbars in a hidden browser).
+  if (`--blink-settings=${switches.blinkSettings}` === MAC_SCROLLBAR_ARG) args.push(MAC_SCROLLBAR_ARG);
+  // The UI language: only from a hidden process (it has --lang), where it can only be a stored one; AdsPower itself
+  // passes -AppleLanguages to a shown window.
+  if (switches.lang && switches.appleLanguages === `(${switches.lang})`) args.push('-AppleLanguages', switches.appleLanguages);
+  return args;
 }
 
 /** The same numbers for the same bundle: the import writes the screen and the gate, run later, expects it. */

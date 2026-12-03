@@ -118,6 +118,7 @@ export const GATE_RULES = Object.freeze({
     // [launch argument, key in readBrowserProcess().switches, label in the gate's message]
     launchSwitches: Object.freeze([['force-device-scale-factor', 'scaleFactor', 'scale'], ['window-size', 'windowSize', 'window']]),
     launchArgsAlways: false,
+    hostLayoutRequired: false,
     windowLimit: (gate) => [gate.availW, gate.availH], // not under the taskbar
     windowFitsWhenHidden: true,
     menuBarWhenShown: false,
@@ -167,8 +168,10 @@ export const GATE_RULES = Object.freeze({
     launchArgsRequired: true,
     launchSwitches: Object.freeze([['screen-info', 'screenInfo', 'screenInfo'], ['window-size', 'windowSize', 'window']]),
     // Held to the process only where the profile stores it (profiles made before it have none).
-    storedLaunchSwitches: Object.freeze([['disable-blink-features', 'blinkOff', 'blinkOff']]),
+    storedLaunchSwitches: Object.freeze([['disable-blink-features', 'blinkOff', 'blinkOff'], ['blink-settings', 'blinkSettings', 'blinkSettings']]),
     launchArgsAlways: true,
+    // A desktop Mac's new profile declares the computer's own monitors, and a hidden one shows what a shown one does.
+    hostLayoutRequired: true,
     windowLimit: (gate) => [gate.screenW, gate.screenH],
     windowFitsWhenHidden: true,
     menuBarWhenShown: true,

@@ -70,18 +70,94 @@ export function parseMacDisplays(json) {
 }
 
 /**
- * The screen a launch-argument list gives a hidden browser (--screen-info, physical pixels), in CSS pixels.
- * null without the switch or when it cannot be read.
+ * Every screen of a --screen-info switch (one {...} per screen, the first is the primary; an optional "x,y " origin in
+ * front of the size), in CSS pixels. null without the switch or when a block cannot be read.
+ * @returns {{x:number, y:number, width:number, height:number, dpr:number, colorDepth:number|null,
+ *   top:number, bottom:number, left:number, right:number, label:string}[]|null}  top ... right: the area the system reserves
+ */
+export function parseScreenLayout(args) {
+  const all = /^--screen-info=((?:\{[^{}]*\})+)$/.exec(args?.find((a) => a.startsWith('--screen-info=')) ?? '')?.[1];
+  if (!all) return null;
+  const screens = [...all.matchAll(/\{([^{}]*)\}/g)].map(([, body]) => {
+    const size = /^\s*(?:(-?\d+),(-?\d+)\s+)?(\d+)x(\d+)/.exec(body);
+    if (!size) return null;
+    const value = (name) => Number(new RegExp(`(?:^|\\s)${name}=([\\d.]+)`).exec(body)?.[1] ?? NaN);
+    const dpr = value('devicePixelRatio') || 1;
+    const area = (name) => (value(name) || 0) / dpr;
+    return {
+      x: Number(size[1] ?? 0) / dpr, y: Number(size[2] ?? 0) / dpr, width: Number(size[3]) / dpr, height: Number(size[4]) / dpr, dpr,
+      colorDepth: value('colorDepth') || null,
+      top: area('workAreaTop'), bottom: area('workAreaBottom'), left: area('workAreaLeft'), right: area('workAreaRight'),
+      label: /(?:^|\s)label='([^']*)'/.exec(body)?.[1] ?? '',
+    };
+  });
+  return screens.every(Boolean) ? screens : null;
+}
+
+/** --window-position of a launch-argument list as [x, y]; [NaN, NaN] without one. */
+const windowPosition = (args) => (/^--window-position=(-?\d+),(-?\d+)$/.exec(args.find((a) => a.startsWith('--window-position=')) ?? '') ?? []).slice(1).map(Number);
+
+/** The screen of `layout` that holds the window of these launch args; the first (primary) without a position. */
+function windowScreen(layout, args) {
+  const [x, y] = windowPosition(args);
+  return layout.find((s) => x >= s.x && x < s.x + s.width && y >= s.y && y < s.y + s.height) ?? layout[0];
+}
+
+/**
+ * What a page reads of the window's screen among several: the number of screens, and where its available area starts
+ * and how wide it is. null like parseScreenInfoArg.
+ * @returns {{screens:number, availLeft:number, availWidth:number}|null}
+ */
+export function parseScreenPlace(args) {
+  const layout = parseScreenLayout(args);
+  if (!layout) return null;
+  const s = windowScreen(layout, args);
+  return { screens: layout.length, availLeft: s.x + s.left, availWidth: s.width - s.left - s.right };
+}
+
+/**
+ * The screen a launch-argument list gives a hidden browser's window (--screen-info, physical pixels), in CSS pixels:
+ * of several screens the one that holds --window-position, else the first. availTop is the position among all screens,
+ * as screen.availTop reports it (measured 2026-12-03, three screens). null without the switch or when it cannot be read.
  * @returns {{width:number, height:number, dpr:number, colorDepth:number|null, availTop:number, availHeight:number}|null}
  */
 export function parseScreenInfoArg(args) {
-  const body = /^--screen-info=\{([^}]*)\}$/.exec(args?.find((a) => a.startsWith('--screen-info=')) ?? '')?.[1];
-  const size = body && /^\s*(\d+)x(\d+)/.exec(body);
-  if (!size) return null;
-  const value = (name) => Number(new RegExp(`(?:^|\\s)${name}=([\\d.]+)`).exec(body)?.[1] ?? NaN);
-  const dpr = value('devicePixelRatio') || 1;
-  const top = (value('workAreaTop') || 0) / dpr;
-  const bottom = (value('workAreaBottom') || 0) / dpr;
-  const height = Number(size[2]) / dpr;
-  return { width: Number(size[1]) / dpr, height, dpr, colorDepth: value('colorDepth') || null, availTop: top, availHeight: height - top - bottom };
+  const layout = parseScreenLayout(args);
+  if (!layout) return null;
+  const s = windowScreen(layout, args);
+  return { width: s.width, height: s.height, dpr: s.dpr, colorDepth: s.colorDepth, availTop: s.y + s.top, availHeight: s.height - s.top - s.bottom };
+}
+
+/**
+ * This Mac's monitors as a browser reports them, from what AppKit gave (macos.js hostMonitors). AppKit counts y upwards
+ * from the primary screen's bottom edge; a browser counts downwards from its top edge. With "Displays have separate
+ * Spaces" every screen has the menu bar, but AppKit takes it out of the visible area of the active one only: the
+ * primary's menu bar is applied to all (measured on three monitors, 2026-12-03: the values installed Chrome 158 reports).
+ * Pure.
+ * @param {{screens:{frame:number[], visible:number[], scale:number, depth:number, p3:boolean, name?:string}[], separateSpaces:boolean,
+ *   scrollerStyle:number}} raw  frame, visible: [x, y, width, height]; the first screen is the primary one
+ * @returns {{monitors:{x:number, y:number, width:number, height:number, dpr:number, colorDepth:number, p3:boolean, label:string,
+ *   top:number, bottom:number, left:number, right:number}[], classicScrollbars:boolean}}
+ */
+export function parseMacMonitors(raw) {
+  const list = raw?.screens ?? [];
+  const good = (r) => Array.isArray(r) && r.length === 4 && r.every(Number.isFinite) && r[2] > 0 && r[3] > 0;
+  if (!list.length || !list.every((s) => good(s.frame) && good(s.visible) && s.scale > 0 && s.depth > 0) || ![0, 1].includes(raw.scrollerStyle)) {
+    throw new Error(`host monitors: unreadable values ${JSON.stringify(raw)}`);
+  }
+  const height = list[0].frame[3];
+  const topOf = ({ frame: f, visible: v }) => (f[1] + f[3]) - (v[1] + v[3]);
+  const monitors = list.map((s) => {
+    const { frame: f, visible: v } = s;
+    return {
+      x: f[0], y: height - (f[1] + f[3]), width: f[2], height: f[3], dpr: s.scale, colorDepth: s.depth, p3: Boolean(s.p3),
+      // The monitor's name, which a page reads with the window-management permission; without the characters that
+      // would end it inside --screen-info.
+      label: String(s.name ?? '').replace(/['{}"\\]/g, '').trim(),
+      top: raw.separateSpaces ? Math.max(topOf(s), topOf(list[0])) : topOf(s),
+      bottom: v[1] - f[1], left: v[0] - f[0], right: (f[0] + f[2]) - (v[0] + v[2]),
+    };
+  });
+  // NSScrollerStyleLegacy = 0: scrollbars that take room, always shown (a mouse is attached, or chosen so).
+  return { monitors, classicScrollbars: raw.scrollerStyle === 0 };
 }

@@ -20,7 +20,7 @@ import { presetsForOs, screenLaunchArgs } from './hardware-presets.js';
 import { chooseMachine, machineLedgerFile, readMachineLedger, appendMachineLedger } from './machine-draw.js';
 import { newProfileFingerprint } from './new-profile-defaults.js';
 import { newProfileVersions, parseResolution } from './fingerprint-verify.js';
-import { detectHostOs, assertHostOs, HOST_TRAITS, kernelBuild, macScreenLaunchArgs, macClientHints, macUserAgent } from '../../platform/index.js';
+import { detectHostOs, assertHostOs, HOST_TRAITS, kernelBuild, macScreenLaunchArgs, macClientHints, macUserAgent, hostMonitors, macHostLayoutPreset, macUiLanguageArgs } from '../../platform/index.js';
 
 export { AdsCliError, KernelVersionError };
 export { clientHintsFromUaData, CLIENT_HINT_FIELDS, REQUIRED_CLIENT_HINTS } from './client-hints.js';
@@ -91,6 +91,9 @@ export class AdsPower {
     // This computer's GPU chip and form factor for the draw of a new profile (default: measured; tests replace them).
     this.hostChip = options.hostChip;
     this.hostForm = options.hostForm;
+    // Reads this computer's monitor layout for a new desktop Mac profile; null = none. Default: this computer's, but
+    // none when hostChip, hostForm or createProfile's os describe another computer.
+    this.hostMonitors = options.hostMonitors;
     this.schedule = createLimiter(this.cfg);
   }
 
@@ -311,11 +314,18 @@ export class AdsPower {
       // Called where the profile is about to be created: under the lock, so the draw sees every earlier one.
       planMachine = () => {
         const history = traits.ratioDraw ? readMachineLedger(machineLedgerFile(this.cfg.kernelLedgerFile)) : null;
-        const { preset, record } = chooseMachine({ pool: presetsForOs(hostOs, { hostChip: this.hostChip, hostForm: this.hostForm }), forced: options.preset, fp: own, history });
+        // A desktop Mac declares the monitors it has (read now: they can be plugged in or out).
+        const described = options.os || this.hostChip !== undefined || this.hostForm !== undefined;
+        const monitors = this.hostMonitors !== undefined ? this.hostMonitors : described ? null : hostMonitors;
+        const layout = traits.screen === 'screen-info' && (own.screen_resolution ?? 'none') === 'none' ? monitors?.() ?? null : null;
+        const here = (preset) => (preset ? macHostLayoutPreset(preset, layout) : preset);
+        const { preset, record } = chooseMachine({ pool: presetsForOs(hostOs, { hostChip: this.hostChip, hostForm: this.hostForm }).map(here), forced: here(options.preset), fp: own, history });
         fp = newProfileFingerprint(own, preset, hostOs);
         let launchArgs = null;
         if (traits.screen === 'pinned' && parseResolution(fp.screen_resolution)) launchArgs = screenLaunchArgs(fp.screen_resolution);
         else if (traits.screen === 'screen-info' && fp.screen_resolution === 'none') launchArgs = macScreenLaunchArgs(preset);
+        // A Mac profile's stored screen args also carry the UI language a shown window gets (hidden = shown).
+        if (traits.screen === 'screen-info' && launchArgs) launchArgs = [...launchArgs, ...macUiLanguageArgs(languages[0])];
         let clientHints = null;
         if (traits.clientHints) {
           // The CLI drops fingerprint_config.client_hints: written with the direct update after create.

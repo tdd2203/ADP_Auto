@@ -162,7 +162,8 @@ export async function gateRebuilt(ads, profileId, bundle, { os, measure = measur
     // Read after the open: that is when AdsPower learns the exit country.
     const profile = await ads.getProfile(profileId).catch(() => null);
     const expected = expectedOfBundle(bundle, { os: host, country: profile?.ip_country || null });
-    const result = judge({ os: host, measured, headless: true, ...(hostChip ? { hostChip } : {}), ...expected });
+    // hostLayout null: a rebuild is held to what its source stored, not to what a new profile of this computer declares.
+    const result = judge({ os: host, measured, headless: true, hostLayout: null, ...(hostChip ? { hostChip } : {}), ...expected });
     const judged = againstSource(result.checks, { bundle, measured, expected, os: host });
     const checks = rows(judged, excused(bundle, measured ?? {}, host));
     const enforced = checks.filter((c) => c.enforced);

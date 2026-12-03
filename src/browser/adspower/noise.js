@@ -60,13 +60,15 @@ function mainProcessCommandLine(profileId) {
 export function screenSwitches(commandLine) {
   const value = (name) => new RegExp(`(?:^|\\s)"?--${name}=([^\\s"]+)`).exec(String(commandLine ?? ''))?.[1] ?? null;
   // --screen-info holds spaces inside braces; only reported when present.
-  const screenInfo = /(?:^|\s)"?--screen-info=(\{[^}]*\})/.exec(String(commandLine ?? ''))?.[1];
+  const screenInfo = /(?:^|\s)"?--screen-info=((?:\{[^}]*\})+)/.exec(String(commandLine ?? ''))?.[1];
   // With --screen-info (a Mac profile's stored screen) the other two switches stored with it are reported too:
   // a rebuild carries all four. Elsewhere they stay out.
   // The last occurrence, which is the one Chrome takes: AdsPower puts its own --force-color-profile=srgb before the
   // stored one (measured 2026-12-03).
   const last = (name) => [...String(commandLine ?? '').matchAll(new RegExp(`(?:^|\\s)"?--${name}=([^\\s"]+)`, 'g'))].at(-1)?.[1] ?? null;
-  const extra = screenInfo ? Object.entries({ windowPosition: last('window-position'), colorProfile: last('force-color-profile'), blinkOff: last('disable-blink-features') }).filter(([, v]) => v !== null) : [];
+  const extra = screenInfo ? Object.entries({ windowPosition: last('window-position'), colorProfile: last('force-color-profile'), blinkOff: last('disable-blink-features'), blinkSettings: last('blink-settings'), lang: last('lang'),
+    // One dash and the value as its own argument.
+    appleLanguages: [...String(commandLine ?? '').matchAll(/(?:^|\s)-AppleLanguages (\([A-Za-z0-9-]+\))/g)].at(-1)?.[1] ?? null }).filter(([, v]) => v !== null) : [];
   return { scaleFactor: value('force-device-scale-factor'), windowSize: value('window-size'), ...(screenInfo ? { screenInfo, ...Object.fromEntries(extra) } : {}) };
 }
 

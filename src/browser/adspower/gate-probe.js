@@ -78,6 +78,15 @@ async function gateProbe() {
   out.availH = screen.availHeight;
   out.availTop = screen.availTop ?? null;
   out.availLeft = screen.availLeft ?? null;
+  out.isExtended = screen.isExtended ?? null;
+  out.scrollbar = (() => {
+    const box = document.createElement('div');
+    box.style.cssText = 'width:100px;height:100px;overflow:scroll';
+    (document.body || document.documentElement).appendChild(box);
+    const width = box.offsetWidth - box.clientWidth;
+    box.remove();
+    return width;
+  })();
   out.outerW = outerWidth;
   out.outerH = outerHeight;
   out.dpr = devicePixelRatio;

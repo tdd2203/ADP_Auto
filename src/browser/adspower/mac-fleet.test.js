@@ -20,7 +20,7 @@ const hostPool = presetsForOs('mac', { hostChip: 'Apple M4 Max', hostForm: 'desk
 const bothPool = presetsForOs('mac', { hostChip: 'Apple M4 Max', hostForm: null });
 const drawable = (pool) => pool.filter((p) => p.weight > 0).map((p) => p.key);
 const seeded = (seed) => { let n = seed; return () => { n = (n * 1103515245 + 12345) % 2147483648; return n / 2147483648; }; };
-const screenOf = (preset, width) => ({ ...preset, screens: preset.screens.filter((s) => s.width === width) });
+const screenOf = (preset, width, height) => ({ ...preset, screens: preset.screens.filter((s) => s.width === width && (!height || s.height === height)) });
 
 test('macOS 27: every preset can report it, and every listed system has a released version the machine shipped with', () => {
   for (const p of MAC_PRESETS) {
@@ -48,7 +48,7 @@ test('a desktop host draws only the Mac Studio; the MacBook stays in the table w
   assert.deepEqual([studio.hardware_concurrency, studio.device_memory, studio.form], ['16', '32', 'desktop']);
   assert.equal(studio.webgl_config.unmasked_renderer, laptop.webgl_config.unmasked_renderer);
   assert.deepEqual(studio.ua_system_version, ['Mac OS X 27'], 'its menu bar was measured on 27 only');
-  assert.deepEqual(studio.screens.map((s) => [s.width, s.height, s.dpr, s.menuBar, s.colorDepth, s.p3]),
+  assert.deepEqual(studio.screens.filter((s) => s.measured).map((s) => [s.width, s.height, s.dpr, s.menuBar, s.colorDepth, s.p3]),
     [[3840, 2160, 1, 30, 24, true], [2560, 1440, 1, 30, 24, false]]);
 });
 
@@ -56,7 +56,7 @@ test('a Mac Studio screen: dpr 1, external, menu bar 30, a listed Dock, the moni
   for (const screen of studio.screens) {
     const docks = new Set();
     for (let seed = 1; seed <= 60; seed++) {
-      const args = macScreenLaunchArgs(screenOf(studio, screen.width), seeded(seed));
+      const args = macScreenLaunchArgs(screenOf(studio, screen.width, screen.height), seeded(seed));
       const s = parseScreenInfoArg(args);
       assert.deepEqual([s.width, s.height, s.dpr, s.availTop, s.colorDepth], [screen.width, screen.height, 1, 30, 24]);
       assert.match(args[0], /isInternal=0\}$/);
@@ -110,7 +110,8 @@ test('ratio draw: lines of another table do not count; a forced machine is count
 });
 
 test('Mac Studio fleet: screen and 27.x build each follow their shares, so it cannot collapse to one value', () => {
-  assert.deepEqual(studio.screens.map((s) => s.share), [60, 40]);
+  const SCREEN_SHARES = Object.fromEntries(studio.screens.map((s) => [`${s.width}x${s.height}`, s.share]));
+  assert.deepEqual(SCREEN_SHARES, { '3840x2160': 25, '2560x1440': 30, '1920x1080': 25, '3440x1440': 10, '1920x1200': 5, '2560x1080': 5 });
   assert.deepEqual({ ...MAC_BUILD_WEIGHTS['Mac OS X 27'] }, { '27.0.1': 15, '27.2.0': 25, '27.2.1': 60 });
   for (const seed of [3, 11, 4242]) {
     const random = seeded(seed);
@@ -122,14 +123,16 @@ test('Mac Studio fleet: screen and 27.x build each follow their shares, so it ca
       assert.deepEqual(preset.platform_versions, [record.build]);
       assert.equal(macClientHints(preset, random).platform_version, record.build);
       history.push(record);
-      for (const [field, shares] of [['screen', { '3840x2160': 60, '2560x1440': 40 }], ['build', MAC_BUILD_WEIGHTS['Mac OS X 27']]]) {
+      for (const [field, shares] of [['screen', SCREEN_SHARES], ['build', MAC_BUILD_WEIGHTS['Mac OS X 27']]]) {
         for (const [value, share] of Object.entries(shares)) {
           const got = history.filter((e) => e[field] === value).length;
-          assert.ok(Math.abs(got - (n * share) / 100) < 1.5, `seed ${seed} n ${n} ${value}: ${got}`);
+          // The ratio draw keeps two values within about 1.5 profiles of their shares; six screens within 2.5.
+          assert.ok(Math.abs(got - (n * share) / 100) < (field === 'screen' ? 2.5 : 1.5), `seed ${seed} n ${n} ${value}: ${got}`);
         }
       }
     }
-    assert.equal(history.filter((e) => e.screen === '3840x2160').length, 60);
+    assert.ok(Math.abs(history.filter((e) => e.screen === '2560x1440').length - 30) <= 2);
+    assert.equal(new Set(history.map((e) => e.screen)).size, 6);
     assert.equal(history.filter((e) => e.build === '27.2.1').length, 60);
   }
 });
@@ -176,7 +179,7 @@ test('createProfile on a Mac records the draw next to the kernel ledger; a TEST 
       const made = await drawn.createProfile({ name: `shop-${i}`, proxyid: '1' }, { os: 'mac', country: 'VN' });
       assert.equal(made.hardware_preset, studio.key, 'a desktop host never creates a MacBook');
     }
-    assert.equal(new Set(readMachineLedger(machineLedgerFile(drawn.cfg.kernelLedgerFile)).map((e) => e.screen)).size, 2, 'four profiles, both monitors');
+    assert.ok(new Set(readMachineLedger(machineLedgerFile(drawn.cfg.kernelLedgerFile)).map((e) => e.screen)).size >= 3, 'four profiles, not one or two screens');
     const ads = new FakeAds();
     const file = machineLedgerFile(ads.cfg.kernelLedgerFile);
     assert.equal(path.basename(file), 'kernel-ledger.machines.jsonl');
@@ -217,7 +220,7 @@ const failed = (input) => verifyProfile(input).checks.filter((c) => c.enforced &
 
 test('mac gate: a Mac Studio passes with its monitor gamut and fails with the other one', () => {
   for (const screen of studio.screens) {
-    const args = macScreenLaunchArgs(screenOf(studio, screen.width), () => 0.5);
+    const args = macScreenLaunchArgs(screenOf(studio, screen.width, screen.height), () => 0.5);
     assert.deepEqual(failed(observed(studio, args, { p3: screen.p3 })), []);
     assert.deepEqual(failed(observed(studio, args, { p3: !screen.p3 })), ['screen']);
   }
@@ -227,7 +230,7 @@ test('mac gate: a Mac Studio passes with its monitor gamut and fails with the ot
 });
 
 test('mac gate: a rebuild screen carries no gamut, so the stored colour profile decides', () => {
-  const args = macScreenLaunchArgs(screenOf(studio, 2560), () => 0.5);
+  const args = macScreenLaunchArgs(screenOf(studio, 2560, 1440), () => 0.5);
   const rebuilt = { ...studio, screens: [parseScreenInfoArg(args)] };
   assert.deepEqual(failed(observed(rebuilt, args, { p3: false })), []);
   assert.deepEqual(failed(observed(rebuilt, args, { p3: true })), ['screen']);

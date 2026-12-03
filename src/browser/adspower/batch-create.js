@@ -17,7 +17,7 @@ import { connectCdp, evaluateInNewTab } from './cdp.js';
 import { FINGERPRINT_PROBE } from './fingerprint-probe.js';
 import { GATE_PROBE } from './gate-probe.js';
 import { verifyProfile, identityOf, addSeen } from './fingerprint-verify.js';
-import { screenInfoArg, HOST_TRAITS, GATE_RULES, hostGpuChip, hostDisplays as readHostDisplays } from '../../platform/index.js';
+import { screenInfoArg, HOST_TRAITS, GATE_RULES, hostGpuChip, hostDisplays as readHostDisplays, hostMonitors as readHostMonitors } from '../../platform/index.js';
 
 export const NOISE_MODES = ['batch', 'clean'];
 
@@ -249,6 +249,16 @@ function displaysOfHost(os, headless) {
   }
 }
 
+/** This computer's monitor layout where a new profile of this machine must declare it; null when not needed. */
+function layoutOfHost(os, preset) {
+  if (!GATE_RULES[os]?.hostLayoutRequired || preset?.form !== 'desktop') return null;
+  try {
+    return readHostMonitors();
+  } catch (err) {
+    return { unreadable: String(err.message).split('\n')[0].slice(0, 120) };
+  }
+}
+
 /**
  * Run the gate for one measured profile.
  * @param {object} args { os, measured (measureProfile), created (createProfile's result), preset,
@@ -256,10 +266,13 @@ function displaysOfHost(os, headless) {
  *        the host's rules compare it) }
  * @returns verifyProfile's result plus the profile's identity
  */
-export function judge({ os, measured, created, preset, allowedVersions, seen, headless, noise, hostScreen, hostChip = chipOfHost(os), hostDisplays = displaysOfHost(os, headless) }) {
+export function judge(args) {
+  const { os, measured, created, preset, allowedVersions, seen, headless, noise, hostScreen, hostChip = chipOfHost(os), hostDisplays = displaysOfHost(os, headless) } = args;
+  // Default: this computer's, but none when the caller describes another computer by its chip.
+  const hostLayout = args.hostLayout !== undefined ? args.hostLayout : args.hostChip === undefined ? layoutOfHost(os, preset) : null;
   const { probe, gate, kernel, seeds, switches } = measured ?? {};
   const result = verifyProfile({
-    os, probe, gate, kernel, seeds, switches, preset, allowedVersions, seen, headless, noise, hostScreen, hostChip, hostDisplays,
+    os, probe, gate, kernel, seeds, switches, preset, allowedVersions, seen, headless, noise, hostScreen, hostChip, hostDisplays, hostLayout,
     chromeVersion: created?.chrome_version, languages: created?.languages, country: created?.country,
     screenResolution: created?.screen_resolution, launchArgs: created?.launch_args,
   });
