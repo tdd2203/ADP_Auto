@@ -301,3 +301,24 @@ Số thô: `out/score/round-11/REPORT.md`, `gate50.json`, patch `round11.diff`. 
 Nguyên nhân: AdsPower nở danh sách khai (thêm `en-GB` khi có `en-AU/CA/IN/PH` mà thiếu `en-GB`; thêm `en-US` ở vài danh sách); Chrome 158 thật đặt cùng danh sách thì giữ nguyên 21/21. Sửa: đổi 12 vị trí của bảng sang danh sách AdsPower giữ nguyên và trùng mặc định Chrome thật của Mac nước đó (AU, IN → `en-GB,en-US,en`; CA, PH → `en-US,en`) hoặc mặc định cộng một ngôn ngữ người dùng thêm. Cổng không nới.
 
 Còn mở: giọng mặc định AU / IN; chuỗi `Intl` locale của `fr-FR`, `de-DE`, `es-ES`, `it-IT`; `navigator.language` của CA / PH / IN / AU không còn mang mã nước. Chưa chạy: cửa sổ hiện cho các danh sách mới; proxy ngoài VN (50 danh sách đều đo qua proxy thử VN); trang chấm bên ngoài. Profile thật 17 → 17 (dashboard đã tạo thêm trước vòng này), `TEST-` còn 0. Code vòng 11 chưa commit.
+
+## Vòng 12: profile mới nhìn từ mạng, và giá trị lấy từ máy chủ (2026-12-04)
+
+Số thô: `out/score/round-12/REPORT.md`. Người chấm: agent độc lập Sonnet 5.5 của phiên vòng 12 (lượt 1 FAIL 26/33, lượt 2 PASS 14/15, lượt 3 PASS 6/6). Chỉ chạy ẩn. Không sửa code: `round12.diff` rỗng. Đối chứng: Chrome for Testing 155.0.8059.39 (chủ dự án cho tải lại, "Có, cho tải") và Chrome 158 đã cài (chủ dự án: "có thể đối chứng cả 158"), cùng proxy thử.
+
+| | Kết quả |
+|---|---|
+| TLS ClientHello (JA3 / JA4, cipher, nhóm có khóa hậu lượng tử, extension), HTTP/2 SETTINGS, thứ tự header, `sec-ch-ua*` | profile = Chrome 158 ở 16/16 profile; hai bản Chrome thật khác nhau ở 3 chỗ, profile theo 158 |
+| Cổng thật, ẩn, hai lượt 8 profile | 8/8 và 8/8 đạt 26/26 |
+| 206 số đọc không cần quyền | 196 giống nhau ở cả 8 profile; so với Chrome 158 trên máy này khác 2 |
+
+Chỗ còn lệch hoặc nối các profile với máy này:
+1. **Dấu TCP là của máy chủ proxy**, trình duyệt không đổi được; ba proxy thử cho cùng một dấu. Chưa đo proxy thật nào.
+2. Font tự cài `MF Serif Viet` (như vòng 9): chờ chủ dự án gỡ.
+3. Tên màn hình thật (`XG2730D-4K`, `ARZOPA`) giống nhau ở 8/8 profile, chỉ đọc được sau quyền `window-management`.
+4. Sáng / tối theo máy: mọi profile đổi cùng lúc với máy. Có cờ ghim được; chờ chủ dự án quyết.
+5. `LanguageDetector.availability()` = `unavailable` ở 16/16 profile, hai Chrome thật trả `downloadable`: dấu riêng của nhân AdsPower, chưa tìm ra nguyên nhân.
+6. Nhãn thiết bị âm thanh rỗng sau khi cấp quyền mic (Chrome thật có nhãn): chưa tìm nguyên nhân.
+7. AdsPower mở profile với `--proxy-bypass-list` gồm ba tên miền của AdsPower: các tên đó đi thẳng từ IP máy (đọc tham số, chưa đo lưu lượng).
+
+Số profile: vòng 12 đếm 16 profile thật ở mọi lượt (vòng 11 ghi 17); vòng 12 không đụng profile thật; vì sao còn 16 chưa điều tra. Script `clean.mjs` / profile `TEST-auto…` mà phiên API thấy không phải của vòng 12.
