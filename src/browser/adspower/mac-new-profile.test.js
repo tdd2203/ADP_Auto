@@ -35,20 +35,21 @@ test('macUserAgent carries the full build and refuses anything shorter', () => {
 });
 
 // ---- 2. screen --------------------------------------------------------------------------------------
-test('macScreenLaunchArgs: a screen of the preset at dpr 2, menu bar reserved, window inside the available area', () => {
+test('macScreenLaunchArgs: a screen of the preset at its dpr, menu bar reserved, window inside the available area', () => {
   for (const preset of MAC_PRESETS) {
     assert.ok(preset.screens.length, preset.key);
     for (const r of [0, 0.3, 0.7, 0.999]) {
       const args = macScreenLaunchArgs(preset, () => r);
       const s = parseScreenInfoArg(args);
-      assert.ok(preset.screens.some((x) => x.width === s.width && x.height === s.height), `${preset.key} ${s.width}x${s.height}`);
-      assert.equal(s.dpr, 2);
+      const own = preset.screens.find((x) => x.width === s.width && x.height === s.height);
+      assert.ok(own, `${preset.key} ${s.width}x${s.height}`);
+      assert.equal(s.dpr, own.dpr);
       assert.ok(s.availTop > 0);
       const [w, h] = args.find((a) => a.startsWith('--window-size=')).split('=')[1].split(',').map(Number);
       const [x, y] = args.find((a) => a.startsWith('--window-position=')).split('=')[1].split(',').map(Number);
       assert.ok(y >= s.availTop && x >= 0 && x + w <= s.width && y + h <= s.availTop + s.availHeight, `${preset.key} ${args.join(' ')}`);
       assert.ok(!args.some((a) => a.startsWith('--force-device-scale-factor')), 'it would divide the screen (measured)');
-      assert.ok(args.includes('--force-color-profile=display-p3-d65'));
+      assert.ok(args.includes(`--force-color-profile=${own.p3 === false ? 'srgb' : 'display-p3-d65'}`));
     }
   }
 });

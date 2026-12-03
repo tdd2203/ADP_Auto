@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseMacDisplays } from './host-screen.js';
+import { macFormOf } from './mac-presets.js';
 
 export const name = 'macos';
 
@@ -49,6 +50,20 @@ export function hostGpuChip() {
   if (!found) throw new Error('hostGpuChip: system_profiler reports no Apple GPU');
   chip = found;
   return chip;
+}
+
+let form;
+/**
+ * 'desktop' or 'laptop' from the machine name macOS reports (measured 2026-12-03 on this host: "Mac Studio"); null for
+ * an unknown name. Throws when it cannot be read.
+ */
+export function hostFormFactor() {
+  if (form !== undefined) return form;
+  const out = execFileSync('/usr/sbin/system_profiler', ['SPHardwareDataType', '-json'], { encoding: 'utf8', timeout: 30_000 });
+  const name = JSON.parse(out).SPHardwareDataType?.[0]?.machine_name;
+  if (!name) throw new Error('hostFormFactor: system_profiler reports no machine name');
+  form = macFormOf(name);
+  return form;
 }
 
 /** This Mac's displays (logical size, dpr), read each time: monitors can be plugged in or out. */

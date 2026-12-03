@@ -43,10 +43,12 @@ export function detectHostOs({ platform = process.platform, arch = process.arch 
  *                 the preset its card matches. Off on Windows (unchanged there).
  *   rebuildNeedsMeasurement  a profile may be built only from a bundle that carries a measurement of its source
  *                 (macOS: without one the new profile reports the headless defaults; measured 2026-12-03)
+ *   ratioDraw     a new profile's machine and OS version are drawn by ratio from a ledger (machine-draw.js),
+ *                 else each profile is an independent weighted draw
  */
 export const HOST_TRAITS = Object.freeze({
-  windows: Object.freeze({ screen: 'pinned', seeds: true, cleanNoise: false, pinBuild: false, clientHints: false, rebuildNeedsMeasurement: false, rebuildMemoryFromSource: false, memoryValues: Object.freeze(['2', '4', '6', '8']) }),
-  mac: Object.freeze({ screen: 'screen-info', seeds: true, cleanNoise: true, pinBuild: true, clientHints: true, rebuildNeedsMeasurement: true, rebuildMemoryFromSource: true, memoryValues: Object.freeze(['2', '4', '6', '8', '16', '32']) }),
+  windows: Object.freeze({ screen: 'pinned', seeds: true, cleanNoise: false, pinBuild: false, clientHints: false, rebuildNeedsMeasurement: false, rebuildMemoryFromSource: false, ratioDraw: false, memoryValues: Object.freeze(['2', '4', '6', '8']) }),
+  mac: Object.freeze({ screen: 'screen-info', seeds: true, cleanNoise: true, pinBuild: true, clientHints: true, rebuildNeedsMeasurement: true, rebuildMemoryFromSource: true, ratioDraw: true, memoryValues: Object.freeze(['2', '4', '6', '8', '16', '32']) }),
 });
 
 /** Throws when `os` is not a supported host OS name. Returns it otherwise. */

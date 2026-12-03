@@ -45,7 +45,7 @@
 //                      the first part is only reported)
 //   noise + dedup      seeds present; canvas/audio SEEDS unique  seeds present; canvas HASH / audio VALUE
 //                                                                AND seeds unique
-import { assertHostOs, GATE_RULES, parseScreenInfoArg } from '../../platform/index.js';
+import { assertHostOs, GATE_RULES, parseScreenInfoArg, MAC_SRGB_PROFILE_ARG } from '../../platform/index.js';
 import { zoneIsInCountry, offsetsOfZone } from './timezones.js';
 import { DEVICE_MEMORY } from './hardware-presets.js';
 
@@ -211,11 +211,15 @@ export function verifyProfile({
     Boolean(preset?.screens?.some((s) => s.width === gate.screenW && s.height === gate.screenH && s.dpr === Number(gate.dpr)));
   const depthOk = !stored?.colorDepth || gate.colorDepth === stored.colorDepth;
   const cssDprOk = !rules.cssDprRequired || gate.cssDprMatch === true;
-  const gamutOk = !rules.p3Required || !headless || gate.colorGamutP3 === true;
+  // The gamut is the screen's: P3, except where the preset's screen says it is not (an sRGB monitor). A rebuild's
+  // screen comes from the bundle and does not say: then the stored colour profile does.
+  const matched = preset?.screens?.find((s) => s.width === gate.screenW && s.height === gate.screenH && s.dpr === Number(gate.dpr));
+  const wantP3 = matched?.p3 ?? !launchArgs?.includes(MAC_SRGB_PROFILE_ARG);
+  const gamutOk = !rules.p3Required || !headless || gate.colorGamutP3 === wantP3;
   const notDefault = !rules.headlessDefaultRejected || !(gate.screenW === 800 && gate.screenH === 600);
   check('screen', gate.cssScreenMatch === true && fits && sizeOk && dprOk && menuBarOk && presetOk && depthOk && cssDprOk && gamutOk && notDefault,
     `screen=${gate.screenW}x${gate.screenH} dpr=${gate.dpr} css=${gate.cssScreenMatch} outer=${gate.outerW}x${gate.outerH} avail=${gate.availW}x${gate.availH} availTop=${gate.availTop}` +
-    (rules.cssDprRequired ? ` cssDpr=${gate.cssDprMatch} colorDepth=${gate.colorDepth} p3=${gate.colorGamutP3} presetScreen=${presetOk}` : '') +
+    (rules.cssDprRequired ? ` cssDpr=${gate.cssDprMatch} colorDepth=${gate.colorDepth} p3=${gate.colorGamutP3} wantP3=${wantP3} presetScreen=${presetOk}` : '') +
     (fromHost
       ? ` expected=a display of this computer: ${hostDisplays?.length ? hostDisplays.map((d) => `${d.width}x${d.height}@${d.dpr}`).join('/') : 'unknown, cannot be checked'}`
       : ` expected=${size ? size.join('x') : sizeRequired ? 'unknown, cannot be checked' : 'any'} dpr=${wantDpr ?? 'any'}`));

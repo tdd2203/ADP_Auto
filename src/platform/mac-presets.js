@@ -1,7 +1,8 @@
 // ---- Apple Silicon Mac presets (host = macOS arm64) -------------------------------------------
 //
 // The 14 machines of the reference batch script (chip <-> logical cores <-> oldest macOS that chip
-// shipped with <-> the macOS versions AdsPower may draw for it). One row is one real Mac: the gate
+// shipped with <-> the macOS versions AdsPower may draw for it) and, since round 8, a Mac Studio with an
+// external monitor. One row is one real Mac: the gate
 // (fingerprint-verify.js) rejects a profile whose architecture is not 'arm', whose macOS is older than
 // `min_os`, whose core count or WebGL chip differs, or whose WebGPU adapter is not Apple's.
 //
@@ -10,10 +11,12 @@
 // The chip / core / macOS rows are the reference's (measured by its author on Apple Silicon). Measured from
 // this repository (round 2, 2026-12-03, host Apple M4 Max): the M4 Max row passes the gate, and its
 // capabilities (MAC_CHIP_CAPS) are those of real Chrome on this host. No other chip is measured here.
-// Only the host's own chip is drawn (macPresetsForChip): AdsPower replaces the GPU label, never the GPU.
+// Only the host's own chip is drawn (macPresetsForChip): AdsPower replaces the GPU label, never the GPU; and, of
+// that chip, only the machines of the host's own form factor (a desktop Mac declares no MacBook, owner 2026-12-03).
 //
-// Screens: the default "looks like" sizes of the real machines, from Apple's public specifications, NOT measured
-// on those machines. How AdsPower is given one: macScreenLaunchArgs below.
+// Screens of the MacBooks: the default "looks like" sizes of the real machines, from Apple's public specifications,
+// NOT measured on those machines. The external monitors of the Mac Studio are measured (EXT_4K, EXT_QHD below).
+// How AdsPower is given a screen: macScreenLaunchArgs below.
 
 /**
  * What a page reads about the GPU beyond its label, per chip. Only chips measured with real Chrome:
@@ -24,7 +27,7 @@ export const MAC_CHIP_CAPS = Object.freeze({
 });
 
 // menuBar: CSS px reserved at the top (notched screens 38, others 25). colorDepth: 30 on the XDR panels.
-const screen = (model, width, height, menuBar, colorDepth) => Object.freeze({ model, width, height, dpr: 2, menuBar, colorDepth });
+const screen = (model, width, height, menuBar, colorDepth) => Object.freeze({ model, width, height, dpr: 2, menuBar, colorDepth, p3: true });
 const MBP14 = screen('MacBook Pro 14"', 1512, 982, 38, 30);
 const MBP16 = screen('MacBook Pro 16"', 1728, 1117, 38, 30);
 const MBA13 = screen('MacBook Air 13" (notch)', 1470, 956, 38, 24);
@@ -33,16 +36,45 @@ const OLD13 = screen('MacBook 13" (no notch)', 1440, 900, 25, 24);
 const STUDIO = screen('Studio Display', 2560, 1440, 25, 24);
 const PRO_SCREENS = Object.freeze([MBP14, MBP16]);
 
+// The two monitor sizes of the host, a Mac Studio (Mac16,9, M4 Max 16 cores), as installed Chrome 158 reported them
+// there on macOS 27.2.1 (round 8, out/score/round-08/real-monitors.json): dpr 1, menu bar 30, colorDepth 24; the
+// 3840x2160 panel (color-gamut: p3), no Dock on it (available height 2130); the 2560x1440 panel sRGB only (p3 false),
+// with a 56 px Dock (available height 1354). Dock height is the person's choice: 0 and 56 are measured, 70 and 80
+// are the MacBook list's. Their shares (0 two times in five, each other one in five) and the window shares are
+// INFERRED. Menu bar 30 was measured on macOS 27 only.
+// share: of the Mac Studios, drawn by ratio (machine-draw.js). INFERRED: 4K is taken to be the more common of the two.
+const external = (model, width, height, p3, share) => Object.freeze({
+  model, width, height, dpr: 1, menuBar: 30, colorDepth: 24, p3, internal: false, share,
+  docks: Object.freeze([0, 0, 56, 70, 80]), windowShares: Object.freeze([0.45, 0.55, 0.65, 0.75]),
+});
+const EXT_4K = external('external 4K monitor', 3840, 2160, true, 60);
+const EXT_QHD = external('external QHD monitor (sRGB)', 2560, 1440, false, 40);
+
 // navigator.deviceMemory of a real Chrome 155: RAM rounded to a power of two (a tie goes down), clamped to 2..32 on
 // desktop (Chromium 155.0.8059.39, approximated_device_memory.cc). Measured 2026-12-03 on a 64 GB Apple M4 Max: real
 // Chrome 155.0.8059.39 and 158 report 32. Every Max / Ultra machine has 32 GB or more -> 32; every other chip below was
 // sold in a configuration that reports 16 (16 GB, or 18 / 24 GB which round down). Only the M4 Max one is measured.
 const macMemory = (chip) => (/\b(Max|Ultra)$/.test(chip) ? '32' : '16');
 
-function makeMacPreset(chip, { cores, minOs, uaSys, weight, form, screens }) {
+/**
+ * Target share of each macOS version among new profiles of a machine that lists several (drawn by ratio,
+ * machine-draw.js). INFERRED, no census of macOS 27 was found: macOS 27 came out 2026-09-14, under three months before
+ * this table; 26 was by far the most used version before that. A desktop M4 Max host draws only the Mac Studio, which
+ * lists 27 alone, so these shares act on laptop hosts and on other chips. 14 counts only on chips that shipped with it.
+ */
+export const MAC_SYSTEM_WEIGHTS = Object.freeze({ 'Mac OS X 14': 5, 'Mac OS X 15': 25, 'Mac OS X 26': 55, 'Mac OS X 27': 20 });
+
+/**
+ * Share of each released build within a macOS version, drawn by ratio like the version itself. A version not listed
+ * draws its builds evenly. INFERRED: 27.2.1 (2026-11-09) is the update offered now, older builds are the machines
+ * not yet updated.
+ */
+export const MAC_BUILD_WEIGHTS = Object.freeze({ 'Mac OS X 27': Object.freeze({ '27.0.1': 15, '27.2.0': 25, '27.2.1': 60 }) });
+
+function makeMacPreset(chip, { cores, minOs, uaSys, weight, form, screens, machine = '', name = '' }) {
   return {
-    key: `mac_${chip.toLowerCase().replace(/^apple /, '').replace(/\s+/g, '_')}_${cores}c`,
-    label: `${chip} · ${cores} cores`,
+    key: `mac_${machine}${chip.toLowerCase().replace(/^apple /, '').replace(/\s+/g, '_')}_${cores}c`,
+    label: `${name}${chip} · ${cores} cores`,
     weight,
     form,
     os: 'mac',
@@ -52,6 +84,8 @@ function makeMacPreset(chip, { cores, minOs, uaSys, weight, form, screens }) {
     ...(MAC_CHIP_CAPS[chip] ? { gpu_caps: MAC_CHIP_CAPS[chip] } : {}),
     min_os: minOs,
     ua_system_version: uaSys,
+    system_weights: Object.freeze(Object.fromEntries(uaSys.map((s) => [s, MAC_SYSTEM_WEIGHTS[s]]))),
+    build_weights: MAC_BUILD_WEIGHTS,
     hardware_concurrency: cores,
     device_memory: macMemory(chip),
     webgl: '2',
@@ -63,31 +97,53 @@ function makeMacPreset(chip, { cores, minOs, uaSys, weight, form, screens }) {
   };
 }
 
-const MAC_15_26 = ['Mac OS X 15', 'Mac OS X 26'];
-const MAC_14_15_26 = ['Mac OS X 14', 'Mac OS X 15', 'Mac OS X 26'];
-const MAC_14_15 = ['Mac OS X 14', 'Mac OS X 15'];
+// Every Apple Silicon Mac runs macOS 26 and 27 (Apple's compatibility lists; macOS 27 measured here on M4 Max only).
+const MAC_15_UP = ['Mac OS X 15', 'Mac OS X 26', 'Mac OS X 27'];
+const MAC_14_UP = ['Mac OS X 14', ...MAC_15_UP];
+// The Mac Studio claims what its screen was measured on, nothing older.
+const MAC_27 = ['Mac OS X 27'];
 
 /** Same shape as the Windows presets (hardware-presets.js, which checks the core counts). */
 export const MAC_PRESETS = [
-  makeMacPreset('Apple M4', { cores: '10', minOs: '15.1.0', uaSys: MAC_15_26, weight: 16, form: 'laptop', screens: [MBA13, MBA15, MBP14] }),
-  makeMacPreset('Apple M4 Pro', { cores: '12', minOs: '15.1.0', uaSys: MAC_15_26, weight: 18, form: 'laptop', screens: PRO_SCREENS }),
-  makeMacPreset('Apple M4 Max', { cores: '16', minOs: '15.1.0', uaSys: MAC_15_26, weight: 14, form: 'laptop', screens: PRO_SCREENS }),
-  makeMacPreset('Apple M3', { cores: '8', minOs: '14.1.0', uaSys: MAC_14_15_26, weight: 13, form: 'laptop', screens: [MBA13, MBA15, MBP14] }),
-  makeMacPreset('Apple M3 Pro', { cores: '12', minOs: '14.1.0', uaSys: MAC_14_15_26, weight: 12, form: 'laptop', screens: PRO_SCREENS }),
-  makeMacPreset('Apple M3 Max', { cores: '16', minOs: '14.1.0', uaSys: MAC_14_15_26, weight: 9, form: 'laptop', screens: PRO_SCREENS }),
-  makeMacPreset('Apple M2', { cores: '8', minOs: '13.2.0', uaSys: MAC_14_15, weight: 5, form: 'laptop', screens: [MBA13, MBA15, OLD13] }),
-  makeMacPreset('Apple M2 Pro', { cores: '10', minOs: '13.2.0', uaSys: MAC_14_15, weight: 3, form: 'laptop', screens: PRO_SCREENS }),
-  makeMacPreset('Apple M2 Pro', { cores: '12', minOs: '13.2.0', uaSys: MAC_14_15, weight: 3, form: 'laptop', screens: PRO_SCREENS }),
-  makeMacPreset('Apple M2 Max', { cores: '12', minOs: '13.2.0', uaSys: MAC_14_15, weight: 2, form: 'laptop', screens: PRO_SCREENS }),
-  makeMacPreset('Apple M2 Ultra', { cores: '24', minOs: '13.4.0', uaSys: MAC_14_15, weight: 1, form: 'desktop', screens: [STUDIO] }),
-  makeMacPreset('Apple M1', { cores: '8', minOs: '12.0.0', uaSys: MAC_14_15, weight: 1, form: 'laptop', screens: [OLD13] }),
-  makeMacPreset('Apple M1 Pro', { cores: '10', minOs: '12.0.0', uaSys: MAC_14_15, weight: 1, form: 'laptop', screens: PRO_SCREENS }),
-  makeMacPreset('Apple M1 Max', { cores: '10', minOs: '12.0.0', uaSys: MAC_14_15, weight: 2, form: 'laptop', screens: PRO_SCREENS }),
+  makeMacPreset('Apple M4', { cores: '10', minOs: '15.1.0', uaSys: MAC_15_UP, weight: 16, form: 'laptop', screens: [MBA13, MBA15, MBP14] }),
+  makeMacPreset('Apple M4 Pro', { cores: '12', minOs: '15.1.0', uaSys: MAC_15_UP, weight: 18, form: 'laptop', screens: PRO_SCREENS }),
+  makeMacPreset('Apple M4 Max', { cores: '16', minOs: '15.1.0', uaSys: MAC_15_UP, weight: 14, form: 'laptop', screens: PRO_SCREENS }),
+  // Mac Studio with an external monitor: the host's own kind of machine (round 8). On a desktop host it is the only
+  // M4 Max drawn; the weights of the two M4 Max rows matter only where the host's form factor cannot be told.
+  // No microphone and no camera is this machine's real state.
+  makeMacPreset('Apple M4 Max', { cores: '16', minOs: '15.3.0', uaSys: MAC_27, weight: 6, form: 'desktop', screens: [EXT_4K, EXT_QHD], machine: 'studio_', name: 'Mac Studio · ' }),
+  makeMacPreset('Apple M3', { cores: '8', minOs: '14.1.0', uaSys: MAC_14_UP, weight: 13, form: 'laptop', screens: [MBA13, MBA15, MBP14] }),
+  makeMacPreset('Apple M3 Pro', { cores: '12', minOs: '14.1.0', uaSys: MAC_14_UP, weight: 12, form: 'laptop', screens: PRO_SCREENS }),
+  makeMacPreset('Apple M3 Max', { cores: '16', minOs: '14.1.0', uaSys: MAC_14_UP, weight: 9, form: 'laptop', screens: PRO_SCREENS }),
+  makeMacPreset('Apple M2', { cores: '8', minOs: '13.2.0', uaSys: MAC_14_UP, weight: 5, form: 'laptop', screens: [MBA13, MBA15, OLD13] }),
+  makeMacPreset('Apple M2 Pro', { cores: '10', minOs: '13.2.0', uaSys: MAC_14_UP, weight: 3, form: 'laptop', screens: PRO_SCREENS }),
+  makeMacPreset('Apple M2 Pro', { cores: '12', minOs: '13.2.0', uaSys: MAC_14_UP, weight: 3, form: 'laptop', screens: PRO_SCREENS }),
+  makeMacPreset('Apple M2 Max', { cores: '12', minOs: '13.2.0', uaSys: MAC_14_UP, weight: 2, form: 'laptop', screens: PRO_SCREENS }),
+  makeMacPreset('Apple M2 Ultra', { cores: '24', minOs: '13.4.0', uaSys: MAC_14_UP, weight: 1, form: 'desktop', screens: [STUDIO] }),
+  makeMacPreset('Apple M1', { cores: '8', minOs: '12.0.0', uaSys: MAC_14_UP, weight: 1, form: 'laptop', screens: [OLD13] }),
+  makeMacPreset('Apple M1 Pro', { cores: '10', minOs: '12.0.0', uaSys: MAC_14_UP, weight: 1, form: 'laptop', screens: PRO_SCREENS }),
+  makeMacPreset('Apple M1 Max', { cores: '10', minOs: '12.0.0', uaSys: MAC_14_UP, weight: 2, form: 'laptop', screens: PRO_SCREENS }),
 ];
 
-/** The presets a Mac with this chip may draw from: every other row stays in the table with weight 0. */
-export function macPresetsForChip(chip) {
-  return MAC_PRESETS.map((p) => (p.chip === chip ? p : { ...p, weight: 0 }));
+/**
+ * The form factor behind the machine name macOS reports ("Mac Studio", "MacBook Pro", ...); null for a name that is
+ * neither (a virtual machine, a future product): nothing is then said about the host.
+ * @returns {'laptop'|'desktop'|null}
+ */
+export function macFormOf(machineName) {
+  if (/^MacBook\b/.test(String(machineName ?? ''))) return 'laptop';
+  return /^(Mac Studio|Mac mini|Mac Pro|iMac)\b/.test(String(machineName ?? '')) ? 'desktop' : null;
+}
+
+/**
+ * The presets a Mac with this chip may draw from: every other row stays in the table with weight 0. With the host's
+ * form factor, only the chip's machines of that form: a profile reports the host's own microphones, cameras and
+ * battery, so a desktop host declares no MacBook and a MacBook no Mac Studio. A chip with no row of that form
+ * (a Mac mini M4 Pro: only MacBooks are listed) keeps all its rows.
+ */
+export function macPresetsForChip(chip, form = null) {
+  const matches = MAC_PRESETS.some((p) => p.chip === chip && p.form === form);
+  return MAC_PRESETS.map((p) => (p.chip === chip && (!matches || p.form === form) ? p : { ...p, weight: 0 }));
 }
 
 // ---- a NEW Mac profile's screen ----------------------------------------------------------------
@@ -115,8 +171,9 @@ export const MAC_DOCK_HEIGHTS = [0, 0, 70, 80];
  */
 export const MAC_API_SURFACE_ARG = '--disable-blink-features=AdInterestGroupAPI,Fledge,TopicsAPI,TopicsDocumentAPI,TopicsXHR,XSLT';
 
-/** Every screen above is a Display P3 panel. */
+/** Every screen above is a Display P3 panel, except one marked p3: false. */
 export const MAC_COLOR_PROFILE_ARG = '--force-color-profile=display-p3-d65';
+export const MAC_SRGB_PROFILE_ARG = '--force-color-profile=srgb';
 
 const pickOf = (list, random) => list[Math.min(list.length - 1, Math.floor(random() * list.length))];
 
@@ -128,16 +185,17 @@ const pickOf = (list, random) => list[Math.min(list.length - 1, Math.floor(rando
 export function macScreenLaunchArgs(preset, random = Math.random) {
   if (!preset?.screens?.length) throw new Error(`macScreenLaunchArgs: preset ${preset?.key ?? '?'} has no screen`);
   const s = pickOf(preset.screens, random);
-  const dock = pickOf(MAC_DOCK_HEIGHTS, random);
+  const dock = pickOf(s.docks ?? MAC_DOCK_HEIGHTS, random);
   const availH = s.height - s.menuBar - dock;
   const even = (n) => Math.floor(n / 2) * 2;
-  const w = even(s.width * pickOf([0.72, 0.78, 0.84, 0.9], random));
+  const w = even(s.width * pickOf(s.windowShares ?? [0.72, 0.78, 0.84, 0.9], random));
   const h = even(availH * pickOf([0.84, 0.9, 0.95, 1], random));
   const x = even((s.width - w) * random());
   const y = s.menuBar + even((availH - h) * random());
   const info = [`${s.width * s.dpr}x${s.height * s.dpr}`, `devicePixelRatio=${s.dpr}`, `colorDepth=${s.colorDepth}`,
-    `workAreaTop=${s.menuBar * s.dpr}`, ...(dock ? [`workAreaBottom=${dock * s.dpr}`] : []), 'isInternal=1'];
-  return [`--screen-info={${info.join(' ')}}`, `--window-size=${w},${h}`, `--window-position=${x},${y}`, MAC_COLOR_PROFILE_ARG, MAC_API_SURFACE_ARG];
+    `workAreaTop=${s.menuBar * s.dpr}`, ...(dock ? [`workAreaBottom=${dock * s.dpr}`] : []), `isInternal=${s.internal === false ? 0 : 1}`];
+  return [`--screen-info={${info.join(' ')}}`, `--window-size=${w},${h}`, `--window-position=${x},${y}`,
+    s.p3 === false ? MAC_SRGB_PROFILE_ARG : MAC_COLOR_PROFILE_ARG, MAC_API_SURFACE_ARG];
 }
 
 // ---- a NEW Mac profile's client hints and User-Agent -------------------------------------------
@@ -149,6 +207,8 @@ export const MAC_PLATFORM_VERSIONS = Object.freeze({
   14: Object.freeze(['14.6.1', '14.7.1']),
   15: Object.freeze(['15.5.0', '15.6.1', '15.7.1']),
   26: Object.freeze(['26.0.1', '26.1.0', '26.2.0']),
+  // 27.2.1 is what real Chrome reports on this host; the others are Apple's releases (there was no public 27.1).
+  27: Object.freeze(['27.0.1', '27.2.0', '27.2.1']),
 });
 
 const number = (v) => String(v).split('.').reduce((n, p, i) => n + (Number(p) || 0) * [10000, 100, 1][i], 0);
@@ -161,8 +221,10 @@ const number = (v) => String(v).split('.').reduce((n, p, i) => n + (Number(p) ||
 export function macClientHints(preset, random = Math.random, systems = preset?.ua_system_version) {
   const pool = (systems ?? [])
     .flatMap((s) => MAC_PLATFORM_VERSIONS[/(\d+)/.exec(String(s))?.[1]] ?? [])
-    .filter((v) => number(v) >= number(preset?.min_os ?? '0'));
+    .filter((v) => number(v) >= number(preset?.min_os ?? '0') && (!preset?.platform_versions || preset.platform_versions.includes(v)));
   if (!pool.length) throw new Error(`macClientHints: no known macOS version in ${JSON.stringify(systems)} that ${preset?.chip ?? '?'} shipped with`);
+  // A new profile's major, and where it has build shares its build, are drawn by ratio before this (machine-draw.js
+  // narrows `systems` and preset.platform_versions).
   return { platform: 'macOS', platform_version: pickOf(pool, random), architecture: 'arm', model: '', mobile: '0', wow64: '0', bitness: '64' };
 }
 

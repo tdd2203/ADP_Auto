@@ -137,10 +137,14 @@ export function screenForRebuild(bundle, os) {
     // unreadable at export: no machine to take a screen from
   }
   const sameChip = MAC_PRESETS.filter((p) => p.webgl_config.unmasked_renderer === renderer);
-  const preset = sameChip.find((p) => p.hardware_concurrency === String(measured.hardwareConcurrency)) ?? sameChip[0];
-  if (!preset) return { ...carried, gap: 'screen: the bundle stored none and no screen of this GPU is known: nothing written, a hidden browser shows 800x600' };
   const [width, height, , , , dpr] = String(measured.screen ?? '').split(' ').map(Number);
-  const own = preset.screens.filter((s) => s.width === width && s.height === height && s.dpr === dpr);
+  const isSource = (s) => s.width === width && s.height === height && s.dpr === dpr;
+  const sameCores = sameChip.filter((p) => p.hardware_concurrency === String(measured.hardwareConcurrency));
+  const machines = sameCores.length ? sameCores : sameChip;
+  // Several machines carry one chip (a MacBook Pro and a Mac Studio): the one that has the source's screen.
+  const preset = machines.find((p) => p.screens.some(isSource)) ?? machines[0];
+  if (!preset) return { ...carried, gap: 'screen: the bundle stored none and no screen of this GPU is known: nothing written, a hidden browser shows 800x600' };
+  const own = preset.screens.filter(isSource);
   return {
     // Only the screen is drawn: the source stored no API switch, so the rebuild gets none (it shows what the source did).
     launch_args: macScreenLaunchArgs({ ...preset, screens: own.length ? own : preset.screens }, seededRandom(`${bundle.source?.profile_id}|${bundle.exported_at}`))

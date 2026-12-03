@@ -58,6 +58,11 @@ export function hostGpuChip() {
   return null;
 }
 
+/** Not read on Windows: its presets are not narrowed by form factor. */
+export function hostFormFactor() {
+  return null;
+}
+
 /** Not measured on Windows: new profiles keep the build AdsPower draws there. */
 export function kernelBuild() {
   return null;

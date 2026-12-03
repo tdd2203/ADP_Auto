@@ -16,7 +16,8 @@ import {
 import { readBrowserProcess, readSeedsFromProcess, seedsForWrite } from './noise.js';
 import { clientHintsForWrite } from './client-hints.js';
 import { languagesForWrite, languagesForNewProfile, variantForName } from './languages.js';
-import { pickPreset, presetsForOs, screenLaunchArgs } from './hardware-presets.js';
+import { presetsForOs, screenLaunchArgs } from './hardware-presets.js';
+import { chooseMachine, machineLedgerFile, readMachineLedger, appendMachineLedger } from './machine-draw.js';
 import { newProfileFingerprint } from './new-profile-defaults.js';
 import { newProfileVersions, parseResolution } from './fingerprint-verify.js';
 import { detectHostOs, assertHostOs, HOST_TRAITS, kernelBuild, macScreenLaunchArgs, macClientHints, macUserAgent } from '../../platform/index.js';
@@ -87,6 +88,9 @@ export class AdsPower {
     // own account from the operation and override this.
     this.account = this.cfg.defaultAccount;
     this.kernelBuild = options.kernelBuild ?? kernelBuild;
+    // This computer's GPU chip and form factor for the draw of a new profile (default: measured; tests replace them).
+    this.hostChip = options.hostChip;
+    this.hostForm = options.hostForm;
     this.schedule = createLimiter(this.cfg);
   }
 
@@ -297,26 +301,33 @@ export class AdsPower {
 
     let machine = { hardware_preset: null, host_os: null, screen_resolution: null, launch_args: null, languages: null, country: null, fingerprint_config: null, client_hints: null, kernel_build: null };
     let traits = null; // the host's traits, NEW profiles only
+    let planMachine = null; // NEW profiles only: draws the machine and fills fp and machine
     if (!requested.version) {
       const hostOs = assertHostOs(options.os ?? detectHostOs());
-      const preset = options.preset ?? pickPreset(presetsForOs(hostOs));
-      if (preset.os !== hostOs) throw new Error(`createProfile: preset ${preset.key} is a ${preset.os} machine but this host is ${hostOs}`);
+      if (options.preset && options.preset.os !== hostOs) throw new Error(`createProfile: preset ${options.preset.key} is a ${options.preset.os} machine but this host is ${hostOs}`);
       const languages = languagesForNewProfile({ ...options, variant: options.languageVariant ?? (body.name ? variantForName(body.name) : crypto.randomInt(1000)) }); // throws COUNTRY_UNKNOWN
-      fp = newProfileFingerprint(fp, preset, hostOs);
+      const own = fp;
       traits = HOST_TRAITS[hostOs];
-      let launchArgs = null;
-      if (traits.screen === 'pinned' && parseResolution(fp.screen_resolution)) launchArgs = screenLaunchArgs(fp.screen_resolution);
-      else if (traits.screen === 'screen-info' && fp.screen_resolution === 'none') launchArgs = macScreenLaunchArgs(preset);
-      let clientHints = null;
-      if (traits.clientHints) {
-        // The CLI drops fingerprint_config.client_hints: written with the direct update after create.
-        const { client_hints: own, ...rest } = fp;
-        fp = rest;
-        clientHints = clientHintsForWrite({ ...macClientHints(preset, Math.random, fp.random_ua?.ua_system_version ?? preset.ua_system_version), ...own });
-      }
-      machine = {
-        hardware_preset: preset.key, host_os: hostOs, languages, country: String(options.country ?? '').trim().toUpperCase() || null, fingerprint_config: fp,
-        screen_resolution: fp.screen_resolution, launch_args: launchArgs, client_hints: clientHints, kernel_build: null,
+      // Called where the profile is about to be created: under the lock, so the draw sees every earlier one.
+      planMachine = () => {
+        const history = traits.ratioDraw ? readMachineLedger(machineLedgerFile(this.cfg.kernelLedgerFile)) : null;
+        const { preset, record } = chooseMachine({ pool: presetsForOs(hostOs, { hostChip: this.hostChip, hostForm: this.hostForm }), forced: options.preset, fp: own, history });
+        fp = newProfileFingerprint(own, preset, hostOs);
+        let launchArgs = null;
+        if (traits.screen === 'pinned' && parseResolution(fp.screen_resolution)) launchArgs = screenLaunchArgs(fp.screen_resolution);
+        else if (traits.screen === 'screen-info' && fp.screen_resolution === 'none') launchArgs = macScreenLaunchArgs(preset);
+        let clientHints = null;
+        if (traits.clientHints) {
+          // The CLI drops fingerprint_config.client_hints: written with the direct update after create.
+          const { client_hints: given, ...rest } = fp;
+          fp = rest;
+          clientHints = clientHintsForWrite({ ...macClientHints(preset, Math.random, fp.random_ua?.ua_system_version ?? preset.ua_system_version), ...given });
+        }
+        machine = {
+          hardware_preset: preset.key, host_os: hostOs, languages, country: String(options.country ?? '').trim().toUpperCase() || null, fingerprint_config: fp,
+          screen_resolution: fp.screen_resolution, launch_args: launchArgs, client_hints: clientHints, kernel_build: null,
+        };
+        return record;
       };
     }
 
@@ -381,17 +392,20 @@ export class AdsPower {
       return pickByShare(settings.versions, readLedgerVersions(this.cfg.kernelLedgerFile, settings.updated_at));
     };
     if (isTest) {
+      planMachine();
       const version = draw();
       const created = await create(version, 'share draw (TEST, not counted)');
       return finish({ ...created, chrome_version: version, kernel_pick: 'quota-test', ...machine });
     }
     let made = null; // set once the profile exists: from then on every failure must name it
     const result = await withFileLock(`${this.cfg.kernelLedgerFile}.lock`, async () => {
+      const record = planMachine();
       const version = draw(); // inside the lock: another process may just have created one
       const created = await create(version, 'share draw');
       made = { ...created, chrome_version: version, kernel_pick: 'quota', ...machine };
       if (options.fresh && made.profile_id) this.#fresh.set(made.profile_id, { name: String(body.name ?? ''), account });
       appendLedger(this.cfg.kernelLedgerFile, { profile_id: created?.profile_id, version });
+      if (record) appendMachineLedger(machineLedgerFile(this.cfg.kernelLedgerFile), { profile_id: created?.profile_id, ...record });
       return made;
     }).catch((err) => {
       if (made) {

@@ -29,9 +29,9 @@ test('detectHostOs: Windows x64 and macOS arm64 only', () => {
 });
 
 // ---- presets ---------------------------------------------------------------------------------
-test('Mac presets: 14 machines, unique keys, every core count is one AdsPower accepts', () => {
-  assert.equal(MAC_PRESETS.length, 14);
-  assert.equal(new Set(MAC_PRESETS.map((p) => p.key)).size, 14);
+test('Mac presets: 15 machines, unique keys, every core count is one AdsPower accepts', () => {
+  assert.equal(MAC_PRESETS.length, 15);
+  assert.equal(new Set(MAC_PRESETS.map((p) => p.key)).size, 15);
   const drawable = presetsForOs('mac', { hostChip: null }); // the table itself (a Mac host narrows it: mac-new-profile.test.js)
   assert.ok(drawable.length > 0);
   for (const p of drawable) {
@@ -42,7 +42,7 @@ test('Mac presets: 14 machines, unique keys, every core count is one AdsPower ac
     assert.ok(p.webgl_config.unmasked_renderer.includes(`Metal Renderer: ${p.chip},`));
     assert.equal(p.webgl_config.webgpu.webgpu_switch, '1');
   }
-  assert.equal(drawable.length, 14);
+  assert.equal(drawable.length, 15);
   assert.ok(!CPU_VALUES.includes('14'));
   assert.deepEqual([...new Set(MAC_PRESETS.map((p) => p.hardware_concurrency))].sort(), ['10', '12', '16', '24', '8']);
   assert.equal(presetsForOs('windows'), WINDOWS_PRESETS);
@@ -729,7 +729,7 @@ test('createProfile: caller screen none -> no launch args; caller size -> its ow
     assert.ok(w < 1366 && h < 728);
     const mac = await make({}, { os: 'mac' });
     assert.deepEqual([mac.host_os, mac.screen_resolution], ['mac', 'none']);
-    assert.match(mac.launch_args[0], /^--screen-info=\{\d+x\d+ devicePixelRatio=2 /);
+    assert.match(mac.launch_args[0], /^--screen-info=\{\d+x\d+ devicePixelRatio=[12] /); // a MacBook or a Mac Studio monitor
   });
 });
 

@@ -203,3 +203,39 @@ Còn trượt (10/55), xếp theo mức dễ bị phát hiện:
 | 5 | Không profile nào ở macOS 27 | được; cần sửa cả test của phiên UI (`create-preview.test.js`) |
 
 Phần cổng dựng lại làm dở trước khi đổi hướng: `out/score/round-07/rebuild-gate-wip.diff`, chưa rà soát, chưa commit. Chưa đo: Chrome 155 bản thương hiệu; MacBook thật; thanh cảnh báo cờ lạ chưa xem bằng mắt (đo `outer − inner` 87 có và không cờ). Profile thật 15 → 15, `TEST-` còn 0.
+
+Quyết định của chủ dự án (2026-12-03, "vậy cứ tạm thời khai theo chip máy"): profile mới tiếp tục chỉ khai chip của máy chủ. Chưa đo: bảng năng lực GPU của các chip Apple khác đời có giống máy này không (cần Chrome thật trên một Mac chip khác); font cài thêm ngoài danh sách 71 tên có lộ không.
+
+## Vòng 8: đội máy Mac mới bớt đồng loạt, thêm macOS 27 (2026-12-03)
+
+Số thô: `out/score/round-08/REPORT.md`, `fleet.json`, `score.txt`, patch `round8.diff`. Người chấm: người rà soát độc lập Sonnet 5.5 của phiên vòng 8 (PASS); phiên điều phối chạy lại `npm test` (383/383 cây làm việc), thử áp patch lên `HEAD`, và đếm lại `fleet.json` bằng REFL (8 profile, 8/8 cổng 26/26, 2 preset chia 4/4).
+
+Phát hiện: máy chủ là **Mac Studio** (Mac16,9, M4 Max 16 nhân, 64 GB, ba màn ngoài), không phải MacBook.
+
+| Đo trên 8 profile `TEST-` mới | Vòng 7 (6 profile) | Vòng 8 |
+|---|---|---|
+| Điểm bảng 24 mục | 45/55 | 46/55 |
+| Cổng profile mới | 6/6 đạt 26/26 | 8/8 đạt 26/26 |
+| Kiểu máy | 1 (MacBook Pro M4 Max) | 2 (MacBook Pro 4, Mac Studio 4) |
+| Cỡ màn | 2 | 4 (1512x982@2, 1728x1117@2, 2560x1440@1, 3840x2160@1) |
+| Bản macOS | 5, không cái nào 27 | 6; 5/8 profile ở macOS 27 |
+| Chip / số nhân / bộ nhớ | 1 / 1 / 1 | 1 / 1 / 1 (14 nhân API từ chối; mọi M4 Max ≥ 32 GB) |
+| Mic / camera hợp với máy khai | 0/6 | 4/8 (Mac Studio không có là đúng; 4 MacBook vẫn trượt) |
+
+Đã thêm: preset `mac_studio_m4_max_16c` (chỉ khai macOS 27, màn ngoài 3840x2160 và 2560x1440 dpr 1 đo từ Chrome thật máy này), `MAC_PLATFORM_VERSIONS[27]`, bốc máy bám tỉ lệ MacBook : Studio = 70 : 30. Tỉ lệ macOS 15 / 26 / 27 là suy ra, không có số liệu. Còn trượt: mic / camera ở profile MacBook; nhiễu canvas (chủ dự án giữ); ẩn ≠ hiện (Studio màn 4K thì chỉ còn lệch `isExtended` và thanh cuộn); 3/8 profile chưa ở macOS 27 (đúng theo tỉ lệ đã chọn). Code vòng 8 chưa commit.
+
+Quyết định của chủ dự án (2026-12-03, "Chỉ Mac Studio"): profile Mac mới trên máy này chỉ khai Mac Studio; MacBook giữ trong bảng với tỉ lệ 0. Phiên vòng 8 đang sửa và đo lại; số đo ghi sau.
+
+### Vòng 8, phần "Chỉ Mac Studio" (đo lại 2026-12-03)
+
+Số thô: `out/score/round-08/REPORT.md` mục 9, `studio.json`, `score-studio.txt`. Người rà soát độc lập Sonnet 5.5 PASS; phiên điều phối chạy lại `npm test` (416/416 cây làm việc; `HEAD` + `round8.diff`: 265 test, 264 đạt, 1 bỏ qua, 0 trượt).
+
+| 8 profile `TEST-` mới | 70 : 30 | Chỉ Mac Studio |
+|---|---|---|
+| Điểm bảng 24 mục | 46/55 | 48/55 = 87,3% |
+| Cổng 26/26 | 8/8 | 8/8 |
+| Mic / camera hợp máy khai (dòng 11) | 4/8 | 8/8 |
+| Cỡ màn / bản macOS / `availHeight` / cỡ cửa sổ | 4 / 6 / 5 / 8 | 2 / 2 / 4 / 8 |
+| Bản macOS lớn | 26 và 27 | chỉ 27 |
+
+Loại máy chủ đọc từ macOS (`hostFormFactor()` trong `src/platform/macos.js`); máy để bàn chỉ bốc hàng để bàn cùng chip, hàng khác giữ trọng số 0. Cái phải trả: mọi profile Mac mới ở đây là Mac Studio macOS 27 (thanh menu màn ngoài chỉ đo được trên 27). Còn trượt: nhiễu canvas (giữ theo quyết định), hash không như máy cùng đời, đa dạng đội máy, ẩn ≠ hiện (profile 4K không Dock chỉ còn lệch `isExtended` và thanh cuộn). Tỉ lệ màn 60 : 40, bản 27.x 60 : 25 : 15, Dock, cửa sổ đều là suy ra.

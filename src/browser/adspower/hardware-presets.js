@@ -33,7 +33,7 @@
 // host. The FORMAT is proven; the exact hex is not AdsPower-verified. Spot-check against real AdsPower
 // output if exactness matters (see src/browser/adspower/README.md, "Hardware presets").
 
-import { MAC_PRESETS, macPresetsForChip, hostGpuChip } from '../../platform/index.js';
+import { MAC_PRESETS, macPresetsForChip, hostGpuChip, hostFormFactor } from '../../platform/index.js';
 
 export { MAC_PRESETS };
 
@@ -201,17 +201,18 @@ for (const p of MAC_PRESETS) {
 /**
  * The presets a host OS may draw from: Windows machines on a Windows host, Apple Silicon Macs on a Mac
  * host. On a Mac only the presets of the host's own GPU chip keep their weight (AdsPower replaces the GPU label,
- * never the GPU); the others stay in the list with weight 0, so a rebuild or an old report can still name them.
+ * never the GPU), and of those only the machines of the host's form factor (macPresetsForChip); the others stay in
+ * the list with weight 0, so a rebuild or an old report can still name them.
  * @param {'windows'|'mac'} os
- * @param {{hostChip?:string|null}} [opts] Mac only; default: measured on this computer (null off a Mac: the
- *        table as it is)
+ * @param {{hostChip?:string|null, hostForm?:'laptop'|'desktop'|null}} [opts] Mac only; default: both measured on this
+ *        computer (null off a Mac). Without a chip: the table as it is
  * @returns {HardwarePreset[]}
  */
-export function presetsForOs(os, { hostChip } = {}) {
+export function presetsForOs(os, { hostChip, hostForm } = {}) {
   if (os === 'windows') return WINDOWS_PRESETS;
   if (os === 'mac') {
     const chip = hostChip === undefined ? hostGpuChip() : hostChip;
-    return chip ? macPresetsForChip(chip) : MAC_PRESETS;
+    return chip ? macPresetsForChip(chip, hostForm === undefined ? hostFormFactor() : hostForm) : MAC_PRESETS;
   }
   throw new Error(`presetsForOs: unknown OS ${JSON.stringify(os)}`);
 }
