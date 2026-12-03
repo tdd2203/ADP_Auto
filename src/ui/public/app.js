@@ -575,11 +575,11 @@ function renderBundles() {
         <td><div class="cell-title">#${esc(b.source.no)} ${esc(b.source.name)}</div><div class="cell-sub">${esc(b.source.groupName || 'Chưa nhóm')} · ${esc(b.file)}</div></td>
         <td>${timeTag(Date.parse(b.exportedAt))}</td>
         <td><div>${esc(b.cookieCount)} cookie · ${esc(b.domainCount)} domain</div><div class="cell-sub">${esc(domains)}</div></td>
-        <td><div class="pills">${layers}</div>${b.cache ? `<div class="cell-sub">cache ${esc(b.cache.mb)} MB</div>` : ''}</td>
+        <td><div class="pills">${layers}</div>${b.cache ? `<div class="cell-sub">cache ${esc(b.cache.mb)} MB</div>` : ''}${unbuildable(b) ? `<div class="cell-sub err-text">${UNBUILDABLE_NOTE} ${unbuildableAdvice(b, exists)}</div>` : ''}</td>
         <td>${sourceState}</td>
         <td class="col-actions"><div class="row-actions">
           <button class="btn btn-sm" type="button" data-bundle-restore="${esc(b.file)}" ${exists ? 'disabled title="Profile nguồn vẫn còn"' : ''}>Khôi phục</button>
-          <button class="btn btn-sm" type="button" data-bundle-import="${esc(b.file)}">Nạp thành profile mới</button>
+          <button class="btn btn-sm" type="button" data-bundle-import="${esc(b.file)}" ${unbuildable(b) ? `disabled title="${UNBUILDABLE_NOTE}"` : ''}>Nạp thành profile mới</button>
         </div></td>
       </tr>`;
     })
@@ -731,14 +731,31 @@ function checkDialog(ids, login) {
   });
 }
 
+/** A saved bundle this machine cannot build a new profile from (S.config.needsMeasured: src/platform host trait). */
+const unbuildable = (b) => Boolean(S.config?.needsMeasured && b && !b.measured);
+const UNBUILDABLE_NOTE = 'Không đo fingerprint: máy này không tạo profile mới từ bản này.';
+
+/** What the user can do about an unbuildable bundle (HTML). exists: its source profile is in the list. */
+function unbuildableAdvice(b, exists) {
+  const better = (S.bundles ?? []).find((x) => !x.error && x.measured && x.source.id === b.source.id);
+  if (better) return `Dùng bản đã đo của profile này: ${esc(better.file)}.`;
+  if (exists) return 'Đóng profile gốc rồi bấm Xuất để có bản dùng được (profile thật phải gắn email trước).';
+  return 'Profile gốc không còn trong danh sách: bấm Khôi phục để lấy từ thùng rác (chưa quá 30 ngày) rồi Xuất.';
+}
+
 function exportDialog(ids) {
   const ps = ids.map(byId).filter(Boolean);
+  const must = Boolean(S.config.needsMeasured);
+  const openNow = must ? ps.filter((p) => isOpen(p.id)) : [];
   openDialog({
     title: `Xuất dữ liệu · ${ps.length} profile`,
     confirm: 'Xuất',
     body: `
       <div class="note">Lưu cookie, User-Agent và proxy của từng profile. Profile không bị sửa.</div>
-      <label class="check"><input type="checkbox" id="f-measure"><span>Đo fingerprint trong trình duyệt<small>Mở profile ẩn một lần để đo WebGL, CPU, RAM, giúp profile tạo lại giống hơn. Profile đang mở thì bị bỏ qua.</small></span></label>`,
+      ${openNow.length ? `<div class="note warn">Đang mở nên sẽ không xuất được: ${openNow.map((p) => `#${esc(p.no)} ${esc(p.name)}`).join(', ')}. Đóng rồi xuất lại.</div>` : ''}
+      <label class="check"><input type="checkbox" id="f-measure" ${must ? 'checked disabled' : ''}><span>Đo fingerprint trong trình duyệt<small>${must
+        ? 'Bắt buộc trên máy này: bản không đo không dựng lại được profile. Mở profile ẩn một lần (khoảng 15 giây). Profile đang mở thì không xuất được.'
+        : 'Mở profile ẩn một lần để đo WebGL, CPU, RAM, giúp profile tạo lại giống hơn. Profile đang mở thì không xuất được khi chọn đo.'}</small></span></label>`,
     onConfirm: (dlg) => act('export', { profileIds: ps.map((p) => p.id), measure: $('#f-measure', dlg).checked }),
   });
 }
@@ -814,19 +831,21 @@ function importDialog(file, restore) {
     title: restore ? 'Khôi phục profile' : 'Nạp dữ liệu thành profile mới',
     confirm: restore ? 'Khôi phục' : 'Tạo profile',
     body: `
-      <div class="note">${restore
+      <div class="note">${restore && unbuildable(b)
+        ? `Chỉ lấy lại được <strong>#${esc(b.source.no)} ${esc(b.source.name)}</strong> từ thùng rác AdsPower (giữ nguyên profile và fingerprint). ${UNBUILDABLE_NOTE} Không còn trong thùng rác thì việc này sẽ dừng, không tạo gì.`
+        : restore
         ? `Tìm <strong>#${esc(b.source.no)} ${esc(b.source.name)}</strong> trong thùng rác AdsPower trước (giữ nguyên profile và fingerprint). Không còn thì tạo profile mới từ dữ liệu đã lưu; khi đó sẽ khác: ${esc(recreateDiffs(b))}.${b.cache ? ' Thư mục dữ liệu trình duyệt đã sao lưu sẽ được chép lại.' : ''}`
         : `Tạo một profile <strong>mới</strong> với ${esc(b.cookieCount)} cookie, UA và proxy của <strong>#${esc(b.source.no)} ${esc(b.source.name)}</strong>. Sẽ khác profile cũ: ${esc(recreateDiffs(b))}.`}</div>
-      ${restore ? '<label class="check"><input type="checkbox" id="f-recreate"><span>Bỏ qua thùng rác, luôn tạo profile mới</span></label>' : ''}
-      <label class="check"><input type="checkbox" id="f-test" ${restore ? '' : 'checked'}><span>Tạo dạng profile TEST<small>Tên thêm tiền tố ${esc(S.config.testPrefix)}, vào Chưa nhóm, dùng proxy thử thay cho proxy của nguồn. Dùng để thử trước khi làm thật.</small></span></label>
-      <label class="field"><span>Tên profile mới (bỏ trống = tên nguồn)</span><input class="input" id="f-name" maxlength="100" placeholder="${esc(b.source.name)}"></label>
+      ${restore && !unbuildable(b) ? '<label class="check"><input type="checkbox" id="f-recreate"><span>Bỏ qua thùng rác, luôn tạo profile mới</span></label>' : ''}
+      ${restore && unbuildable(b) ? '' : `<label class="check"><input type="checkbox" id="f-test" ${restore ? '' : 'checked'}><span>Tạo dạng profile TEST<small>Tên thêm tiền tố ${esc(S.config.testPrefix)}, vào Chưa nhóm, dùng proxy thử thay cho proxy của nguồn. Dùng để thử trước khi làm thật.</small></span></label>
+      <label class="field"><span>Tên profile mới (bỏ trống = tên nguồn)</span><input class="input" id="f-name" maxlength="100" placeholder="${esc(b.source.name)}"></label>`}
       <label class="field"><span>Nhóm</span><select class="input" id="f-group">${groupOptions('')}</select></label>`,
     onConfirm: (dlg) =>
       act(restore ? 'restore' : 'import', {
         files: [file],
-        test: $('#f-test', dlg).checked,
-        recreate: restore ? $('#f-recreate', dlg).checked : undefined,
-        name: $('#f-name', dlg).value.trim() || undefined,
+        test: Boolean($('#f-test', dlg)?.checked),
+        recreate: restore ? Boolean($('#f-recreate', dlg)?.checked) : undefined,
+        name: $('#f-name', dlg)?.value.trim() || undefined,
         groupId: $('#f-group', dlg).value || undefined,
       }),
   });
@@ -873,7 +892,7 @@ function statusCell(x, v) {
         <div class="cell-sub">Xóa ${x.deletedAt ? timeTag(x.deletedAt) : '—'} · khôi phục giữ nguyên fingerprint</div>`;
     }
     case 'expired':
-      return '<span class="pill bad"><span class="dot"></span>Hết hạn thùng rác</span><div class="cell-sub">Khôi phục sẽ tạo profile mới từ dữ liệu đã lưu (khác 5 trường fingerprint)</div>';
+      return `<span class="pill bad"><span class="dot"></span>Hết hạn thùng rác</span><div class="cell-sub${unbuildable(x.bundle) ? ' err-text' : ''}">${unbuildable(x.bundle) ? UNBUILDABLE_NOTE : 'Khôi phục sẽ tạo profile mới từ dữ liệu đã lưu (khác 5 trường fingerprint)'}</div>`;
     default:
       return '<span class="pill bad"><span class="dot"></span>Mất profile</span><div class="cell-sub">Đã xóa, hết hạn thùng rác, không có bản gốc</div>';
   }
@@ -1225,6 +1244,14 @@ function vaultItem(ref) {
 
 function recreateDialog(x) {
   const label = `#${x.profile.no} ${x.email ?? x.profile.name}`;
+  if (unbuildable(x.bundle)) {
+    return openDialog({
+      title: `Khôi phục ${label}`,
+      confirm: 'Đóng',
+      viewOnly: true,
+      body: `<div class="note warn">Chưa tạo gì. Profile cũ đã hết hạn trong thùng rác, và bản dữ liệu đã lưu (${esc(x.bundle.file)}) được lưu không đo fingerprint nên máy này không dựng profile từ nó. Không còn profile gốc để đo lại; cookie vẫn nằm trong file đó (data/bundles/).</div>`,
+    });
+  }
   openDialog({
     title: `Khôi phục ${label}`,
     confirm: 'Tạo lại profile từ dữ liệu đã lưu',

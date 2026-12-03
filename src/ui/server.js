@@ -27,6 +27,7 @@ import { kernelOverview, saveKernels } from './kernels.js';
 import { knownSites, mailStatus } from './login-runner.js';
 import { loadState, createPersister } from './state.js';
 import { createRetention } from './retention.js';
+import { hostNeedsMeasuredBundle } from './host-needs.js';
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
 const STATIC = {
@@ -101,7 +102,7 @@ function hello() {
     jobs: jobs.list(),
     sites: knownSites(),
     // clientHints: a recreate can copy the source's uaData (platformVersion); see recreateDiffs in app.js
-    config: { mail: mailStatus().ok, testPrefix: TEST_PREFIX, headlessDefault: ads.cfg.headless, planLimit: planLimit({ used: monitor.profiles.length }), planLimitStated: planLimitInfo().stated, warnDays: WARN_DAYS, clientHints: canWriteClientHints(ads) },
+    config: { mail: mailStatus().ok, testPrefix: TEST_PREFIX, headlessDefault: ads.cfg.headless, planLimit: planLimit({ used: monitor.profiles.length }), planLimitStated: planLimitInfo().stated, warnDays: WARN_DAYS, clientHints: canWriteClientHints(ads), needsMeasured: hostNeedsMeasuredBundle() },
   };
 }
 

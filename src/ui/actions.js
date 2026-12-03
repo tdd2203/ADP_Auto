@@ -30,6 +30,7 @@ import { mailboxes } from './settings.js';
 import { kernelErrorText, clearKernelCache } from './kernels.js';
 import { REMARK_UNCHECKED, remarkFailed, markedUnchecked } from '../browser/adspower/gate-mark.js';
 import { runNewProfileGate, seenIdentities, deleteFailed, gateProblem } from './new-profile-gate.js';
+import { hostNeedsMeasuredBundle, unmeasuredRefusalText } from './host-needs.js';
 
 const FID_STEPS = {
   settings: 'cài đặt profile',
@@ -72,7 +73,7 @@ export function quotaRefusal(message, { file = PLAN_LIMIT_FILE } = {}) {
   return null;
 }
 
-export function createActions({ ads, jobs, monitor, state, persist, store, runGate = runNewProfileGate, runRebuiltGate = gateRebuilt, limitFile = PLAN_LIMIT_FILE }) {
+export function createActions({ ads, jobs, monitor, state, persist, store, runGate = runNewProfileGate, runRebuiltGate = gateRebuilt, limitFile = PLAN_LIMIT_FILE, needsMeasured = hostNeedsMeasuredBundle() }) {
   state.gate ??= {};
   function pickProfiles(ids) {
     if (!Array.isArray(ids) || !ids.length) throw new HttpError(400, 'Chưa chọn profile nào');
@@ -109,6 +110,14 @@ export function createActions({ ads, jobs, monitor, state, persist, store, runGa
   const items = (profiles) => profiles.map((p) => ({ key: p.id, label: label(p) }));
   const count = (n, what) => `${n} ${what}`;
 
+  /** The unmeasured-bundle refusal in plain words (key = the bundle file of that row), or null. */
+  function refusal(err, key) {
+    if (err?.code !== 'UNMEASURED_BUNDLE') return null;
+    const all = listBundles().filter((b) => !b.error);
+    const source = all.find((b) => b.file === key)?.source.id;
+    return unmeasuredRefusalText(err, { measuredFile: all.find((b) => b.measured && b.source.id === source)?.file });
+  }
+
   /** Run fn for each key; one failure marks that row and moves on; cancel stops the loop. */
   async function each(ctx, keys, fn) {
     let failed = 0;
@@ -119,7 +128,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, runGa
       } catch (err) {
         if (err instanceof CancelledError) throw err;
         failed++;
-        const msg = quotaRefusal(err.message, { file: limitFile }) ?? err.message;
+        const msg = refusal(err, key) ?? quotaRefusal(err.message, { file: limitFile }) ?? err.message;
         ctx.update(key, 'error', msg);
         ctx.log(msg, { key, level: 'error' });
       }
@@ -212,11 +221,23 @@ export function createActions({ ads, jobs, monitor, state, persist, store, runGa
         return { ok: true, text: r.status === 'updated' ? `cập nhật cookie ${r.before} → ${r.count}` : 'dữ liệu đã lưu từ trước' };
       }
       const open = (await ads.getActive(id)).active;
+      // An unmeasured bundle could never be built from here: write none. retention.js saves once it is closed.
+      if (open && needsMeasured) {
+        // Only a missing first save is done by itself; an unmeasured copy already saved is not measured again unasked.
+        const next = base
+          ? 'bản đã lưu trước đây không đo nên máy này không dựng được từ nó: đóng profile rồi bấm "Xuất"'
+          : 'đóng bằng nút "Đóng" ở đây thì dashboard tự lưu (sau việc đang chạy); đóng trong app AdsPower thì lưu ở lượt kiểm sau (tối đa 30 phút)';
+        if (!base) api.retention?.firstSaveDeferred?.(id); // an earlier failure must not hold back the promised save
+        const text = `CHƯA lưu dữ liệu${base ? ' mới' : ''}: profile đang mở nên chưa đo được; ${next}`;
+        ctx.log(text, { key, level: 'warn' });
+        return { ok: false, text };
+      }
       ctx.update(key, 'working', open ? 'lưu dữ liệu lần đầu (đang mở nên chưa đo fingerprint)' : 'lưu dữ liệu lần đầu: mở ẩn để đo fingerprint (khoảng 15 giây)');
       const { file, bundle } = await saveBaseline(ads, id, { measure: !open });
       ctx.log(`Lưu dữ liệu lần đầu: ${file} (${bundle.cookies.length} cookie${open ? ', chưa đo fingerprint' : ''})`, { key });
       return { ok: true, text: `đã lưu ${bundle.cookies.length} cookie${open ? ', chưa đo fingerprint' : ' và fingerprint'}` };
     } catch (err) {
+      api.retention?.firstSaveFailed?.(id); // no automatic reopening in a loop
       ctx.log(`Chưa lưu được dữ liệu lần đầu: ${err.message}`, { key, level: 'warn' });
       return { ok: false, text: 'CHƯA lưu được dữ liệu (xem nhật ký)' };
     }
@@ -269,6 +290,9 @@ export function createActions({ ads, jobs, monitor, state, persist, store, runGa
             monitor.markOpen(id, false);
             ctx.update(id, 'done', r.alreadyClosed ? 'Đã đóng từ trước' : `Đã đóng (${(r.waitedMs / 1000).toFixed(1)} s)`);
           }),
+        // markOpen(false) above hides this close from the monitor's poll. Where the first save waits for the close
+        // (needsMeasured), ask for it here.
+        after: needsMeasured ? () => api.retention?.sync(profiles.map((p) => p.id)) : undefined,
       });
     },
 
@@ -314,8 +338,9 @@ export function createActions({ ads, jobs, monitor, state, persist, store, runGa
       });
     },
 
-    export({ profileIds, measure = false }) {
+    export({ profileIds, measure: asked = false }) {
       const profiles = pickProfiles(profileIds);
+      const measure = needsMeasured || Boolean(asked);
       requireEmail(profiles, 'không lưu dữ liệu');
       refuseGated(profiles, 'xuất dữ liệu');
       return jobs.create({
@@ -326,6 +351,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, runGa
         run: (ctx) =>
           each(ctx, profiles.map((p) => p.id), async (id) => {
             refuseGated([profiles.find((x) => x.id === id)], 'xuất dữ liệu');
+            if (measure && (await ads.getActive(id)).active) throw new Error('Profile đang mở nên không đo fingerprint được: chưa lưu gì. Đóng profile rồi bấm "Xuất" lại.');
             ctx.update(id, 'working', measure ? 'đo fingerprint (mở rồi đóng profile)' : 'đọc cookie, UA, proxy');
             const bundle = await exportProfile(ads, id, { measure });
             const file = saveBundle(bundle);
@@ -401,6 +427,8 @@ export function createActions({ ads, jobs, monitor, state, persist, store, runGa
               });
             } catch (err) {
               if (/not in the recycle bin/i.test(err.message)) {
+                // An unmeasured bundle cannot be rebuilt here either: do not send the user to try.
+                if (needsMeasured && !loadBundle(b.path).fingerprint?.measured) throw Object.assign(new Error(err.message), { code: 'UNMEASURED_BUNDLE', gone: true });
                 throw new Error('Không còn trong thùng rác (quá 30 ngày?). Làm mới tab Kho tài khoản rồi bấm Khôi phục: sẽ tạo profile mới từ dữ liệu đã lưu (vài trường fingerprint sẽ khác, hộp xác nhận nêu rõ).');
               }
               throw err;

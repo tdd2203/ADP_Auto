@@ -12,9 +12,11 @@ import { exportProfile, saveBundle, loadBundle, BUNDLE_DIR, CACHE_BACKUP_DIR } f
 import { storePath, sessionsFilePath, SESSION_SEP } from '../tasks/claude/cookie-store.js';
 import { listBundles } from './bundles.js';
 import { baselineBundles } from './vault.js';
+import { hostNeedsMeasuredBundle } from './host-needs.js';
 
 const SYNC_EVERY_MS = (Number(process.env.UI_COOKIE_SYNC_MIN) || 30) * 60_000;
 const PURGE_EVERY_MS = 60 * 60_000;
+const RETRY_FIRST_SAVE_MS = 6 * 60 * 60_000;
 
 /** Order-independent text of a cookie list: equal text = nothing changed. */
 function signature(cookies) {
@@ -103,8 +105,12 @@ export function purgeSavedData(tomb, { state, persist }) {
  * profile closes, which is when AdsPower stores its latest cookies) and the purge of removed emails.
  * @param {object} deps
  * @param {(profileId:string)=>void} deps.onMissing called for a linked profile that has no baseline yet
+ * @param {boolean} [deps.needsMeasured] the first save has to measure, so it waits until the profile is closed
+ * @param {number} [deps.retryMs] after a failed first save (firstSaveFailed), how long before another automatic
+ *   one: each attempt opens the profile, and its close brings the profile straight back here
  */
-export function createRetention({ ads, store, monitor, jobs, state, persist, hub, onMissing = () => {} }) {
+export function createRetention({ ads, store, monitor, jobs, state, persist, hub, onMissing = () => {}, needsMeasured = hostNeedsMeasuredBundle(), retryMs = RETRY_FIRST_SAVE_MS }) {
+  const failedAt = new Map();
   let chain = Promise.resolve();
   const queued = new Set();
   const last = {}; // profile id -> { at, status, count }
@@ -121,7 +127,11 @@ export function createRetention({ ads, store, monitor, jobs, state, persist, hub
     try {
       const r = await syncCookies(ads, id);
       last[id] = { at: Date.now(), ...r };
-      if (r.status === 'no-baseline') onMissing(id);
+      if (r.status === 'no-baseline' && !(Date.now() - failedAt.get(id) < retryMs)) {
+        // Where a measurement is required an open profile cannot be saved yet: its close brings it back here.
+        // Asked live: the monitor's list is only fresh while a page is connected.
+        if (!(needsMeasured && (await ads.getActive(id)).active)) onMissing(id);
+      }
       if (r.status === 'updated') hub?.send('vault-changed', { profileId: id });
     } catch (err) {
       last[id] = { at: Date.now(), status: 'error', error: err.message };
@@ -159,6 +169,8 @@ export function createRetention({ ads, store, monitor, jobs, state, persist, hub
     sync,
     purgeDue,
     last,
+    firstSaveFailed: (id) => failedAt.set(String(id), Date.now()),
+    firstSaveDeferred: (id) => failedAt.delete(String(id)),
     start() {
       monitor.onClosed = (ids) => sync(ids);
       const all = () => (monitor.api.up === false ? null : sync(store.all().map((a) => a.profileId).filter(Boolean)));

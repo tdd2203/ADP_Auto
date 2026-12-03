@@ -149,3 +149,20 @@ Cách tính vòng 1: 15 nhóm mục trong cổng đo được, tổng trọng s�
 | 5 | `timezone` | đạt, nhưng múi giờ proxy trùng múi giờ máy nên không tách được | chưa đo được | cần một proxy ở nước khác múi giờ, hoặc tra nước của IP |
 
 Chế độ hiện cửa sổ: chủ dự án cho phép thử trên profile `TEST-` ngày 2026-12-03 (đã ghi vào luật 1 của `CLAUDE.md`); vòng 2 đo thêm 3 profile hiện cửa sổ. WebRTC và trang chấm bên ngoài: chủ dự án cho phép đo ngày 2026-12-03 ("cho phép đo WebRTC và trang chấm bên ngoài luôn"), trên profile `TEST-` qua proxy thử; vòng 2 đo sau khi xong phần sửa, chỉ đọc kết quả (CreepJS, BrowserLeaks, Pixelscan, BrowserScan, Sannysoft; danh sách trang do phiên điều phối chọn), không đăng nhập, không giải CAPTCHA, không ghi địa chỉ IP nào ra file.
+
+## Vòng 5: dashboard trên Mac (2026-12-03)
+
+Số thô: `out/score/round-05/REPORT.md`. Người chấm: người rà soát độc lập Sonnet 5.5 của phiên vòng 5 (3 lượt); phiên điều phối chạy lại `npm test`.
+
+| Mục | Trước | Sau |
+|---|---|---|
+| Xuất từ dashboard với tùy chọn mặc định | gói không đo, máy này từ chối nạp | luôn đo trên máy cần gói đã đo |
+| Lời từ chối gói không đo | tiếng Anh, chỉ lệnh CLI | tiếng Việt, kèm cách làm |
+| Tạo `TEST-` qua dashboard | chưa chạy | cổng 26/26 |
+| Xuất → retire → khôi phục thành profile mới | chưa chạy | 52/54 khớp (2 mục đã biết), cổng 24/24 |
+| Nạp cùng gói thành profile mới | chưa chạy | 23/23 kiểm bắt buộc; màn hình và `deviceMemory` bằng nguồn |
+| `npm test` | 218/218 | 237/237 (phiên điều phối chạy lại) |
+
+Chưa chạy: Windows, profile thật, login thật; khoảng chờ 6 giờ chỉ có test đơn vị. Còn mở: nút Tạo profile cần `UI_NEW_PROFILE_COUNTRY` trong `.env`. Code vòng 5 chưa commit.
+
+**Đã khép (chủ dự án xác nhận 2026-12-03, "Tôi đã xóa"):** profile thật 25 → 15 trong lúc vòng 5 chạy. Log AdsPower (`out/score/round-05/deletions-adspower-log.txt`) ghi `deleteCacheById` lúc 12:55:01 (11 mã) và 12:55:26 (1 mã) không có dòng `[local API]: UserDeleteHandler request` đi kèm; mọi lệnh xóa qua Local API trong log đều có dòng đó. Chủ dự án tự xóa 10 profile đó trong app AdsPower; không khôi phục. Số profile thật hiện là 15.

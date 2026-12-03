@@ -46,12 +46,21 @@ Mỗi **email là một tài khoản**, gắn với tối đa **1 profile** tạ
 
 ### Dữ liệu đi theo email (chủ dự án, 2026-11-15)
 
-- **Gắn email là lúc bắt đầu lưu dữ liệu.** Vừa gắn email cho profile (hoặc tạo profile cho email) là công cụ lưu lần đầu: cookie, UA, proxy và đo fingerprint (mở ẩn khoảng 15 giây; profile đang mở thì lưu chưa kèm fingerprint). Profile thật **chưa gắn email thì không lưu được**, nên cũng **không xóa được** (xem mục An toàn): nút Xuất bị khóa, hộp Xóa báo phải gắn email trước. Profile TEST được miễn để thử công cụ.
+- **Gắn email là lúc bắt đầu lưu dữ liệu.** Vừa gắn email cho profile (hoặc tạo profile cho email) là công cụ lưu lần đầu: cookie, UA, proxy và đo fingerprint (mở ẩn khoảng 15 giây; profile đang mở thì lưu chưa kèm fingerprint, **trừ máy bắt buộc bản đã đo**, xem dưới). Profile thật **chưa gắn email thì không lưu được**, nên cũng **không xóa được** (xem mục An toàn): nút Xuất bị khóa, hộp Xóa báo phải gắn email trước. Profile TEST được miễn để thử công cụ.
 - **Cookie tự cập nhật** (`retention.js`): sau khi profile đóng, sau mỗi lần kiểm / đăng nhập, và mỗi 30 phút (`UI_COOKIE_SYNC_MIN`). Chỉ phần cookie trong bản đã lưu bị thay khi có khác biệt; **UA, proxy, fingerprint của bản gốc không bị ghi lại**. Câu trả lời rỗng từ AdsPower không bao giờ ghi đè cookie đã lưu.
 - **Xóa trình duyệt khác xóa email.** "Xóa trình duyệt" lưu dữ liệu rồi xóa profile; email và dữ liệu vẫn ở trong kho, khôi phục được. **"Xóa email" là bỏ hẳn tài khoản**: phải gõ lại đúng email để xác nhận, rồi công cụ lưu lần cuối, xóa profile (thùng rác AdsPower), chuyển email sang mục **Email đã xóa**. Trong **7 ngày** còn bấm **Hoàn tác** được (email về kho, profile lấy lại bằng Khôi phục). Hết 7 ngày, mọi dữ liệu đã lưu của email bị **xóa hẳn**: bundle, bản sao dữ liệu trình duyệt, file cookie của công cụ làm mới và dòng trong `sessions.txt`. Việc xóa hẳn chạy khi server đang chạy (lúc khởi động và mỗi giờ). Profile trong thùng rác AdsPower không xóa sớm được qua API: nó tự hết hạn sau 30 ngày.
 - **Proxy ghi lại email đã xóa.** Proxy từng chạy một email đã xóa được đánh dấu **cần đổi**: hiện ở đầu tab, không tính vào giới hạn, và **không được tự gán cho email mới**. Dấu này mất khi bạn đổi proxy trong AdsPower rồi bấm **Đã đổi proxy**, hoặc khi host:port của proxy đổi. Lịch sử email đã xóa vẫn giữ.
 
 Đã thử 2026-11-15 bằng email và profile TEST (#84, #85), proxy thử #12: tạo profile → lưu lần đầu (1 cookie + fingerprint); kiểm đăng nhập → cookie trong cùng file bản lưu tăng 1 → 14; xóa email → profile bị xóa, proxy #12 báo cần đổi, tạo profile cho email TEST khác bị từ chối vì hết proxy; Hoàn tác → email về trạng thái "Trong thùng rác" kèm bản lưu có dữ liệu trình duyệt; đặt hạn về quá khứ → 2 bundle và 1 bản sao dữ liệu trình duyệt bị xóa, bundle của profile khác còn nguyên. Chưa thử: chờ đủ 7 ngày thật, nhánh cập nhật cookie mỗi 30 phút và nhánh "sau khi profile đóng" (chỉ nhánh sau khi kiểm đăng nhập được chạy), hộp thoại xóa của profile thật chưa gắn email.
+
+### Máy bắt buộc bản đã đo (hiện là macOS)
+
+Điều kiện lấy từ `HOST_TRAITS.rebuildNeedsMeasurement` (`src/platform/host.js`, đọc qua `host-needs.js`). Trên máy đó dashboard không tạo ra bản dữ liệu mà chính máy này từ chối dựng:
+
+- **Xuất** luôn đo: ô "Đo fingerprint" tích sẵn và khóa, server cũng tự đo dù yêu cầu không gửi. Profile đang mở thì dòng đó báo lỗi bằng tiếng Việt và không lưu gì.
+- **Lưu lần đầu** của profile đang mở: không ghi bản nào. Đóng bằng nút Đóng của dashboard thì đo và lưu sau đó, xếp sau việc đang chạy (**công cụ mở ẩn profile đó một lần**); đóng trong app AdsPower thì lưu khi trang dashboard thấy lần đóng, hoặc ở lượt làm mới cookie mỗi 30 phút. Lưu lần đầu thất bại thì 6 giờ sau mới tự thử lại (mọi máy), để không mở đi mở lại; khởi động lại server, hoặc một lần gắn email mới trên profile đang mở, bỏ khoảng chờ đó.
+- Bản chưa đo **đã có sẵn** không được lượt làm mới cookie tự đo lại. Nó chỉ có bản đo khi bạn bấm "Xuất", hoặc khi một thao tác gắn email / đổi tên / thêm email khớp tên chạy trên profile **đang đóng** (khi đó công cụ mở ẩn để đo như lần lưu đầu).
+- **Hiển thị bản chưa đo:** tab "Dữ liệu đã xuất" ghi rõ và khóa nút Nạp; hộp Khôi phục chỉ còn đường thùng rác; lời từ chối `UNMEASURED_BUNDLE` hiện bằng tiếng Việt kèm cách làm.
 
 ### Xóa, khôi phục, gia hạn
 
