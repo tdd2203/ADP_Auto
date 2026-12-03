@@ -59,7 +59,15 @@ function mainProcessCommandLine(profileId) {
 /** The launch switches the verify gate compares with what is stored on the profile. Pure. */
 export function screenSwitches(commandLine) {
   const value = (name) => new RegExp(`(?:^|\\s)"?--${name}=([^\\s"]+)`).exec(String(commandLine ?? ''))?.[1] ?? null;
-  return { scaleFactor: value('force-device-scale-factor'), windowSize: value('window-size') };
+  // --screen-info holds spaces inside braces; only reported when present.
+  const screenInfo = /(?:^|\s)"?--screen-info=(\{[^}]*\})/.exec(String(commandLine ?? ''))?.[1];
+  // With --screen-info (a Mac profile's stored screen) the other two switches stored with it are reported too:
+  // a rebuild carries all four. Elsewhere they stay out.
+  // The last occurrence, which is the one Chrome takes: AdsPower puts its own --force-color-profile=srgb before the
+  // stored one (measured 2026-12-03).
+  const last = (name) => [...String(commandLine ?? '').matchAll(new RegExp(`(?:^|\\s)"?--${name}=([^\\s"]+)`, 'g'))].at(-1)?.[1] ?? null;
+  const extra = screenInfo ? Object.entries({ windowPosition: last('window-position'), colorProfile: last('force-color-profile') }).filter(([, v]) => v !== null) : [];
+  return { scaleFactor: value('force-device-scale-factor'), windowSize: value('window-size'), ...(screenInfo ? { screenInfo, ...Object.fromEntries(extra) } : {}) };
 }
 
 /**
@@ -133,8 +141,8 @@ function readLaunchSettings(encoded, commandLine, readFile) {
 }
 
 /**
- * What the gate needs from an OPEN profile's browser process (measured on Windows only; the macOS
- * process lookup in src/platform/macos.js is unverified): the four seeds and the two screen switches.
+ * What the gate needs from an OPEN profile's browser process (measured on Windows and macOS): the four seeds
+ * and the screen switches.
  * The command line itself (proxy credentials) never leaves this module.
  * settings: true adds `launch` (launchSettings). commandLine / readFile are replaced in unit tests only.
  * Retries for up to ~3 s in case the process is still starting.

@@ -4,6 +4,7 @@
 //   export  <profile_id> [--measure] [--show] [--out file]   save cookies, UA, proxy (+ measured fingerprint) to data/bundles/
 //   inspect <bundle.json> [--site host]             summary of a bundle, no secrets
 //   import  <bundle.json> [--test] [--name N] [--group G]   always build a NEW profile from a bundle
+//                                                   (macOS: only from a bundle exported with --measure, or by retire)
 //   retire  <profile_id> --yes [--show]             export (measured, noise seeds) + back up the browser data folder,
 //                                                   read both back, then DELETE (rule 1: the only way a real profile is deleted)
 //   restore <bundle.json> [--recreate] [--test] [--group G] [--no-cache]  recycle bin first (same profile), else recreate

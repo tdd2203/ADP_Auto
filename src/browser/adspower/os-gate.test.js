@@ -32,12 +32,12 @@ test('detectHostOs: Windows x64 and macOS arm64 only', () => {
 test('Mac presets: 14 machines, unique keys, every core count is one AdsPower accepts', () => {
   assert.equal(MAC_PRESETS.length, 14);
   assert.equal(new Set(MAC_PRESETS.map((p) => p.key)).size, 14);
-  const drawable = presetsForOs('mac');
+  const drawable = presetsForOs('mac', { hostChip: null }); // the table itself (a Mac host narrows it: mac-new-profile.test.js)
   assert.ok(drawable.length > 0);
   for (const p of drawable) {
     assert.ok(CPU_VALUES.includes(p.hardware_concurrency), `${p.key} cores ${p.hardware_concurrency}`);
     assert.equal(p.os, 'mac');
-    assert.equal(p.device_memory, '8');
+    assert.ok(['16', '32'].includes(p.device_memory), `${p.key} memory ${p.device_memory}`); // mac-memory.test.js
     assert.equal(p.gpu_vendor, 'apple');
     assert.ok(p.webgl_config.unmasked_renderer.includes(`Metal Renderer: ${p.chip},`));
     assert.equal(p.webgl_config.webgpu.webgpu_switch, '1');
@@ -70,7 +70,7 @@ test('newProfileFingerprint: per-OS defaults, caller wins', () => {
     assert.equal(fp.media_devices, '1');
     assert.equal(fp.device_name_switch, '1');
     assert.deepEqual(fp.mac_address_config, { model: '1', address: '' });
-    assert.equal(fp.device_memory, '8');
+    assert.equal(fp.device_memory, fp === win ? '8' : m3.device_memory);
     assert.deepEqual([fp.fonts, fp.automatic_timezone, fp.location_switch, fp.location, fp.do_not_track], [['all'], '1', '1', 'ask', 'default']);
   }
   for (const half of [{ latitude: '2' }, { longitude: '1' }]) assert.equal(newProfileFingerprint(half, WINDOWS_PRESETS[0], 'windows').location_switch, '0');
@@ -270,29 +270,34 @@ test('windows gate: Windows 10 platformVersion passes, duplicate seeds fail, noi
 });
 
 const m4max = MAC_PRESETS.find((p) => p.chip === 'Apple M4 Max');
+const MAC_ARGS = ['--screen-info={3024x1964 devicePixelRatio=2 colorDepth=30 workAreaTop=76 isInternal=1}', '--window-size=1280,900'];
+const macUa = (over = {}) => uaData({ platform: 'macOS', platformVersion: '15.6.1', architecture: 'arm', ...chList('155.0.8059.40'), ...over });
 const goodMac = () => ({
   probe: {
     userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36',
-    uaData: uaData({ platform: 'macOS', platformVersion: '15.6.1', architecture: 'arm' }),
-    hardwareConcurrency: 16, deviceMemory: 8, languages: 'en-US,en', canvas: 'hash-1',
+    uaData: macUa(),
+    hardwareConcurrency: 16, deviceMemory: 32, languages: 'en-US,en', canvas: 'hash-1',
     webgl: JSON.stringify({ vendor: 'Google Inc. (Apple)', renderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Max, Unspecified Version)' }),
   },
   gate: {
     navigatorPlatform: 'MacIntel', uaOsToken: 'Macintosh; Intel Mac OS X 10_15_7', webgpuAdapter: true, webgpuVendor: 'apple', webgpuArch: 'metal-3',
-    screenW: 800, screenH: 600, outerW: 1280, outerH: 900, availTop: 0, cssScreenMatch: true, // hidden: no real screen
+    webgpuSubgroupMin: 32, webgpuSubgroupMax: 32, webglMaxVertexUniformVectors: 1024, uaFullVersion: '155.0.8059.40',
+    screenW: 1512, screenH: 982, availW: 1512, availH: 944, availTop: 38, dpr: 2, colorDepth: 30, colorGamutP3: true, outerW: 1280, outerH: 900, cssScreenMatch: true, cssDprMatch: true,
     canvasDiff1b: 0, canvasSameUrl: true, canvasDecodedDiff: 21, audioDeterministic: true, audioA1: '124.04', audioA2: '124.04',
     voicesCount: 199, voicesLocal: 180, fontsWindowsOnly: '', fontsMacOnly: 'Menlo,Monaco', timezone: 'America/New_York', tzOffsets: '300/240',
   },
-  kernel: '155.0.8059.40', seeds: null, switches: null,
+  kernel: '155.0.8059.40',
+  seeds: { canvas_id: 11, webgl_image_id: 12, audio_id: 13, client_rects_id: 14 },
+  switches: { scaleFactor: null, windowSize: '1280,900', screenInfo: MAC_ARGS[0].slice('--screen-info='.length) },
 });
-const macArgs = (over = {}) => ({ os: 'mac', preset: m4max, chromeVersion: '155', allowedVersions: ['155'], languages: ['en-US', 'en'], country: 'us', launchArgs: null, screenResolution: 'none', ...goodMac(), ...over });
+const macArgs = (over = {}) => ({ os: 'mac', preset: m4max, chromeVersion: '155', allowedVersions: ['155'], languages: ['en-US', 'en'], country: 'us', launchArgs: MAC_ARGS, screenResolution: 'none', hostChip: 'Apple M4 Max', ...goodMac(), ...over });
 
 test('mac gate: a coherent Apple Silicon Mac passes hidden; x86, old macOS, wrong chip, canvas wobble, 67 voices fail', () => {
   assert.deepEqual(verifyProfile(macArgs()).fails, []);
   const g = goodMac();
   const cases = {
-    'x86 roll': { probe: { ...g.probe, uaData: uaData({ platform: 'macOS', platformVersion: '15.6.1' }) } },
-    'macOS older than the chip': { probe: { ...g.probe, uaData: uaData({ platform: 'macOS', platformVersion: '14.6.0', architecture: 'arm' }) } },
+    'x86 roll': { probe: { ...g.probe, uaData: macUa({ architecture: 'x86' }) } },
+    'macOS older than the chip': { probe: { ...g.probe, uaData: macUa({ platformVersion: '14.6.0' }) } },
     'wrong chip': { probe: { ...g.probe, webgl: JSON.stringify({ vendor: 'Google Inc. (Apple)', renderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)' }) } },
     'wrong webgl vendor': { probe: { ...g.probe, webgl: JSON.stringify({ vendor: 'Google Inc. (Intel)', renderer: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Max, Unspecified Version)' }) } },
     'voices unreadable': { gate: { ...g.gate, voicesCount: null } },
@@ -316,21 +321,21 @@ test('mac gate: M4 Max chip name does not match plain M4; noise off requires dec
   assert.ok(r.fails.some((f) => f.startsWith('renderer=')));
   assert.equal(verifyProfile(macArgs({ noise: false })).ok, false);
   assert.equal(verifyProfile(macArgs({ noise: false, gate: { ...g.gate, canvasDecodedDiff: 0 } })).ok, true);
-  const shown = { ...g.gate, screenW: 1728, screenH: 1117, availW: 1728, availH: 1010 };
+  const shown = { ...g.gate, screenW: 1728, screenH: 1117, availW: 1728, availH: 1010, availTop: 0 };
   // as in the reference: the window is compared with the screen, not with the area above the Dock
-  assert.equal(verifyProfile(macArgs({ headless: false, gate: { ...shown, availTop: 33, outerH: 1060 } })).ok, true);
-  assert.equal(verifyProfile(macArgs({ headless: false, gate: shown })).ok, false); // no menu bar
-  assert.equal(verifyProfile(macArgs({ headless: false, gate: { ...shown, availTop: 33 } })).ok, true);
-  assert.equal(verifyProfile(macArgs({ headless: false, gate: { ...shown, availTop: 33, outerW: 3000 } })).ok, false); // window wider than the screen
+  assert.equal(verifyProfile(macArgs({ headless: false, hostDisplays: [{ width: 1728, height: 1117, dpr: 2 }], gate: { ...shown, availTop: 33, outerH: 1060 } })).ok, true);
+  assert.equal(verifyProfile(macArgs({ headless: false, hostDisplays: [{ width: 1728, height: 1117, dpr: 2 }], gate: shown })).ok, false); // no menu bar
+  assert.equal(verifyProfile(macArgs({ headless: false, hostDisplays: [{ width: 1728, height: 1117, dpr: 2 }], gate: { ...shown, availTop: 33 } })).ok, true);
+  assert.equal(verifyProfile(macArgs({ headless: false, hostDisplays: [{ width: 1728, height: 1117, dpr: 2 }], gate: { ...shown, availTop: 33, outerW: 3000 } })).ok, false); // window wider than the screen
   assert.equal(verifyProfile(macArgs({ gate: { ...g.gate, voicesLocal: 0 } })).ok, true); // reference rule: only the 67 count
 });
 
-test('mac dedup is by rendered canvas hash and audio value', () => {
+test('mac dedup is by rendered canvas hash and audio value, and by the seeds', () => {
   const g = goodMac();
   const id = identityOf({ os: 'mac', ...g });
-  assert.deepEqual(id, { canvas: 'hash-1', audio: '124.04' });
+  assert.deepEqual(id, { canvas: 'hash-1', audio: '124.04', canvasSeed: 11, audioSeed: 13 });
   const seen = addSeen(newSeen(), id);
-  assert.deepEqual(verifyProfile(macArgs({ seen })).fails, ['duplicateCanvasHash(hash-1)', 'duplicateAudioHash(124.04)']);
+  assert.deepEqual(verifyProfile(macArgs({ seen })).fails, ['duplicateCanvasHash(hash-1)', 'duplicateCanvasSeed(11)', 'duplicateAudioHash(124.04)', 'duplicateAudioSeed(13)']);
   assert.deepEqual(identityOf({ os: 'windows', seeds: { canvas_id: 1, audio_id: 2 } }), { canvas: 1, audio: 2 });
 });
 
@@ -500,6 +505,7 @@ class FakeAds extends AdsPower {
   constructor() {
     super({
       cliPath: 'unused', apiKey: 'k', testApiKey: 't', account: 'real',
+      kernelBuild: (version) => `${version}.0.8059.40`, // a Mac profile pins its UA to the kernel's build
       kernelSettingsFile: path.join(os.tmpdir(), `ks-${process.pid}.json`),
       kernelLedgerFile: path.join(os.tmpdir(), `kl-${process.pid}.jsonl`),
     });
@@ -713,7 +719,7 @@ test('createProfile: the recreate path (version named) is untouched', async () =
   });
 });
 
-test('createProfile: caller screen none -> no launch args; caller size -> its own launch args; mac -> none', async () => {
+test('createProfile: caller screen none -> no launch args; caller size -> its own launch args; mac -> screen-info', async () => {
   await withFake(async (ads) => {
     const make = (fp, opts = { os: 'windows' }) => ads.createProfile({ name: 'x', proxyid: '5', fingerprint_config: fp }, { country: 'VN', ...opts });
     assert.equal((await make({ screen_resolution: 'none' })).launch_args, null);
@@ -722,7 +728,8 @@ test('createProfile: caller screen none -> no launch args; caller size -> its ow
     const [w, h] = sized.launch_args[1].split('=')[1].split(',').map(Number);
     assert.ok(w < 1366 && h < 728);
     const mac = await make({}, { os: 'mac' });
-    assert.deepEqual([mac.host_os, mac.screen_resolution, mac.launch_args], ['mac', 'none', null]);
+    assert.deepEqual([mac.host_os, mac.screen_resolution], ['mac', 'none']);
+    assert.match(mac.launch_args[0], /^--screen-info=\{\d+x\d+ devicePixelRatio=2 /);
   });
 });
 

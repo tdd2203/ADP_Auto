@@ -22,11 +22,19 @@ import { evaluateInNewTab } from '../adspower/cdp.js';
 import { FINGERPRINT_PROBE } from '../adspower/fingerprint-probe.js';
 import { CPU_VALUES } from '../adspower/hardware-presets.js';
 import { clientHintsFromUaData, CLIENT_HINT_FIELDS, REQUIRED_CLIENT_HINTS } from '../adspower/client-hints.js';
+import { detectHostOs, HOST_TRAITS } from '../../platform/index.js';
 
 import { settingsFromLaunch, settingsForBundle } from './settings.js';
 
 const PROBE_URL = 'https://example.com/'; // neutral https page: secure context, touches no account
-const MEMORY_VALUES = ['2', '4', '6', '8'];
+/** The host this runs on; Windows (the narrower memory set) when it is not a supported one. */
+function currentHost() {
+  try {
+    return detectHostOs();
+  } catch {
+    return 'windows';
+  }
+}
 
 /** Run the probe in an already-open browser (CDP websocket). */
 export function probeFingerprint(ws) {
@@ -161,9 +169,10 @@ export function clientHintsForBundle(bundle) {
  * @param {object} [options]
  * @param {boolean} [options.noiseSeeds] the bundle also carries the source's noise seeds
  * @param {'0'|'1'|null} [options.speech] the source's speech_switch, when known
+ * @param {'windows'|'mac'} [options.os] the host the profile is built on (default: this one)
  * @returns {{config: object, clientHints: object|null, gaps: string[]}}
  */
-export function configFromMeasurement(fp, { noiseSeeds = false, speech = null } = {}) {
+export function configFromMeasurement(fp, { noiseSeeds = false, speech = null, os = currentHost() } = {}) {
   const config = {};
   // Per-profile values that MAY differ after a recreate (measured: #15 vs #18 differed in
   // canvas/webglImage/audio; TEST #35 vs #37 in canvas/webglImage/voices). Copying the noise seeds
@@ -190,7 +199,7 @@ export function configFromMeasurement(fp, { noiseSeeds = false, speech = null } 
   else if (cpu) gaps.push(`hardwareConcurrency ${cpu} (API accepts ${CPU_VALUES.join('/')})`);
 
   const mem = String(fp.deviceMemory ?? '');
-  if (MEMORY_VALUES.includes(mem)) config.device_memory = mem;
+  if (HOST_TRAITS[os].memoryValues.includes(mem)) config.device_memory = mem;
   else if (mem && mem !== 'null') gaps.push(`deviceMemory ${mem}`);
 
   const { hints: clientHints, missing } = clientHintsFromMeasurement(fp);

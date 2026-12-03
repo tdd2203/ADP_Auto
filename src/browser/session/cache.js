@@ -12,8 +12,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PROJECT_ROOT } from '../adspower/index.js';
 import { defaultCacheRoot } from '../../platform/index.js';
+import { loadDotEnv } from '../adspower/config.js';
 
 // The default comes from src/platform (known on Windows; on macOS ADS_CACHE_DIR must be set).
+loadDotEnv(); // read here, at import: .env must be loaded first, or on a Mac (no default folder) the root is empty
 export const CACHE_ROOT = process.env.ADS_CACHE_DIR || defaultCacheRoot() || '';
 export const CACHE_BACKUP_DIR = path.join(PROJECT_ROOT, 'data', 'cache-backups');
 

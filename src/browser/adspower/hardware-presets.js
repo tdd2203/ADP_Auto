@@ -16,7 +16,9 @@
 // path keeps the source machine's exact hardware and never calls into here.
 //
 // Constraints (measured / project rules):
-// - device_memory is W3C/Chromium-capped at 8: every preset reports "8" (never higher).
+// - device_memory: every WINDOWS preset reports "8" (unchanged). Chromium 155 itself clamps desktop deviceMemory to
+//   32, not 8, and AdsPower took 16 and 32 on a Mac (measured 2026-12-03); the Mac presets carry 16 / 32
+//   (mac-presets.js). What a real Windows Chrome 155 reports has not been measured.
 // - hardware_concurrency: AdsPower accepts 2,3,4,6,8,10,12,16,20,24,32,64 (measured 2026-12-01: 10, 12
 //   and 24 created and read back as navigator.hardwareConcurrency; 14 refused with exactly that list).
 //   The CLI's own reference page still lists only 2/4/6/8/16/32 - it is out of date.
@@ -31,13 +33,13 @@
 // host. The FORMAT is proven; the exact hex is not AdsPower-verified. Spot-check against real AdsPower
 // output if exactness matters (see src/browser/adspower/README.md, "Hardware presets").
 
-import { MAC_PRESETS } from '../../platform/index.js';
+import { MAC_PRESETS, macPresetsForChip, hostGpuChip } from '../../platform/index.js';
 
 export { MAC_PRESETS };
 
 /** hardware_concurrency values AdsPower accepts (the API's own error message, measured 2026-12-01). */
 export const CPU_VALUES = ['2', '3', '4', '6', '8', '10', '12', '16', '20', '24', '32', '64'];
-/** deviceMemory is capped at 8 by the platform; every preset reports this. */
+/** device_memory of every Windows preset. */
 export const DEVICE_MEMORY = '8';
 
 /**
@@ -50,7 +52,7 @@ export const DEVICE_MEMORY = '8';
  * @property {string} gpu_vendor what the WebGPU adapter must report (adapter.info.vendor)
  * @property {string} [gpu_arch] same for adapter.info.architecture; only where measured
  * @property {string} hardware_concurrency one of CPU_VALUES
- * @property {string} device_memory always DEVICE_MEMORY
+ * @property {string} device_memory DEVICE_MEMORY on Windows; '16' or '32' on Mac
  * @property {'2'} webgl
  * @property {{unmasked_vendor:string, unmasked_renderer:string, webgpu:{webgpu_switch:'1'}}} webgl_config
  */
@@ -127,8 +129,8 @@ export function makePreset(key, { label, weight, form, cores, vendor, model, hex
 // được đừng cao quá") — a MID-RANGE fleet. No weak 4-core/old-iGPU specs, and no flagship 4080/32-core
 // builds: mainstream 1080p/1440p gaming GPUs (RTX 3060 / 4060 / 4060 Ti, RX 7600) with 8–16 logical
 // cores, plus a decent ultrabook as the floor. GPU<->cores stay coherent ("rà tính hợp lý"). NOTE
-// device_memory stays '8': the W3C/Chromium cap every browser reports (a 16/32 GB PC also reports 8),
-// NOT a cheap spec — raising it would leak the real machine, so RAM is bounded by the platform.
+// device_memory stays '8' on Windows until a real Windows Chrome 155 is measured (older Chrome capped it at 8;
+// Chromium 155 clamps desktop values to 32).
 // `arch` = the WebGPU architecture, set only where it was measured; the gate then checks vendor AND
 // architecture (vendor only on a preset without it). All six were measured on this host 2026-12-01, Chrome
 // 155, hidden (gate-measure-20261201-170951, create-verified-hidden-20261201-170025 / -170156): Iris Xe,
@@ -198,13 +200,19 @@ for (const p of MAC_PRESETS) {
 
 /**
  * The presets a host OS may draw from: Windows machines on a Windows host, Apple Silicon Macs on a Mac
- * host.
+ * host. On a Mac only the presets of the host's own GPU chip keep their weight (AdsPower replaces the GPU label,
+ * never the GPU); the others stay in the list with weight 0, so a rebuild or an old report can still name them.
  * @param {'windows'|'mac'} os
+ * @param {{hostChip?:string|null}} [opts] Mac only; default: measured on this computer (null off a Mac: the
+ *        table as it is)
  * @returns {HardwarePreset[]}
  */
-export function presetsForOs(os) {
+export function presetsForOs(os, { hostChip } = {}) {
   if (os === 'windows') return WINDOWS_PRESETS;
-  if (os === 'mac') return MAC_PRESETS;
+  if (os === 'mac') {
+    const chip = hostChip === undefined ? hostGpuChip() : hostChip;
+    return chip ? macPresetsForChip(chip) : MAC_PRESETS;
+  }
   throw new Error(`presetsForOs: unknown OS ${JSON.stringify(os)}`);
 }
 

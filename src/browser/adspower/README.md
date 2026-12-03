@@ -109,9 +109,9 @@ Bản chính khớp ở cả ba. **Số build trong `fullVersionList` có thể 
 
 Gộp từ hai nhánh `claude/zen-cerf-db348b` và `claude/verify-gate-os` (2026-12-02). Chỉ áp cho **profile mới** (không nêu bản Chrome). Đường tạo lại từ gói không bị đụng. Giá trị người gọi đặt trong `fingerprint_config` luôn thắng.
 
-| Trường | Windows | Mac (chưa chạy trên máy Mac) | Lý do |
+| Trường | Windows | Mac (đo 2026-12-03, xem "Máy Mac" bên dưới; chỗ nào khác thì theo mục đó) | Lý do |
 |---|---|---|---|
-| GPU, số nhân, RAM 8 | một trong 5 máy Intel gen-12lp (`hardware-presets.js`; 5 máy card rời giữ trong danh sách với tỉ lệ 0, xem "Năng lực GPU") | một trong 14 máy chip Apple (`src/platform/mac-presets.js`) | một máy thật, không bốc rời |
+| GPU, số nhân, RAM (Windows 8; Mac 16 / 32) | một trong 5 máy Intel gen-12lp (`hardware-presets.js`; 5 máy card rời giữ trong danh sách với tỉ lệ 0, xem "Năng lực GPU") | một trong 14 máy chip Apple (`src/platform/mac-presets.js`) | một máy thật, không bốc rời |
 | `screen_resolution` | ghim theo kiểu máy, kèm `launch_args` lưu vào profile | `none` | chủ dự án 2026-12-01 |
 | `webrtc` | `forward` | `forward` | chủ dự án 2026-12-01 |
 | `canvas`, `webgl_image`, `client_rects`, `audio` | `1` | `1` | không lộ hash của máy thật |
@@ -205,7 +205,36 @@ Vì vậy trên máy Intel này, profile mới chỉ bốc máy Intel gen-12lp; 
 | Sau khi ghi tabs / cookie / tài khoản bằng `update-browser`, mở lại | vẫn qua cổng, nhân 155, ngôn ngữ và số nhiễu không đổi (e2e S6e) |
 | Đối chứng tắt nhiễu | canvas `8468886dca6f`, ảnh WebGL `17d6e4c12eae83 / c602084b2ac54`; không profile bật nhiễu nào trùng |
 
-Chưa đo: mọi thứ trên máy Mac; nhiều profile một đợt (máy chỉ còn 1 chỗ trống); profile thật; máy / GPU khác; mở từ giao diện AdsPower. Đường dựng lại từ gói (`src/browser/session/`) chưa chép các cài đặt mới (`screen_resolution`, `launch_args`, `webrtc`, `speech_switch`, `media_devices`, số nhân ngoài 2/4/6/8/16/32).
+Chưa đo (đoạn này viết trên máy Windows; số đo trên Mac ở mục "Máy Mac"): nhiều profile một đợt (máy chỉ còn 1 chỗ trống); profile thật; máy / GPU khác; mở từ giao diện AdsPower. Đường dựng lại từ gói (`src/browser/session/`) chưa chép các cài đặt mới (`screen_resolution`, `launch_args`, `webrtc`, `speech_switch`, `media_devices`, số nhân ngoài 2/4/6/8/16/32).
+
+### Máy Mac (đo 2026-12-03, Apple M4 Max, Chrome 155, ẩn, profile `TEST-`; số liệu `out/score/round-02/`)
+
+| Việc | Cách làm | Đo được |
+|---|---|---|
+| Preset | Chỉ bốc preset đúng chip GPU của máy (`hostGpuChip`, `system_profiler`); các preset khác tỉ lệ 0 | trên máy này còn một preset: `mac_m4_max_16c` |
+| User-Agent | Ghim đúng bản đầy đủ của nhân (đọc từ thư mục nhân AdsPower) | `fullVersionList` = `uaFullVersion` = nhân; UA trang thấy vẫn `155.0.0.0` |
+| `client_hints` | Ghi đủ 7 khóa sau khi tạo (`arm`, `64`, `macOS`, bản macOS của preset) | 6/6 trang thấy `arm` và đúng `platform_version` đã ghi |
+| Màn hình khi ẩn | `screen_resolution` `none` + `launch_args` lưu trên profile: `--screen-info` (pixel vật lý), `--window-size`, `--window-position`, `--force-color-profile=display-p3-d65` | 6/6 trang thấy đúng cỡ, dpr 2, menu bar, cửa sổ nằm trong vùng trống |
+| Số nhiễu | `HOST_TRAITS.mac.seeds` bật; cổng đòi có số và không trùng cả số lẫn hash | 6/6 đọc được |
+| Cổng kiểm | thêm so bản đầy đủ, `hostGpu`, màn hình đúng máy của preset (800x600 luôn trượt), `launchArgs` | 26 kiểm, 6/6 đạt 26/26 |
+
+AdsPower trên Mac: `screen_resolution` ghim cho đúng cỡ nhưng dpr 1; `--force-device-scale-factor=2` chia nhỏ màn hình.
+
+Cửa sổ hiện (đo 2026-12-03, `measure-visible.mjs`): trang thấy màn hình thật của máy như Chrome thật, cửa sổ đúng cỡ và vị trí đã lưu; `--screen-info` không tác dụng. Cổng đòi màn hình trùng một màn hình của máy (`hostDisplays`: cỡ và dpr). Cùng một profile vì vậy báo màn hình và hash `clientRects` khác nhau giữa ẩn và hiện.
+
+Chưa đo: tác dụng của `--force-color-profile` trên cửa sổ hiện (màn hình máy này vốn đã p3); đọc màn hình Retina; `dynamic-range: high` vẫn `false`; chip khác M4 Max; cỡ màn hình và `colorDepth` lấy theo thông số công bố, chưa đo trên máy thật. Dựng lại từ gói không đo (`export` không `--measure`): trên macOS bị từ chối từ vòng 4.
+
+Dựng lại từ gói (đo 2026-12-03, `out/score/round-03/`): bốn cờ `--screen-info`, `--window-size`, `--window-position`, `--force-color-profile` được chép, `screen_resolution` `none` (AdsPower tự thêm `--force-color-profile=srgb` đứng trước, nên đọc lần xuất hiện cuối). Gói macOS có đo mà thiếu cờ màn hình thì được bốc một màn của đúng chip (lặp lại được). Cổng trên Mac không còn bỏ qua `screen` / `launchArgs`.
+
+Tên múi giờ (đo 2026-12-03): Chrome thật 158 và profile Chrome 155 đều báo `Asia/Saigon`; BrowserScan trừ 10% ở cả hai. Chủ dự án chấp nhận, không phải lỗi.
+
+### `deviceMemory` (đo 2026-12-03, Apple M4 Max 64 GB; số liệu `out/score/round-04/`)
+
+- Chrome thật 155.0.8059.39 (Chrome for Testing) và 158.0.8127.91 trên máy này báo **32** (ẩn và hiện cửa sổ, cả trong Worker). Chromium 155 làm tròn RAM về lũy thừa 2 (hòa thì lấy dưới) và kẹp desktop trong 2..32.
+- `fingerprint_config.device_memory` qua CLI `ads` trên nhân 155: bỏ trống → trang báo 8; `default` → 32; `2`,`4`,`8`,`16`,`32` → đúng số đó; `6` → 4. Tài liệu CLI chỉ liệt kê `default/2/4/6/8`.
+- Preset Mac: chip Max / Ultra `32`, chip khác `16` (chỉ M4 Max được đo trên máy thật). Cổng `memory` của profile mới lấy giá trị từ preset; của profile dựng lại trên Mac thì đòi đúng giá trị của nguồn. Dựng lại trên Mac chép cả `16`, `32`.
+- Preset Windows giữ `8`: chưa đo Chrome 155 thật trên Windows.
+- Profile Mac tạo trước thay đổi này vẫn báo 8.
 
 ## Số nhiễu canvas / ảnh WebGL / audio / ClientRects
 

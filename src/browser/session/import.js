@@ -3,7 +3,8 @@ import { TEST_PREFIX } from '../adspower/index.js';
 import { markedUnchecked, remarkFailed } from '../adspower/gate-mark.js';
 import { toImportCookies, parseExportedCookies } from './cookies.js';
 import { validateBundle } from './bundle.js';
-import { noiseModesForSeeds, settingsForBundle } from './settings.js';
+import { noiseModesForSeeds, settingsForBundle, screenForRebuild } from './settings.js';
+import { detectHostOs, HOST_TRAITS } from '../../platform/index.js';
 import { kernelCheck, allowedKernels, proxyProblem } from './export.js';
 import { canCopySeeds, writeSeeds, canWriteClientHints, clientHintsForBundle, configFromMeasurement } from './fingerprint.js';
 
@@ -38,14 +39,17 @@ export function audioModeForSeeds(seeds) {
  * fingerprint_config of a profile recreated from this bundle. Pure. Later entries win; UA and kernel are last
  * (rule 7: always explicit and on the same major version, never "latest"). Hardware is derived again from the
  * measurement, so bundles exported when only six core counts were known get 10 / 12 / 20 / 24 back too.
+ * `os`: the host the profile is built on (screenForRebuild); without it only what the bundle carries.
  */
-export function rebuildFingerprint(bundle, kernel) {
+export function rebuildFingerprint(bundle, kernel, { os = null } = {}) {
   const measured = bundle.fingerprint?.measured;
   const settings = settingsForBundle(bundle);
+  const screen = screenForRebuild(bundle, os);
   const fp = {
     ...(bundle.config.fingerprint_config ?? {}),
-    ...(measured ? configFromMeasurement(measured).config : {}),
+    ...(measured ? configFromMeasurement(measured, { os: os ?? undefined }).config : {}),
     ...settings.config,
+    ...(screen.screen_resolution ? { screen_resolution: screen.screen_resolution } : {}),
     ...noiseModesForSeeds(bundle.noise?.seeds),
     ua: bundle.config.ua,
     browser_kernel_config: kernel,
@@ -66,6 +70,25 @@ async function tryWrite(fn) {
 }
 
 /**
+ * Refuses, before anything is created, a bundle this host cannot build a coherent profile from: on macOS one without
+ * a measurement of the source (round 3: the profile reported 800x600 dpr 1, x86, 4 cores and fr-FR, and the gate
+ * could only answer "not-measured").
+ * @throws {Error} err.code = 'UNMEASURED_BUNDLE'
+ */
+export function assertBundleBuildable(bundle, os) {
+  if (!HOST_TRAITS[os]?.rebuildNeedsMeasurement || bundle.fingerprint?.measured) return;
+  const err = new Error(
+    `Not creating a profile from bundle of ${bundle.source.profile_id}: it has no measurement of the source, and on macOS ` +
+    'a profile built without one does not look like a Mac (measured: screen 800x600 dpr 1, architecture x86, 4 cores, fr-FR). ' +
+    'Nothing was created. Export the source again with the measurement: node src/cli/index.js export <profile_id> --measure ' +
+    '(it opens the profile once, hidden). If the source was deleted less than 30 days ago, restore it from the recycle bin ' +
+    '(restore without --recreate) and export it then.',
+  );
+  err.code = 'UNMEASURED_BUNDLE';
+  throw err;
+}
+
+/**
  * @param {import('../adspower/index.js').AdsPower} ads
  * @param {import('./bundle.js').Bundle} bundle
  * @param {object} [options]
@@ -75,12 +98,15 @@ async function tryWrite(fn) {
  * @param {string} [options.groupId] default: the source profile's group
  * @param {string} [options.lock]   why the source must not be used (verify gate): the new profile is marked the same.
  *   null: the caller knows it passed. Default: decided by the mark in the source's remark
+ * @param {'windows'|'mac'} [options.os] default: this host
  * @returns {Promise<{profile_id:string, profile_no:string, name:string, noiseSeeds:object|null, clientHints:object|null, cookieCount:number, cookieCheck:object}>}
  *   clientHints: null (bundle has no uaData), or {written:true, fields} / {written:false, error}.
  *   launchArgs, languages: null (the bundle has none), or {written:true} / {written:false, error}.
  */
 export async function importBundle(ads, bundle, options = {}) {
   validateBundle(bundle);
+  const os = options.os ?? detectHostOs();
+  assertBundleBuildable(bundle, os);
   // Named version: createProfile pins UA = kernel to it and does not count it in the new-profile quota.
   const kernel = kernelForBundle(bundle, allowedKernels(ads)); // throws before anything is created
   // Proxy is mandatory (owner's rule): a real import uses the source's proxy and stops when it has none.
@@ -91,6 +117,7 @@ export async function importBundle(ads, bundle, options = {}) {
     throw new Error('The bundle carries noise seeds but the wrapper cannot write them (writeNoiseSeeds missing). Nothing was created.');
   }
   const cookies = toImportCookies(bundle.cookies);
+  const screen = screenForRebuild(bundle, os);
   const baseName = options.name ?? bundle.source.name ?? '';
   // Add the test prefix once: a bundle exported from a TEST profile already carries it.
   const needsPrefix = options.test && !baseName.startsWith(TEST_PREFIX);
@@ -110,7 +137,7 @@ export async function importBundle(ads, bundle, options = {}) {
     ...(options.test
       ? ads.testProxy()
       : { user_proxy_config: bundle.config.user_proxy_config }), // checked above: never no_proxy
-    fingerprint_config: rebuildFingerprint(bundle, kernel),
+    fingerprint_config: rebuildFingerprint(bundle, kernel, { os }),
   };
   if (cookies.length) params.cookie = JSON.stringify(cookies);
 
@@ -146,8 +173,8 @@ export async function importBundle(ads, bundle, options = {}) {
   // Not create-browser fields (launch args) or dropped by the CLI there (languages): written like the seeds,
   // before the first open. The source's own list (what its sites have been seeing), minus an injected fr-FR.
   const settings = settingsForBundle(bundle);
-  const launchArgs = settings.launch_args
-    ? await tryWrite(() => ads.updateProfile(created.profile_id, { launch_args: settings.launch_args }))
+  const launchArgs = screen.launch_args
+    ? await tryWrite(() => ads.updateProfile(created.profile_id, { launch_args: screen.launch_args }))
     : null;
   const languages = settings.languages
     ? await tryWrite(() => ads.writeLanguages(created.profile_id, { language: settings.languages, language_switch: '0', page_language_switch: '1' }))
@@ -160,6 +187,7 @@ export async function importBundle(ads, bundle, options = {}) {
     noiseSeeds,
     clientHints,
     launchArgs,
+    rebuildGaps: screen.gap ? [screen.gap] : [],
     languages,
     languagesCleaned: settings.languagesCleaned && languages.written, // the injected fr-FR was dropped (settingsForBundle)
     cookieCount: cookies.length, cookieCheck,

@@ -81,6 +81,16 @@ async function gateProbe() {
   out.outerW = outerWidth;
   out.outerH = outerHeight;
   out.dpr = devicePixelRatio;
+  out.cssDprMatch = window.matchMedia(`(resolution: ${devicePixelRatio}dppx)`).matches;
+  out.colorDepth = screen.colorDepth;
+  out.colorGamutP3 = window.matchMedia('(color-gamut: p3)').matches;
+  out.uaFullVersion = await (async () => {
+    try {
+      return (await navigator.userAgentData.getHighEntropyValues(['uaFullVersion'])).uaFullVersion ?? null;
+    } catch {
+      return null;
+    }
+  })();
   out.cssScreenMatch =
     window.matchMedia(`(device-width: ${screen.width}px)`).matches &&
     window.matchMedia(`(device-height: ${screen.height}px)`).matches;

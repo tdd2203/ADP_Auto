@@ -292,7 +292,8 @@ test('import of old bundles still works, measured or not', async () => {
   const r = await importBundle(a, oldBundle(), { test: true });
   assert.deepEqual([r.launchArgs, r.languages], [null, { written: true }]);
   const b = fakeAds();
-  const r2 = await importBundle(b, oldBundle({ fingerprint: null, noise: null }), { test: true });
+  // An unmeasured bundle is still accepted on Windows; macOS refuses it (mac-unmeasured.test.js).
+  const r2 = await importBundle(b, oldBundle({ fingerprint: null, noise: null }), { test: true, os: 'windows' });
   assert.deepEqual([r2.launchArgs, r2.languages], [null, null]);
   assert.deepEqual(Object.keys(b.calls[0][1].fingerprint_config).sort(), ['browser_kernel_config', 'ua']);
 });

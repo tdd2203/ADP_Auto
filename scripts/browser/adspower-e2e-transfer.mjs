@@ -3,7 +3,8 @@
 //
 //   1. Create TEST source S with N bulk cookies (create-browser `cookie`), open it, set 6 cookies
 //      with chosen attributes through CDP, run the fingerprint probe, close it.
-//   2. `src/cli export S` -> bundle in data/bundles (git-ignored)
+//   2. `src/cli export S` -> bundle in data/bundles (git-ignored); with --measure where the host builds only from a
+//      measured bundle (macOS)
 //   3. Delete S.
 //   4. `src/cli import <bundle> --test` -> new profile R
 //   5. Compare R's cookies (AdsPower store) with the bundle; `src/cli verify R --site example.com`
@@ -20,6 +21,7 @@ import { AdsPower, TEST_PREFIX, PROJECT_ROOT } from '../../src/browser/adspower/
 import { connectCdp, evaluateInNewTab } from '../../src/browser/adspower/cdp.js';
 import { FINGERPRINT_PROBE } from '../../src/browser/adspower/fingerprint-probe.js';
 import { startProbeServer } from '../../src/browser/adspower/probe-server.js';
+import { detectHostOs, HOST_TRAITS } from '../../src/platform/index.js';
 import { diff, runStep, timestamp, testCountry } from '../lib.mjs';
 
 const argv = process.argv.slice(2);
@@ -28,6 +30,7 @@ const keep = argv.includes('--keep');
 const ads = new AdsPower(argv.includes('--show') ? { headless: '0' } : {});
 // The session CLI's verify opens with headless '0' unless given --headless.
 const VERIFY_MODE = ads.cfg.headless === '1' ? ['--headless'] : [];
+const EXPORT_MODE = HOST_TRAITS[detectHostOs()].rebuildNeedsMeasurement ? ['--measure'] : [];
 const ts = timestamp();
 const now = Math.floor(Date.now() / 1000);
 const rnd = (len) => randomBytes(Math.ceil(len / 2)).toString('hex').slice(0, len);
@@ -141,9 +144,9 @@ try {
   recordAttr('2 S store (export)', storeS);
 
   // ---- 2. export with the session CLI ----
-  const exp = await runStep('src/cli export S', () => sessionCli(['export', S]));
+  const exp = await runStep(`src/cli export S ${EXPORT_MODE.join(' ')}`.trim(), () => sessionCli(['export', S, ...EXPORT_MODE]));
   bundleFile = path.resolve(PROJECT_ROOT, exp.file);
-  report.steps.export = { cookies: exp.cookies?.count, ua: exp.ua === uaS ? 'same as S' : 'DIFFERENT', layers: exp.layers };
+  report.steps.export = { cookies: exp.cookies?.count, ua: exp.ua === uaS ? 'same as S' : 'DIFFERENT', layers: exp.layers, measured: EXPORT_MODE.includes('--measure') };
   const bundle = JSON.parse(fs.readFileSync(bundleFile, 'utf8'));
 
   // ---- 3. delete S ----

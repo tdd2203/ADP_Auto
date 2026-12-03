@@ -9,24 +9,30 @@
 // re-measured on this project's Windows host (2026-12-01, scripts/browser/adspower-gate-measure.mjs):
 //
 //   check              windows                                   mac
-//   version            kernel === UA === UA-CH === the version   same
-//                      created, and that version has a weight
-//                      above 0 in the kernel settings (rule 7)
+//   version            kernel === UA === UA-CH === the version   same, and UA-CH fullVersionList and
+//                      created (majors), and that version has    uaFullVersion === the kernel's full build
+//                      a weight above 0 (rule 7)
 //   arch               x86 / 64                                  arm / 64
 //   osIdentity         platform 'Windows', Win32, 'Windows NT'   'macOS', MacIntel, 'Macintosh'
 //   osVersion          UA-CH platformVersion is a real Windows   >= the chip's first macOS (preset.min_os)
 //                      10 (1-10) or 11 (>= 13) value
-//   cores / memory     === preset / === 8                        same
+//   cores / memory     === preset / === preset (8)               === preset / === preset (16 or 32)
 //   renderer           === preset's D3D11 string                 contains the preset's chip name
 //   webgpu             adapter vendor === preset.gpu_vendor,     vendor === 'apple'
 //                      architecture too where measured
 //   gpuCaps            WebGPU subgroup min / max and WebGL       only on a preset with gpu_caps
 //                      MAX_VERTEX_UNIFORM_VECTORS === the
 //                      preset vendor's (GPU_FAMILY_CAPS)
-//   screen             CSS == JS, window inside the available    hidden: CSS == JS only; visible: also
-//                      area, size === the pin, dpr 1             window fits and availTop > 0 (menu bar)
-//                      (a profile made with 'none': the host's)
-//   launchArgs         the stored launch args really reached     not used
+//   hostGpu            not used (families, gpuCaps)              preset.chip === the host's GPU chip
+//   screen             CSS == JS, window inside the available    hidden: the screen of the stored
+//                      area, size === the pin, dpr 1             --screen-info, which is one of the preset's:
+//                      (a profile made with 'none': the host's)  size, dpr, colour depth, menu bar, window
+//                                                                inside, CSS size and resolution == JS,
+//                                                                colour gamut p3.
+//                                                                Shown: one of this computer's displays
+//                                                                (size and dpr), menu bar, window inside.
+//                                                                800x600 fails always.
+//   launchArgs         the stored launch args really reached     same (--screen-info and --window-size)
 //                      the browser process (hidden or visible)
 //   canvasStable       REPORTED only (GPU-2D read-back wobbles)  ENFORCED (diff1b 0, sameUrl; noise off:
 //                                                                decodedDiff 0)
@@ -37,9 +43,11 @@
 //   timezone           a zone of the proxy's country; Date       same
 //                      offsets are that zone's (no country known:
 //                      the first part is only reported)
-//   noise + dedup      seeds present; canvas/audio SEEDS unique  canvas HASH / audio VALUE unique
-import { assertHostOs, GATE_RULES } from '../../platform/index.js';
+//   noise + dedup      seeds present; canvas/audio SEEDS unique  seeds present; canvas HASH / audio VALUE
+//                                                                AND seeds unique
+import { assertHostOs, GATE_RULES, parseScreenInfoArg } from '../../platform/index.js';
 import { zoneIsInCountry, offsetsOfZone } from './timezones.js';
+import { DEVICE_MEMORY } from './hardware-presets.js';
 
 /** The noise seeds that must exist for a config-E new profile (clientRects is written but unproven). */
 export const REQUIRED_NOISE_SEEDS = ['canvas_id', 'webgl_image_id', 'audio_id'];
@@ -63,6 +71,9 @@ export function uaDataOf(probe) {
     fullVersion: (v.fullVersionList || []).find((e) => /chrom/i.test(e.brand))?.version ?? null,
   };
 }
+
+/** Every Chrome / Chromium version in userAgentData.fullVersionList. */
+const chromeFullVersions = (probe) => (parsed(probe?.uaData).fullVersionList || []).filter((e) => /chrom/i.test(e.brand)).map((e) => e.version);
 
 /** The WebGL unmasked renderer / vendor out of a probe (probe.webgl is a JSON string). null when unreadable. */
 export const rendererOf = (probe) => parsed(probe?.webgl).renderer ?? null;
@@ -109,13 +120,15 @@ const j = (v) => JSON.stringify(v ?? null);
  * @param {string}  [args.screenResolution] the screen_resolution the profile was created with
  * @param {string[]|null} [args.launchArgs] the launch args stored on the profile
  * @param {{width:number, height:number, dpr:number}|null} [args.hostScreen] host screen, for a 'none' profile
+ * @param {string|null} [args.hostChip]   the host's GPU chip (macOS: hostGpu)
+ * @param {{width:number, height:number, dpr:number}[]|null} [args.hostDisplays] the host's displays (macOS, shown window)
  * @returns {{ok:boolean, fails:string[], checks:{id:string, ok:boolean, enforced:boolean, detail:string}[]}}
  *   fails: one short string per ENFORCED check that failed (empty on pass). checks: every check that
  *   ran, enforced or only reported, with what was seen.
  */
 export function verifyProfile({
   os, probe, gate, kernel, seeds, switches, preset, chromeVersion, allowedVersions, languages, country, seen,
-  headless = true, noise = true, screenResolution, launchArgs, hostScreen,
+  headless = true, noise = true, screenResolution, launchArgs, hostScreen, hostChip, hostDisplays,
 }) {
   assertHostOs(os);
   const rules = GATE_RULES[os];
@@ -131,8 +144,13 @@ export function verifyProfile({
   const want = String(chromeVersion ?? '');
   const allowed = (allowedVersions ?? []).map(String);
   const got = { kernel: majorOf(kernel), ua: uaMajorOf(probe), uaCh: majorOf(ua.fullVersion) };
-  check('version', allowed.includes(want) && got.kernel === want && got.ua === want && got.uaCh === want,
-    `version kernel=${got.kernel} ua=${got.ua} uaCH=${got.uaCh} created=${want || null} allowed=${allowed.join('/') || 'none'}`);
+  const build = String(kernel ?? '');
+  const fullVersions = chromeFullVersions(probe);
+  const buildOk = !rules.fullBuild ||
+    (fullVersions.length > 0 && fullVersions.every((v) => v === build) && gate.uaFullVersion === build);
+  check('version', allowed.includes(want) && got.kernel === want && got.ua === want && got.uaCh === want && buildOk,
+    `version kernel=${got.kernel} ua=${got.ua} uaCH=${got.uaCh} created=${want || null} allowed=${allowed.join('/') || 'none'}` +
+    (rules.fullBuild ? ` build kernel=${build || null} fullVersionList=${fullVersions.join('/') || null} uaFullVersion=${gate.uaFullVersion ?? null}` : ''));
 
   check('arch', ua.architecture === rules.arch, `arch=${j(ua.architecture)}!=${rules.arch}`);
   check('bitness', ua.bitness === rules.bitness, `bitness=${j(ua.bitness)}!=${rules.bitness}`);
@@ -144,7 +162,9 @@ export function verifyProfile({
   // ---- one machine: cores, memory, GPU (WebGL and WebGPU) --------------------------------------
   check('cores', Number(probe.hardwareConcurrency) === Number(preset?.hardware_concurrency),
     `cores=${probe.hardwareConcurrency}!=${preset?.hardware_concurrency}`);
-  check('memory', Number(probe.deviceMemory) === 8, `deviceMemory=${probe.deviceMemory}!=8`);
+  // No preset value (a rebuild whose card is in no table): 8, as before; a source with another value is excused there.
+  const wantMemory = Number(preset?.device_memory ?? DEVICE_MEMORY);
+  check('memory', Number(probe.deviceMemory) === wantMemory, `deviceMemory=${probe.deviceMemory}!=${wantMemory}`);
   check('renderer', rules.renderer(rendererOf(probe), preset), `renderer=${j(rendererOf(probe))}!=${j(rules.rendererWanted(preset))}`);
   const wantGlVendor = preset?.webgl_config?.unmasked_vendor ?? null;
   check('glVendor', vendorOf(probe) === wantGlVendor, `webglVendor=${j(vendorOf(probe))}!=${j(wantGlVendor)}`);
@@ -166,26 +186,45 @@ export function verifyProfile({
       : `gpuCaps: preset ${preset?.key ?? '?'} has no capability reference, cannot be checked`);
   }
 
+  // The preset must be this computer's own chip: AdsPower replaces the GPU label, never the GPU.
+  if (rules.hostChipRequired) {
+    check('hostGpu', Boolean(hostChip) && preset?.chip === hostChip,
+      `hostGpu: preset chip ${j(preset?.chip)}, host chip ${hostChip ? j(hostChip) : 'unknown, cannot be checked'}`);
+  }
+
   // ---- screen ----------------------------------------------------------------------------------
   const pin = parseResolution(screenResolution);
+  // Where the host stores the screen in the launch args (--screen-info), it applies to a hidden browser.
+  const stored = rules.storedScreen && headless ? parseScreenInfoArg(launchArgs) : null;
   const [maxW, maxH] = rules.windowLimit(gate);
   const fits = (headless && !rules.windowFitsWhenHidden) ||
     (gate.outerW > 0 && gate.outerH > 0 && gate.outerW <= maxW && gate.outerH <= maxH);
-  const size = pin ?? (hostScreen ? [hostScreen.width, hostScreen.height] : null);
-  const sizeOk = size === null ? !rules.screenSizeRequired : (gate.screenW === size[0] && gate.screenH === size[1]);
-  const wantDpr = pin ? rules.pinnedDpr : (hostScreen?.dpr ?? null);
+  const size = pin ?? (stored ? [stored.width, stored.height] : hostScreen ? [hostScreen.width, hostScreen.height] : null);
+  const sizeRequired = rules.screenSizeRequired && (headless || !rules.storedScreen);
+  const fromHost = rules.shownScreenFromHost && !headless;
+  const onDisplay = Boolean(hostDisplays?.some((d) => d.width === gate.screenW && d.height === gate.screenH && d.dpr === Number(gate.dpr)));
+  const sizeOk = fromHost ? onDisplay : size === null ? !sizeRequired : (gate.screenW === size[0] && gate.screenH === size[1]);
+  const wantDpr = pin ? rules.pinnedDpr : (stored?.dpr ?? hostScreen?.dpr ?? null);
   const dprOk = wantDpr === null || Number(gate.dpr) === wantDpr;
-  const menuBarOk = !rules.menuBarWhenShown || headless || Number(gate.availTop) > 0;
-  check('screen', gate.cssScreenMatch === true && fits && sizeOk && dprOk && menuBarOk,
+  const menuBarOk = !rules.menuBarWhenShown || (headless && !rules.storedScreen) || Number(gate.availTop) > 0;
+  const presetOk = !rules.screenFromPreset || !headless ||
+    Boolean(preset?.screens?.some((s) => s.width === gate.screenW && s.height === gate.screenH && s.dpr === Number(gate.dpr)));
+  const depthOk = !stored?.colorDepth || gate.colorDepth === stored.colorDepth;
+  const cssDprOk = !rules.cssDprRequired || gate.cssDprMatch === true;
+  const gamutOk = !rules.p3Required || !headless || gate.colorGamutP3 === true;
+  const notDefault = !rules.headlessDefaultRejected || !(gate.screenW === 800 && gate.screenH === 600);
+  check('screen', gate.cssScreenMatch === true && fits && sizeOk && dprOk && menuBarOk && presetOk && depthOk && cssDprOk && gamutOk && notDefault,
     `screen=${gate.screenW}x${gate.screenH} dpr=${gate.dpr} css=${gate.cssScreenMatch} outer=${gate.outerW}x${gate.outerH} avail=${gate.availW}x${gate.availH} availTop=${gate.availTop}` +
-    ` expected=${size ? size.join('x') : rules.screenSizeRequired ? 'unknown, cannot be checked' : 'any'} dpr=${wantDpr ?? 'any'}`);
-  if (pin && rules.launchArgsRequired) {
-    // Hidden, Chrome reports dpr 1 whatever the args are, so the page alone cannot prove the args are stored.
-    const arg = (name) => launchArgs?.find((a) => a.startsWith(`--${name}=`))?.split('=')[1] ?? null;
-    const scale = arg('force-device-scale-factor');
-    const win = arg('window-size');
-    check('launchArgs', scale !== null && win !== null && switches?.scaleFactor === scale && switches?.windowSize === win,
-      `launchArgs on the process: scale=${j(switches?.scaleFactor)} window=${j(switches?.windowSize)} stored=${launchArgs?.join(' ') ?? 'none'}`);
+    (rules.cssDprRequired ? ` cssDpr=${gate.cssDprMatch} colorDepth=${gate.colorDepth} p3=${gate.colorGamutP3} presetScreen=${presetOk}` : '') +
+    (fromHost
+      ? ` expected=a display of this computer: ${hostDisplays?.length ? hostDisplays.map((d) => `${d.width}x${d.height}@${d.dpr}`).join('/') : 'unknown, cannot be checked'}`
+      : ` expected=${size ? size.join('x') : sizeRequired ? 'unknown, cannot be checked' : 'any'} dpr=${wantDpr ?? 'any'}`));
+  if (rules.launchArgsRequired && (pin || rules.launchArgsAlways)) {
+    // The page alone cannot prove the args are stored (Windows hidden: dpr 1 whatever they are).
+    const arg = (name) => launchArgs?.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) ?? null;
+    const rows = rules.launchSwitches.map(([name, key, label]) => ({ label, want: arg(name), got: switches?.[key] ?? null }));
+    check('launchArgs', rows.every((r) => r.want !== null && r.got === r.want),
+      `launchArgs on the process: ${rows.map((r) => `${r.label}=${j(r.got)}`).join(' ')} stored=${launchArgs?.join(' ') ?? 'none'}`);
   }
 
   // ---- canvas read-back and audio stability -----------------------------------------------------
@@ -224,21 +263,32 @@ export function verifyProfile({
     }
   }
   if (seen) {
+    // Reported on every run, passing or not. An identity that could not be read cannot be told apart from
+    // another device's. With canvas noise off every profile renders the same canvas, so only audio tells devices apart.
     const id = rules.identity({ probe, gate, seeds });
-    const name = rules.identityName;
-    // With canvas noise off every profile renders the same canvas, so only audio can tell devices apart.
-    // An identity that could not be read cannot be told apart from another device's.
-    if (noise && id.canvas == null) check('dedupCanvas', false, `noCanvas${name}`);
-    if (noise && id.audio == null) check('dedupAudio', false, `noAudio${name}`);
-    if (noise && id.canvas != null && seen.canvas.has(id.canvas)) check('dedupCanvas', false, `duplicateCanvas${name}(${id.canvas})`);
-    if (id.audio != null && seen.audio.has(id.audio)) check('dedupAudio', false, `duplicateAudio${name}(${id.audio})`);
+    const reasons = (key, Name, mustExist) => {
+      const out = [];
+      for (const [field, kind] of [[key, rules.identityName], [`${key}Seed`, 'Seed']]) {
+        if (!(field in id)) continue;
+        const value = id[field];
+        if (value == null) { if (mustExist) out.push(`no${Name}${kind}`); } else if (seen[field]?.has(value)) out.push(`duplicate${Name}${kind}(${value})`);
+      }
+      return out;
+    };
+    for (const [key, Name] of [['canvas', 'Canvas'], ['audio', 'Audio']]) {
+      if (key === 'canvas' && !noise) continue;
+      const bad = reasons(key, Name, noise);
+      // One entry per reason: the dashboard strips the value out of a detail that is exactly "duplicateX(value)".
+      if (!bad.length) check(`dedup${Name}`, true, `${key} identity not used by an earlier profile of this run`);
+      for (const reason of bad) check(`dedup${Name}`, false, reason);
+    }
   }
 
   const fails = checks.filter((c) => c.enforced && !c.ok).map((c) => c.detail);
   return { ok: fails.length === 0, fails, checks };
 }
 
-/** The identity a passed profile reserves in the batch: seeds on Windows, rendered values on macOS. */
+/** The identity a passed profile reserves in the batch: seeds on Windows; rendered values and seeds on macOS. */
 export function identityOf({ os, probe, gate, seeds }) {
   assertHostOs(os);
   return GATE_RULES[os].identity({ probe, gate, seeds });
@@ -251,7 +301,8 @@ export function newSeen() {
 
 /** Record a passed profile's identityOf() result so later profiles in the batch dedup against it. */
 export function addSeen(seen, id) {
-  if (id?.canvas != null) seen.canvas.add(id.canvas);
-  if (id?.audio != null) seen.audio.add(id.audio);
+  for (const [key, value] of Object.entries(id ?? {})) {
+    if (value != null) (seen[key] ??= new Set()).add(value);
+  }
   return seen;
 }

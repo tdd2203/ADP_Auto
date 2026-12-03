@@ -8,12 +8,12 @@
 // The gate asks "is this one real machine"; for a rebuild that machine is the SOURCE: its cores, GPU, languages,
 // screen and Chrome version come from the bundle, not from a preset. Rule 7's weights are for new profiles only,
 // so the allowed version is the source's own.
-import { detectHostOs } from '../../platform/index.js';
+import { detectHostOs, GATE_RULES, HOST_TRAITS, parseScreenInfoArg } from '../../platform/index.js';
 import { presetsForOs, GPU_FAMILY_CAPS } from '../adspower/hardware-presets.js';
 import { measureProfile, judge } from '../adspower/batch-create.js';
 import { uaDataOf } from '../adspower/fingerprint-verify.js';
 import { startProbeServer } from '../adspower/probe-server.js';
-import { settingsForBundle } from './settings.js';
+import { settingsForBundle, screenForRebuild } from './settings.js';
 import { kernelCheck } from './export.js';
 
 /** "Google Inc. (NVIDIA)" -> "nvidia": what AdsPower's WebGPU adapter reports for that card. */
@@ -36,12 +36,19 @@ export function expectedOfBundle(bundle, { os, country = null } = {}) {
   // A preset knows more about its card (WebGPU architecture, the chip's macOS versions).
   const known = presetsForOs(os).find((p) => p.webgl_config.unmasked_renderer === gl?.renderer);
   const settings = settingsForBundle(bundle);
+  // What the rebuild stored (importBundle uses the same function), and the screen those args give.
+  const screen = screenForRebuild(bundle, os);
+  const stored = parseScreenInfoArg(screen.launch_args);
+  const chip = known?.chip ?? /ANGLE Metal Renderer: (Apple [^,]+),/.exec(String(gl?.renderer ?? ''))?.[1];
   const { version } = kernelCheck(bundle.config?.ua, bundle.config?.engine_version);
   return {
     preset: {
       ...known,
+      ...(chip ? { chip } : {}),
+      ...(stored ? { screens: [stored] } : {}),
       key: known?.key ?? 'source',
       hardware_concurrency: String(measured.hardwareConcurrency ?? ''),
+      ...(HOST_TRAITS[os]?.rebuildMemoryFromSource && measured.deviceMemory != null ? { device_memory: String(measured.deviceMemory) } : {}),
       gpu_vendor: known?.gpu_vendor ?? gpuVendor(gl?.vendor),
       // What that vendor's real adapter reports beyond the label (null for a vendor without a reference: then the
       // check fails and says so).
@@ -52,8 +59,8 @@ export function expectedOfBundle(bundle, { os, country = null } = {}) {
       chrome_version: version,
       languages: settings.languages ?? [],
       country,
-      screen_resolution: settings.config.screen_resolution ?? null,
-      launch_args: settings.launch_args,
+      screen_resolution: screen.screen_resolution,
+      launch_args: screen.launch_args,
     },
     allowedVersions: version ? [version] : [],
     noise: true,
@@ -84,8 +91,11 @@ export function excused(bundle, { probe, gate, seeds } = {}, os) {
   if (!bundle.settings && Number(gate?.voicesCount) > 0) out.voices = 'cannot be checked: the bundle did not record the voice setting';
   // Only the expected size is unknown: CSS == JS and a window inside the screen still have to hold.
   const coherent = gate?.cssScreenMatch === true && gate.outerW > 0 && gate.outerW <= gate.availW && gate.outerH > 0 && gate.outerH <= gate.availH;
-  if (!settings.config.screen_resolution && coherent) out.screen = 'cannot be checked: the source has no pinned screen, or the bundle did not record it';
-  if (!settings.launch_args) out.launchArgs = 'cannot be checked: no launch args recorded on the source';
+  // Never on a host whose hidden screen comes from the stored launch args: there a missing screen is the headless
+  // default 800x600, which is coherent and is no machine's screen.
+  const rules = GATE_RULES[os];
+  if (!rules?.storedScreen && !settings.config.screen_resolution && coherent) out.screen = 'cannot be checked: the source has no pinned screen, or the bundle did not record it';
+  if (!rules?.launchArgsAlways && !settings.launch_args) out.launchArgs = 'cannot be checked: no launch args recorded on the source';
   // A source that imitates another OS than this host (macOS UA on Windows): its identity must equal the source's.
   const ua = uaDataOf(measured);
   const now = uaDataOf(probe);
@@ -108,12 +118,12 @@ const rows = (checks, excuses) => checks.map(({ id, ok, enforced, detail }) => (
  * @param {import('../adspower/index.js').AdsPower} ads
  * @param {string} profileId the rebuilt profile
  * @param {import('./bundle.js').Bundle} bundle what it was rebuilt from
- * @param {{os?:string, measure?:Function}} [options] measure: replaced in unit tests only
+ * @param {{os?:string, measure?:Function, hostChip?:string}} [options] measure, hostChip: replaced in unit tests only
  * @returns {Promise<{verdict:'pass'|'fail'|'not-measured', passed:number, total:number, fails:string[],
  *   reported:string[], checks:{id:string, ok:boolean, enforced:boolean, detail:string}[], error?:string, at:string}>}
  *   passed / total count the enforced checks
  */
-export async function gateRebuilt(ads, profileId, bundle, { os, measure = measureProfile } = {}) {
+export async function gateRebuilt(ads, profileId, bundle, { os, measure = measureProfile, hostChip } = {}) {
   const at = new Date().toISOString();
   const none = (error) => ({ verdict: 'not-measured', passed: 0, total: 0, fails: [], reported: [], checks: [], error, at });
   let server = null;
@@ -127,7 +137,7 @@ export async function gateRebuilt(ads, profileId, bundle, { os, measure = measur
     // Read after the open: that is when AdsPower learns the exit country.
     const profile = await ads.getProfile(profileId).catch(() => null);
     const expected = expectedOfBundle(bundle, { os: host, country: profile?.ip_country || null });
-    const result = judge({ os: host, measured, headless: true, ...expected });
+    const result = judge({ os: host, measured, headless: true, ...(hostChip ? { hostChip } : {}), ...expected });
     const checks = rows(result.checks, excused(bundle, measured ?? {}, host));
     const enforced = checks.filter((c) => c.enforced);
     const fails = enforced.filter((c) => !c.ok).map((c) => c.detail);

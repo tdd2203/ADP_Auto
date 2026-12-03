@@ -19,7 +19,7 @@ import { languagesForWrite, languagesForNewProfile, variantForName } from './lan
 import { pickPreset, presetsForOs, screenLaunchArgs } from './hardware-presets.js';
 import { newProfileFingerprint } from './new-profile-defaults.js';
 import { newProfileVersions, parseResolution } from './fingerprint-verify.js';
-import { detectHostOs, assertHostOs, HOST_TRAITS } from '../../platform/index.js';
+import { detectHostOs, assertHostOs, HOST_TRAITS, kernelBuild, macScreenLaunchArgs, macClientHints, macUserAgent } from '../../platform/index.js';
 
 export { AdsCliError, KernelVersionError };
 export { clientHintsFromUaData, CLIENT_HINT_FIELDS, REQUIRED_CLIENT_HINTS } from './client-hints.js';
@@ -78,13 +78,15 @@ export class AdsPower {
   /** profile_id -> { name, account }, for profiles created EMPTY by this process and not yet written to (rule 1). */
   #fresh = new Map();
 
-  /** @param {Partial<ReturnType<typeof loadConfig>> & {account?:'real'|'test'}} [options] */
+  /** @param {Partial<ReturnType<typeof loadConfig>> & {account?:'real'|'test', kernelBuild?:(version:string)=>string|null}} [options]
+   *  kernelBuild: full build of a downloaded kernel (default: read from AdsPower's folder; unit tests replace it) */
   constructor(options = {}) {
     this.cfg = loadConfig(options);
     // Which account un-classified calls use: 'real' (ADS_API_KEY) by default, 'test' (ADS_TEST_API_KEY)
     // when asked for (option `account`, or ADS_DEFAULT_ACCOUNT=test). createProfile/delete pick their
     // own account from the operation and override this.
     this.account = this.cfg.defaultAccount;
+    this.kernelBuild = options.kernelBuild ?? kernelBuild;
     this.schedule = createLimiter(this.cfg);
   }
 
@@ -251,8 +253,12 @@ export class AdsPower {
    * - languages: from options.languages, else one of the lists of options.country (languages.js). Neither known -> throws
    *   (COUNTRY_UNKNOWN) before anything is created: AdsPower's own by-IP list injects fr-FR. Written with the
    *   direct update after create and before the first open, because the CLI drops the fields at create.
-   * - pinned screen: launch args that keep a SHOWN window coherent (screenLaunchArgs) are stored on the
-   *   profile, so any later open uses them, the AdsPower window included. create-browser does not take them.
+   * - screen: launch args are stored on the profile, so any later open uses them, the AdsPower window included
+   *   (create-browser does not take them). Windows: pinned screen_resolution + args that keep a SHOWN window
+   *   coherent (screenLaunchArgs). Mac: screen_resolution 'none' + a --screen-info of a screen of the preset,
+   *   which gives a HIDDEN browser that screen (macScreenLaunchArgs).
+   * - Mac only: the UA is pinned to the kernel's full build (so userAgentData reports the build that runs) and
+   *   all 7 client hints are written after create (architecture 'arm', a macOS version of the preset).
    * When a step after the create fails, the profile exists: it is attached as err.profile for cleanup.
    * @param {object} [options]
    *   country:   ISO-3166 alpha-2 of the proxy's exit IP, e.g. 'VN'
@@ -266,7 +272,8 @@ export class AdsPower {
    *   os:        host OS override, tests only
    * @returns {Promise<{profile_id:string, profile_no:string, chrome_version:string, kernel_pick:'named'|'quota'|'quota-test',
    *   hardware_preset:string|null, host_os:string|null, screen_resolution:string|null, launch_args:string[]|null,
-   *   languages:string[]|null, country:string|null, fingerprint_config:object|null}>} the last seven are null on the recreate path
+   *   languages:string[]|null, country:string|null, fingerprint_config:object|null, client_hints:object|null,
+   *   kernel_build:string|null}>} everything from hardware_preset on is null on the recreate path
    */
   async createProfile(params = {}, options = {}) {
     const body = { group_id: '0', ...params };
@@ -288,17 +295,28 @@ export class AdsPower {
 
     if (options.kernel && requested.version) throw new Error('createProfile: options.kernel is for NEW profiles only; this one names its Chrome version already');
 
-    let machine = { hardware_preset: null, host_os: null, screen_resolution: null, launch_args: null, languages: null, country: null, fingerprint_config: null };
+    let machine = { hardware_preset: null, host_os: null, screen_resolution: null, launch_args: null, languages: null, country: null, fingerprint_config: null, client_hints: null, kernel_build: null };
+    let traits = null; // the host's traits, NEW profiles only
     if (!requested.version) {
       const hostOs = assertHostOs(options.os ?? detectHostOs());
       const preset = options.preset ?? pickPreset(presetsForOs(hostOs));
       if (preset.os !== hostOs) throw new Error(`createProfile: preset ${preset.key} is a ${preset.os} machine but this host is ${hostOs}`);
       const languages = languagesForNewProfile({ ...options, variant: options.languageVariant ?? (body.name ? variantForName(body.name) : crypto.randomInt(1000)) }); // throws COUNTRY_UNKNOWN
       fp = newProfileFingerprint(fp, preset, hostOs);
-      const pinned = HOST_TRAITS[hostOs].screen === 'pinned' && parseResolution(fp.screen_resolution);
+      traits = HOST_TRAITS[hostOs];
+      let launchArgs = null;
+      if (traits.screen === 'pinned' && parseResolution(fp.screen_resolution)) launchArgs = screenLaunchArgs(fp.screen_resolution);
+      else if (traits.screen === 'screen-info' && fp.screen_resolution === 'none') launchArgs = macScreenLaunchArgs(preset);
+      let clientHints = null;
+      if (traits.clientHints) {
+        // The CLI drops fingerprint_config.client_hints: written with the direct update after create.
+        const { client_hints: own, ...rest } = fp;
+        fp = rest;
+        clientHints = clientHintsForWrite({ ...macClientHints(preset, Math.random, fp.random_ua?.ua_system_version ?? preset.ua_system_version), ...own });
+      }
       machine = {
         hardware_preset: preset.key, host_os: hostOs, languages, country: String(options.country ?? '').trim().toUpperCase() || null, fingerprint_config: fp,
-        screen_resolution: fp.screen_resolution, launch_args: pinned ? screenLaunchArgs(fp.screen_resolution) : null,
+        screen_resolution: fp.screen_resolution, launch_args: launchArgs, client_hints: clientHints, kernel_build: null,
       };
     }
 
@@ -314,6 +332,16 @@ export class AdsPower {
       // AdsPower passes no audio seed and every profile has the same audio hash (measured).
       if (body.fingerprint_config.audio === undefined) body.fingerprint_config.audio = '1';
       await this.assertChromeKernelDownloaded(version, { account });
+      if (traits?.pinBuild) {
+        const build = this.kernelBuild(version);
+        if (!String(build ?? '').startsWith(`${version}.`)) {
+          throw new KernelVersionError(`createProfile: cannot read the full build of the Chrome ${version} kernel (got ${JSON.stringify(build)}): the User-Agent cannot be matched to it.`, { code: 'NO_BUILD', version });
+        }
+        delete body.fingerprint_config.random_ua; // the API ignores it next to a fixed ua
+        body.fingerprint_config.ua = macUserAgent(build);
+        const { random_ua: _unused, ...kept } = fp;
+        machine = { ...machine, kernel_build: build, fingerprint_config: { ...kept, ua: body.fingerprint_config.ua } };
+      }
       return this.call('create-browser', body, { account });
     };
 
@@ -332,6 +360,7 @@ export class AdsPower {
         }
         const fields = languagesForWrite({ language: machine.languages, language_switch: '0', page_language_switch: '1' });
         await this.#directFingerprintUpdate(result.profile_id, fields, 'languages', { account });
+        if (machine.client_hints) await this.#directFingerprintUpdate(result.profile_id, { client_hints: machine.client_hints }, 'client hints', { account });
       } catch (err) {
         err.profile = result;
         err.message += ` (profile ${result.profile_id} was created and still exists)`;
@@ -670,7 +699,7 @@ export class AdsPower {
   // ---- noise seeds (canvas / WebGL image / audio / ClientRects) -----------------
 
   /**
-   * The four noise seeds of a profile, read from its running browser (see noise.js). Windows only.
+   * The four noise seeds of a profile, read from its running browser (see noise.js). Measured on Windows and macOS.
    * The profile must be open on this computer; then nothing is opened or closed. If it is not open,
    * the call throws, unless `open: true`: then it is opened (hidden by default), read and closed.
    * @param {string} profileId

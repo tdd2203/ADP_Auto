@@ -156,7 +156,7 @@ test('import: the rebuilt profile is gated and reported; a failed source passes 
   const file = `test-gate-${process.pid}.json`;
   const target = path.join(BUNDLE_DIR, file);
   const save = (remark) => saveBundle({
-    format: 'adspower-session-bundle', version: 1, exported_at: 'x', cookies: [], source: { profile_id: 'src1', name: 'n', remark },
+    format: 'adspower-session-bundle', version: 1, exported_at: 'x', cookies: [], source: { profile_id: 'src1', name: 'n', remark }, fingerprint: { measured: { userAgent: 'x' } },
     config: { ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/155.0.1.1 Safari/537.36', engine_version: '155.0.1.1', user_proxy_config: { proxy_soft: 'other', proxy_host: 'h' } },
   }, target);
   const run = async (gate, state = {}) => {

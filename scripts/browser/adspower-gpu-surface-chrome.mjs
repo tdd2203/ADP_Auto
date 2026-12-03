@@ -2,12 +2,13 @@
 // empty temporary --user-data-dir (never the owner's profile), background networking off, loads only the local
 // probe page, saves the result in out/ and deletes the temporary directory.
 //
-// Usage: node scripts/browser/adspower-gpu-surface-chrome.mjs [--headless] [--chrome <path to chrome.exe>]
+// Usage: node scripts/browser/adspower-gpu-surface-chrome.mjs [--headless] [--chrome <path to the Chrome program>]
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { PROJECT_ROOT } from '../../src/browser/adspower/index.js';
+import { realChromePath } from '../../src/platform/index.js';
 import { evaluateInNewTab, connectCdp } from '../../src/browser/adspower/cdp.js';
 import { GPU_SURFACE_PROBE } from '../../src/browser/adspower/gpu-surface-probe.js';
 import { startProbeServer } from '../../src/browser/adspower/probe-server.js';
@@ -16,7 +17,7 @@ import { timestamp } from '../lib.mjs';
 const argv = process.argv;
 const headless = argv.includes('--headless');
 const chromePath = argv.includes('--chrome') ? argv[argv.indexOf('--chrome') + 1]
-  : path.join(process.env.LOCALAPPDATA ?? '', 'Google', 'Chrome', 'Application', 'chrome.exe');
+  : realChromePath();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-surface-'));

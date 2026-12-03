@@ -9,7 +9,8 @@ import { globalNodeModulesDir } from '../../platform/index.js';
 export const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
 let envLoaded = false;
-function loadDotEnv() {
+/** Load the project's .env once. Exported for modules that read a variable when they are imported. */
+export function loadDotEnv() {
   if (envLoaded) return;
   envLoaded = true;
   const file = path.join(PROJECT_ROOT, '.env');

@@ -31,14 +31,22 @@ export function detectHostOs({ platform = process.platform, arch = process.arch 
 /**
  * What differs between the two hosts when a NEW profile is created and measured:
  *   screen        'pinned' = screen_resolution from the preset's pool + launch_args stored on the profile
- *                 (owner 2026-12-01, Windows); 'none' = follow the computer (macOS: a pinned size breaks
- *                 on Retina, from the reference guide, not measured here)
- *   seeds         the noise seeds can be read from the browser process
+ *                 (owner 2026-12-01, Windows); 'screen-info' = screen_resolution 'none' + stored launch_args
+ *                 that give a hidden browser a screen of the preset's machine (macOS, mac-presets.js)
+ *   seeds         the noise seeds can be read from the browser process (macOS: measured 2026-12-03)
  *   cleanNoise    noise mode 'clean' (canvas / WebGL-image noise off) may be used
+ *   pinBuild      a new profile's User-Agent is pinned to the kernel's full build
+ *   clientHints   a new profile's client hints are written after create
+ *   memoryValues  measured navigator.deviceMemory values a rebuild copies into device_memory. Mac: AdsPower took
+ *                 16 and 32 on kernel 155 and the page reported them (measured 2026-12-03). Windows: not measured.
+ *   rebuildMemoryFromSource  the gate on a rebuilt profile wants the source's measured deviceMemory, not the value of
+ *                 the preset its card matches. Off on Windows (unchanged there).
+ *   rebuildNeedsMeasurement  a profile may be built only from a bundle that carries a measurement of its source
+ *                 (macOS: without one the new profile reports the headless defaults; measured 2026-12-03)
  */
 export const HOST_TRAITS = Object.freeze({
-  windows: Object.freeze({ screen: 'pinned', seeds: true, cleanNoise: false }),
-  mac: Object.freeze({ screen: 'none', seeds: false, cleanNoise: true }),
+  windows: Object.freeze({ screen: 'pinned', seeds: true, cleanNoise: false, pinBuild: false, clientHints: false, rebuildNeedsMeasurement: false, rebuildMemoryFromSource: false, memoryValues: Object.freeze(['2', '4', '6', '8']) }),
+  mac: Object.freeze({ screen: 'screen-info', seeds: true, cleanNoise: true, pinBuild: true, clientHints: true, rebuildNeedsMeasurement: true, rebuildMemoryFromSource: true, memoryValues: Object.freeze(['2', '4', '6', '8', '16', '32']) }),
 });
 
 /** Throws when `os` is not a supported host OS name. Returns it otherwise. */

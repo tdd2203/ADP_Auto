@@ -214,6 +214,7 @@ export async function restoreProfile(ads, bundle, options = {}) {
         ? configFromMeasurement(bundle.fingerprint.measured, { noiseSeeds: Boolean(bundle.noise?.seeds), speech: bundle.settings?.config.speech_switch }).gaps
         : []),
       ...settingsForBundle(bundle).gaps,
+      ...(created.rebuildGaps ?? []),
       ...noiseGaps(bundle.noise?.seeds),
       ...(created.launchArgs?.written === false ? [`launch args NOT written (${created.launchArgs.error}): a shown window is not coherent with the pinned screen`] : []),
       ...(created.languages?.written === false ? [`languages NOT written (${created.languages.error}): AdsPower matches them by IP (adds fr-FR on a VN proxy)`] : []),

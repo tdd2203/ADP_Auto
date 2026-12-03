@@ -52,3 +52,23 @@ export async function readHostScreen() {
   hostScreen = describeScreen({ logicalW, logicalH, workH, physW, physH });
   return hostScreen;
 }
+
+/** Not needed on Windows: the presets are restricted by GPU family with their weights (hardware-presets.js). */
+export function hostGpuChip() {
+  return null;
+}
+
+/** Not measured on Windows: new profiles keep the build AdsPower draws there. */
+export function kernelBuild() {
+  return null;
+}
+
+/** Not used on Windows: its gate compares a shown window with the pinned screen. */
+export function hostDisplays() {
+  return null;
+}
+
+/** The installed Google Chrome (the reference real browser of the measurement scripts). */
+export function realChromePath() {
+  return path.join(process.env.LOCALAPPDATA ?? '', 'Google', 'Chrome', 'Application', 'chrome.exe');
+}

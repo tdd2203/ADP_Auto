@@ -1,6 +1,10 @@
-// macOS-specific pieces. NOTHING here has been run on a Mac yet (written 2026-12-01 on Windows):
-// measure each function on macOS before relying on it, then record the result in CLAUDE.md.
-import { execFile } from 'node:child_process';
+// macOS-specific pieces. Run on a Mac (Apple M4 Max, macOS 27, 2026-12-03): browserProcessCommandLine,
+// hostGpuChip, kernelBuild, realChromePath. defaultCacheRoot / globalNodeModulesDir / readHostScreen: not measured.
+import { execFile, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { parseMacDisplays } from './host-screen.js';
 
 export const name = 'macos';
 
@@ -19,7 +23,7 @@ export function globalNodeModulesDir() {
 
 /**
  * Command line of the open profile's main browser process, or null when not found.
- * Unverified on macOS: assumes the process command line contains "cache/<profile_id>_" like on Windows.
+ * Measured on macOS 2026-12-03: the command line contains "cache/<profile_id>_" as on Windows.
  */
 export function browserProcessCommandLine(profileId) {
   return new Promise((resolve, reject) => {
@@ -34,4 +38,39 @@ export function browserProcessCommandLine(profileId) {
 /** Not known on macOS: the gate keeps the reference behaviour there (--window-size only). */
 export async function readHostScreen() {
   return null;
+}
+
+let chip;
+/** The GPU chip of this Mac as system_profiler names it, e.g. "Apple M4 Max". Throws when it cannot be read. */
+export function hostGpuChip() {
+  if (chip) return chip;
+  const out = execFileSync('/usr/sbin/system_profiler', ['SPDisplaysDataType', '-json'], { encoding: 'utf8', timeout: 30_000 });
+  const found = (JSON.parse(out).SPDisplaysDataType ?? []).map((g) => g.sppci_model).find((m) => /^Apple M\d/.test(String(m)));
+  if (!found) throw new Error('hostGpuChip: system_profiler reports no Apple GPU');
+  chip = found;
+  return chip;
+}
+
+/** This Mac's displays (logical size, dpr), read each time: monitors can be plugged in or out. */
+export function hostDisplays() {
+  return parseMacDisplays(JSON.parse(execFileSync('/usr/sbin/system_profiler', ['SPDisplaysDataType', '-json'], { encoding: 'utf8', timeout: 30_000 })));
+}
+
+/**
+ * Full build of a downloaded AdsPower Chrome kernel ("155.0.8059.40"), read from the framework's version folder.
+ * null when that kernel is not on disk. root: AdsPower's kernel folder.
+ */
+export function kernelBuild(version, root = path.join(os.homedir(), 'Library', 'Application Support', 'adspower_global', 'cwd_global')) {
+  if (!/^\d+$/.test(String(version))) return null;
+  const dir = path.join(root, `chrome_${version}`, 'SunBrowser.app', 'Contents', 'Frameworks', 'SunBrowser Framework.framework', 'Versions');
+  try {
+    return fs.readdirSync(dir).find((n) => new RegExp(`^${version}\\.\\d+\\.\\d+\\.\\d+$`).test(n)) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The installed Google Chrome (the reference real browser of the measurement scripts). */
+export function realChromePath() {
+  return '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 }

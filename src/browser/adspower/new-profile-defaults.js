@@ -8,12 +8,15 @@
 //   hardware (GPU, cores,  the preset's                    the preset's              one real machine
 //     memory 8, WebGPU)
 //   random_ua OS version   left to the CLI (this PC's OS)  the preset's macOS list   chip <-> macOS must match
-//   screen_resolution      pinned, drawn from the          'none'                    owner 2026-12-01 (Windows):
-//                          preset's form-factor pool,                                pinned + stored launch_args
-//                          launch_args stored on the                                 (screenLaunchArgs) is coherent
-//                          profile by createProfile                                  hidden and visible, dpr 1.
-//                                                                                    Mac: a pin breaks on Retina
-//                                                                                    (reference)
+//   ua / client_hints      AdsPower draws them             createProfile: UA pinned  measured mac 2026-12-03:
+//                                                          to the kernel's build,    drawn hints gave x86 on 1 of 6,
+//                                                          all 7 hints written       the drawn build never the kernel's
+//   screen_resolution      pinned, drawn from the          'none' + stored           owner 2026-12-01 (Windows):
+//                          preset's form-factor pool,      --screen-info of a        pinned + stored launch_args
+//                          launch_args stored on the       screen of the preset      (screenLaunchArgs) is coherent
+//                          profile by createProfile        (macScreenLaunchArgs)     hidden and visible, dpr 1.
+//                                                                                    Mac, hidden: a pin gives dpr 1,
+//                                                                                    --screen-info dpr 2 (measured)
 //   webrtc                 forward                         forward                   owner 2026-12-01
 //   canvas / webgl_image   1 (noise)                       1 (noise)                 owner "config E": never the
 //   client_rects / audio   1                               1                         host's own hashes

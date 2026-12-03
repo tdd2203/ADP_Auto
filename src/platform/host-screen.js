@@ -52,3 +52,36 @@ export function screenInfoArg(screen) {
   const bar = screen.taskbarPhysical > 0 ? ` workAreaBottom=${screen.taskbarPhysical}` : '';
   return `--screen-info={${screen.physicalWidth}x${screen.physicalHeight} devicePixelRatio=${screen.dpr}${bar}}`;
 }
+
+/**
+ * macOS displays from `system_profiler SPDisplaysDataType -json`: the logical ("looks like") size of each and its
+ * device pixel ratio (2 on a Retina display, else 1). Pure. Measured only on two 1x external displays kinds
+ * (3840x2160, 2560x1440; 2026-12-03); the Retina reading is not measured.
+ * @returns {{width:number, height:number, dpr:number}[]}
+ */
+export function parseMacDisplays(json) {
+  const size = (v) => /^\s*(\d+)\s*x\s*(\d+)/.exec(String(v ?? ''))?.slice(1, 3).map(Number) ?? null;
+  return (json?.SPDisplaysDataType ?? []).flatMap((gpu) => gpu.spdisplays_ndrvs ?? []).flatMap((d) => {
+    const logical = size(d._spdisplays_resolution);
+    if (!logical) return [];
+    const pixels = size(d._spdisplays_pixels);
+    return [{ width: logical[0], height: logical[1], dpr: pixels && pixels[0] / logical[0] > 1.2 ? 2 : 1 }];
+  });
+}
+
+/**
+ * The screen a launch-argument list gives a hidden browser (--screen-info, physical pixels), in CSS pixels.
+ * null without the switch or when it cannot be read.
+ * @returns {{width:number, height:number, dpr:number, colorDepth:number|null, availTop:number, availHeight:number}|null}
+ */
+export function parseScreenInfoArg(args) {
+  const body = /^--screen-info=\{([^}]*)\}$/.exec(args?.find((a) => a.startsWith('--screen-info=')) ?? '')?.[1];
+  const size = body && /^\s*(\d+)x(\d+)/.exec(body);
+  if (!size) return null;
+  const value = (name) => Number(new RegExp(`(?:^|\\s)${name}=([\\d.]+)`).exec(body)?.[1] ?? NaN);
+  const dpr = value('devicePixelRatio') || 1;
+  const top = (value('workAreaTop') || 0) / dpr;
+  const bottom = (value('workAreaBottom') || 0) / dpr;
+  const height = Number(size[2]) / dpr;
+  return { width: Number(size[1]) / dpr, height, dpr, colorDepth: value('colorDepth') || null, availTop: top, availHeight: height - top - bottom };
+}

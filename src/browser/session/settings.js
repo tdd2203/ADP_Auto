@@ -22,10 +22,16 @@
 // the voices, see below) is never written, only named as a
 // gap: no profile may follow the real machine (owner), and a key AdsPower renamed would look the same as absent.
 // The field is then left out, as before these settings were read.
+//
+// A Mac profile of the new path stores its screen as --screen-info with screen_resolution 'none' (mac-presets.js):
+// those launch args are carried, and screenForRebuild draws them for a Mac bundle that has none.
+import { createHash } from 'node:crypto';
+import { uaDataOf } from '../adspower/fingerprint-verify.js';
+import { HOST_TRAITS, MAC_PRESETS, macScreenLaunchArgs, parseScreenInfoArg } from '../../platform/index.js';
 
 /**
  * @param {object|null|undefined} launch   ads.readBrowserProcess(id).launch
- * @param {{scaleFactor:string|null, windowSize:string|null}|null} [switches]
+ * @param {{scaleFactor:string|null, windowSize:string|null, screenInfo?:string, windowPosition?:string, colorProfile?:string}|null} [switches]
  * @returns {{config:object, languages:string[]|null, launch_args:string[]|null, webgpu_switch:'0'|'1'|null, gaps:string[]}|null}
  *   null when nothing was read. config: fingerprint_config fields. languages / launch_args are written after the create.
  */
@@ -35,7 +41,9 @@ export function settingsFromLaunch(launch, switches = null) {
   const gaps = [];
 
   const screen = /^(\d+),(\d+)$/.exec(launch.screenSize ?? '');
-  if (screen) config.screen_resolution = `${screen[1]}_${screen[2]}`;
+  const stored = screenInfoArgs(switches);
+  if (stored) config.screen_resolution = 'none'; // the screen is the one --screen-info gives
+  else if (screen) config.screen_resolution = `${screen[1]}_${screen[2]}`;
   else gaps.push('screen_resolution (none in the launch data: AdsPower default, the screen follows the computer)');
 
   if (launch.webrtcDisabled) config.webrtc = 'disabled';
@@ -83,13 +91,59 @@ export function settingsFromLaunch(launch, switches = null) {
   if (launch.webgpu === 'real') gaps.push('webgpu (the source shows the computer\'s own GPU: not carried over, AdsPower default, follows WebGL)');
   else if (!webgpuSwitch) gaps.push('webgpu (not in the launch data: AdsPower default, follows WebGL)');
 
-  let launchArgs = null;
-  if (switches?.scaleFactor) {
+  let launchArgs = stored;
+  if (!stored && switches?.scaleFactor) {
     launchArgs = [`--force-device-scale-factor=${switches.scaleFactor}`];
     if (switches.windowSize) launchArgs.push(`--window-size=${switches.windowSize}`);
   }
-  gaps.push('stored launch args other than the two screen switches, and a custom page language (not recognisable in the launch data)');
+  gaps.push(`stored launch args other than the ${stored ? 'screen' : 'two screen'} switches, and a custom page language (not recognisable in the launch data)`);
   return { config, languages: languageTags(launch.langs), launch_args: launchArgs, webgpu_switch: webgpuSwitch, gaps };
+}
+
+/** The stored launch args of a --screen-info profile, in the order the new-profile path writes them; null without one. */
+function screenInfoArgs(switches) {
+  if (!/^\{[\w= .-]+\}$/.test(switches?.screenInfo ?? '')) return null;
+  const rows = [['screen-info', switches.screenInfo, /./], ['window-size', switches.windowSize, /^\d+,\d+$/],
+    ['window-position', switches.windowPosition, /^-?\d+,-?\d+$/], ['force-color-profile', switches.colorProfile, /^[\w-]+$/]];
+  return rows.filter(([, v, form]) => form.test(v ?? '')).map(([name, v]) => `--${name}=${v}`);
+}
+
+/** The same numbers for the same bundle: the import writes the screen and the gate, run later, expects it. */
+function seededRandom(key) {
+  let n = 0;
+  return () => createHash('sha256').update(`${key}|${n++}`).digest().readUInt32BE(0) / 2 ** 32;
+}
+
+/**
+ * The screen a rebuild stores on the new profile, on host `os`. Pure and repeatable.
+ * What the bundle carries; except that on a host that gives a hidden browser its screen through --screen-info,
+ * a macOS source whose bundle has neither --screen-info nor a pinned screen_resolution gets one of its own
+ * machine (else it would report the headless default 800x600). The screen the source showed is taken when it is
+ * a screen of that machine; otherwise one is drawn, and `gap` says so.
+ * @returns {{launch_args:string[]|null, screen_resolution:string|null, gap:string|null}}
+ */
+export function screenForRebuild(bundle, os) {
+  const settings = settingsForBundle(bundle);
+  const carried = { launch_args: settings.launch_args, screen_resolution: settings.config.screen_resolution ?? null, gap: null };
+  const measured = bundle?.fingerprint?.measured;
+  if (HOST_TRAITS[os]?.screen !== 'screen-info' || !measured || uaDataOf(measured).platform !== 'macOS') return carried;
+  if (parseScreenInfoArg(carried.launch_args) || (carried.screen_resolution && carried.screen_resolution !== 'none')) return carried;
+  let renderer = null;
+  try {
+    renderer = (typeof measured.webgl === 'string' ? JSON.parse(measured.webgl) : measured.webgl)?.renderer;
+  } catch {
+    // unreadable at export: no machine to take a screen from
+  }
+  const sameChip = MAC_PRESETS.filter((p) => p.webgl_config.unmasked_renderer === renderer);
+  const preset = sameChip.find((p) => p.hardware_concurrency === String(measured.hardwareConcurrency)) ?? sameChip[0];
+  if (!preset) return { ...carried, gap: 'screen: the bundle stored none and no screen of this GPU is known: nothing written, a hidden browser shows 800x600' };
+  const [width, height, , , , dpr] = String(measured.screen ?? '').split(' ').map(Number);
+  const own = preset.screens.filter((s) => s.width === width && s.height === height && s.dpr === dpr);
+  return {
+    launch_args: macScreenLaunchArgs({ ...preset, screens: own.length ? own : preset.screens }, seededRandom(`${bundle.source?.profile_id}|${bundle.exported_at}`)),
+    screen_resolution: 'none',
+    gap: `screen: the bundle stored no screen launch args: ${own.length ? "the source's screen size with a drawn Dock and window" : 'a screen of its chip was drawn (differs from the source)'}`,
+  };
 }
 
 /** "vi-VN,vi,en" -> ['vi-VN','vi','en'], or null. */

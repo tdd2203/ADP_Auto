@@ -5,7 +5,7 @@
 // Usage: node scripts/browser/adspower-gpu-surface.mjs [--only a,b] [--list]
 import fs from 'node:fs';
 import path from 'node:path';
-import { AdsPower, TEST_PREFIX, PROJECT_ROOT, WINDOWS_PRESETS } from '../../src/browser/adspower/index.js';
+import { AdsPower, TEST_PREFIX, PROJECT_ROOT, presetsForOs, detectHostOs } from '../../src/browser/adspower/index.js';
 import { makePreset } from '../../src/browser/adspower/hardware-presets.js';
 import { GATE_OPEN } from '../../src/browser/adspower/batch-create.js';
 import { evaluateInNewTab } from '../../src/browser/adspower/cdp.js';
@@ -18,29 +18,35 @@ const argv = process.argv;
 const onlyArg = argv.find((a) => a.startsWith('--only='))?.slice(7) ?? (argv.includes('--only') ? argv[argv.indexOf('--only') + 1] : '');
 const ONLY = onlyArg ? onlyArg.split(',') : null;
 const ads = new AdsPower({ account: 'test' });
-const P = (key) => WINDOWS_PRESETS.find((p) => p.key === key);
+// The presets of this host's OS. The Windows-named cases exist where their presets do; on any other host the
+// settings are tried on its first drawable preset.
+const PRESETS = presetsForOs(detectHostOs());
+const P = (key) => PRESETS.find((p) => p.key === key);
 const iris = P('ultrabook_iris_xe');
+const base = iris ?? PRESETS.find((p) => p.weight > 0);
+const dedicated = P('desktop_rtx3060') ?? base;
+const [bk, bn, dk, dn] = iris ? ['iris', 'Iris Xe', 'rtx3060', 'RTX 3060'] : [base.key, base.label, base.key, base.label];
 const withWebgpu = (preset, sw) => ({ webgl: '2', webgl_config: { ...preset.webgl_config, webgpu: { webgpu_switch: sw } } });
 
 // fp: fingerprint_config overrides on top of the preset (caller values win in applyHardwarePreset).
 export const CASES = [
-  ...WINDOWS_PRESETS.map((p) => ({ key: p.key, note: `${p.label} (new-profile defaults)`, preset: p, fp: {} })),
-  { key: 'iris_webgpu_0', note: 'Iris Xe preset, webgpu_switch 0 (disabled)', preset: iris, fp: withWebgpu(iris, '0') },
-  { key: 'iris_webgpu_2', note: 'Iris Xe preset, webgpu_switch 2 (real)', preset: iris, fp: withWebgpu(iris, '2') },
-  { key: 'rtx3060_webgpu_2', note: 'RTX 3060 preset, webgpu_switch 2 (real)', preset: P('desktop_rtx3060'), fp: withWebgpu(P('desktop_rtx3060'), '2') },
-  { key: 'webgl_0', note: "webgl '0' (computer default); the preset's webgl_config is still sent and ignored", preset: iris, fp: { webgl: '0', webgl_config: undefined } },
-  { key: 'webgl_3', note: "webgl '3' (random); the preset's webgl_config is still sent and ignored", preset: iris, fp: { webgl: '3', webgl_config: undefined } },
-  { key: 'gpu_1', note: "gpu '1' (hardware acceleration on), RTX 3060 preset", preset: P('desktop_rtx3060'), fp: { gpu: '1' } },
+  ...PRESETS.map((p) => ({ key: p.key, note: `${p.label} (new-profile defaults)`, preset: p, fp: {} })),
+  { key: `${bk}_webgpu_0`, note: `${bn} preset, webgpu_switch 0 (disabled)`, preset: base, fp: withWebgpu(base, '0') },
+  { key: `${bk}_webgpu_2`, note: `${bn} preset, webgpu_switch 2 (real)`, preset: base, fp: withWebgpu(base, '2') },
+  ...(dedicated === base ? [] : [{ key: `${dk}_webgpu_2`, note: `${dn} preset, webgpu_switch 2 (real)`, preset: dedicated, fp: withWebgpu(dedicated, '2') }]),
+  { key: 'webgl_0', note: "webgl '0' (computer default); the preset's webgl_config is still sent and ignored", preset: base, fp: { webgl: '0', webgl_config: undefined } },
+  { key: 'webgl_3', note: "webgl '3' (random); the preset's webgl_config is still sent and ignored", preset: base, fp: { webgl: '3', webgl_config: undefined } },
+  { key: 'gpu_1', note: `gpu '1' (hardware acceleration on), ${dn} preset`, preset: dedicated, fp: { gpu: '1' } },
   // Intel candidates (not presets yet): which architecture label does AdsPower give them?
-  ...[
+  ...(iris ? [
     ['cand_iris_xe_adl', { label: 'Iris Xe (Alder Lake-P)', cores: '16', form: 'laptop', model: 'Intel(R) Iris(R) Xe Graphics', hex: '000046A6' }],
     ['cand_iris_xe_rpl', { label: 'Iris Xe (Raptor Lake-U)', cores: '12', form: 'laptop', model: 'Intel(R) Iris(R) Xe Graphics', hex: '0000A7A1' }],
     ['cand_uhd770_adl', { label: 'UHD 770 (Alder Lake-S)', cores: '12', form: 'desktop', model: 'Intel(R) UHD Graphics 770', hex: '00004680' }],
     ['cand_uhd770_rpl', { label: 'UHD 770 (Raptor Lake-S)', cores: '20', form: 'desktop', model: 'Intel(R) UHD Graphics 770', hex: '0000A780' }],
     ['cand_uhd730', { label: 'UHD 730 (Alder Lake-S)', cores: '8', form: 'desktop', model: 'Intel(R) UHD Graphics 730', hex: '00004692' }],
     ['cand_arc_graphics', { label: 'Arc Graphics (Meteor Lake)', cores: '16', form: 'laptop', model: 'Intel(R) Arc(TM) Graphics', hex: '00007D55' }],
-  ].map(([key, o]) => ({ key, note: `candidate ${o.label}`, preset: makePreset(key, { weight: 0, vendor: 'Intel', ...o }), fp: {} })),
-  { key: 'gpu_2', note: "gpu '2' (hardware acceleration off), RTX 3060 preset", preset: P('desktop_rtx3060'), fp: { gpu: '2' } },
+  ] : []).map(([key, o]) => ({ key, note: `candidate ${o.label}`, preset: makePreset(key, { weight: 0, vendor: 'Intel', ...o }), fp: {} })),
+  { key: 'gpu_2', note: `gpu '2' (hardware acceleration off), ${dn} preset`, preset: dedicated, fp: { gpu: '2' } },
 ];
 
 if (argv.includes('--list')) {

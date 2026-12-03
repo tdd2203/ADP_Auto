@@ -16,8 +16,8 @@ import { buildProxyPayload } from './template.js';
 import { connectCdp, evaluateInNewTab } from './cdp.js';
 import { FINGERPRINT_PROBE } from './fingerprint-probe.js';
 import { GATE_PROBE } from './gate-probe.js';
-import { verifyProfile, identityOf } from './fingerprint-verify.js';
-import { screenInfoArg, HOST_TRAITS } from '../../platform/index.js';
+import { verifyProfile, identityOf, addSeen } from './fingerprint-verify.js';
+import { screenInfoArg, HOST_TRAITS, GATE_RULES, hostGpuChip, hostDisplays as readHostDisplays } from '../../platform/index.js';
 
 export const NOISE_MODES = ['batch', 'clean'];
 
@@ -118,8 +118,7 @@ export function seenFromReport(report) {
   const seen = { canvas: new Set(), audio: new Set() };
   for (const it of report.items ?? []) {
     if (it.status !== 'ok') continue;
-    if (it.identity?.canvas != null) seen.canvas.add(it.identity.canvas);
-    if (it.identity?.audio != null) seen.audio.add(it.identity.audio);
+    addSeen(seen, it.identity);
   }
   return seen;
 }
@@ -230,16 +229,37 @@ export async function measureProfile(ads, profileId, { url, os, headless = true,
   }, open);
 }
 
+/** This computer's GPU chip where the OS rules compare it; null when it cannot be read (the check then fails). */
+function chipOfHost(os) {
+  if (!GATE_RULES[os]?.hostChipRequired) return null;
+  try {
+    return hostGpuChip();
+  } catch {
+    return null;
+  }
+}
+
+/** This computer's displays where the OS rules compare a shown window with them; null when not needed or unreadable. */
+function displaysOfHost(os, headless) {
+  if (headless !== false || !GATE_RULES[os]?.shownScreenFromHost) return null;
+  try {
+    return readHostDisplays();
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Run the gate for one measured profile.
  * @param {object} args { os, measured (measureProfile), created (createProfile's result), preset,
- *        allowedVersions, seen, headless, noise, hostScreen }
+ *        allowedVersions, seen, headless, noise, hostScreen, hostChip (default: measured on this computer where
+ *        the host's rules compare it) }
  * @returns verifyProfile's result plus the profile's identity
  */
-export function judge({ os, measured, created, preset, allowedVersions, seen, headless, noise, hostScreen }) {
+export function judge({ os, measured, created, preset, allowedVersions, seen, headless, noise, hostScreen, hostChip = chipOfHost(os), hostDisplays = displaysOfHost(os, headless) }) {
   const { probe, gate, kernel, seeds, switches } = measured ?? {};
   const result = verifyProfile({
-    os, probe, gate, kernel, seeds, switches, preset, allowedVersions, seen, headless, noise, hostScreen,
+    os, probe, gate, kernel, seeds, switches, preset, allowedVersions, seen, headless, noise, hostScreen, hostChip, hostDisplays,
     chromeVersion: created?.chrome_version, languages: created?.languages, country: created?.country,
     screenResolution: created?.screen_resolution, launchArgs: created?.launch_args,
   });

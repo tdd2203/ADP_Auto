@@ -1,0 +1,151 @@
+# Bảng chấm thông số trình duyệt
+
+Lập 2026-12-03 bởi phiên điều phối. Dùng để chấm mỗi vòng đo profile mới: phiên đo ghi số thô vào `out/score/round-NN/`, phiên điều phối chấm theo bảng này, rồi mở phiên sửa cho mục mất nhiều điểm nhất. Người đo không tự chấm.
+
+**Trạng thái:** trọng số và mục "ngoài cổng" là đề xuất của phiên điều phối, chủ dự án chưa duyệt. Chưa có vòng nào được chấm.
+
+## 1. "Lý tưởng" nghĩa là gì
+
+Một thông số đạt lý tưởng khi thỏa cả ba, theo thứ tự ưu tiên:
+
+1. **Khớp máy thật:** giá trị trang web thấy bằng đúng giá trị mà Chrome thật cùng phiên bản in ra trên một máy thật thuộc loại profile khai (nguồn đối chiếu: `scripts/browser/adspower-gpu-surface-chrome.mjs` chạy trên Chrome thật của máy này).
+2. **Nhất quán nội bộ:** các thông số của cùng một profile không cãi nhau (UA ↔ `uaData` ↔ nhân; chip ↔ số nhân ↔ bản macOS; màn hình ↔ cửa sổ ↔ DPR; IP proxy ↔ múi giờ ↔ ngôn ngữ).
+3. **Ổn định và riêng:** đọc hai lần ra cùng giá trị; hai profile khác nhau không trùng danh tính canvas / audio.
+
+## 2. Các mục chấm
+
+Điểm mỗi mục: đạt = trọng số, trượt = 0, không đo được = 0 và ghi "chưa đo" (không tính là đạt). Điểm vòng = tổng điểm / tổng trọng số của các mục đo được, kèm số mục chưa đo.
+
+### 2.1 Trong cổng kiểm (`verifyProfile`, `src/browser/adspower/fingerprint-verify.js`)
+
+| Mục | Lý tưởng trên Mac (`src/platform/gate-rules.js`) | Trọng số |
+|---|---|---|
+| `version` | Chrome trong UA = nhân = bản được phép (155) | 3 |
+| `arch`, `bitness` | `arm` / `64` | 3 |
+| `osIdentity` | `macOS` / `MacIntel`, UA `Macintosh; Intel Mac OS X` | 3 |
+| `osVersion` | không cũ hơn bản macOS đầu tiên của chip | 2 |
+| `cores`, `memory` | số nhân của preset; `deviceMemory` theo preset (Mac chip Max / Ultra: 32, đo vòng 4 bằng Chrome 155 thật; trước vòng 4 cổng đòi 8) | 2 |
+| `renderer`, `glVendor` | WebGL renderer chứa đúng chip của preset | 3 |
+| `webgpu` | có adapter, hãng Apple, kiến trúc khớp | 3 |
+| `gpuCaps` | giới hạn GPU bằng máy thật cùng chip (Mac: chưa bắt buộc) | 2 |
+| `screen` | CSS = JS, cửa sổ nằm trong màn, có thanh menu khi hiện | 3 |
+| `launchArgs` | Mac: chưa bắt buộc | 1 |
+| `canvasStable` | hai lần đọc giống nhau từng byte | 3 |
+| `audioStable` | hai lần đọc giống nhau | 2 |
+| `voices` | có giọng đọc, khác đúng 67 (danh sách giả của AdsPower) | 2 |
+| `fonts` | có font riêng của Mac, không có font riêng của Windows | 2 |
+| `languages` | đúng danh sách đã gửi, không rò `fr-FR` | 3 |
+| `timezone`, `timezoneOffset` | múi giờ thuộc nước của proxy, offset khớp | 3 |
+| `dedupCanvas`, `dedupAudio` | không trùng profile khác trong đợt | 2 |
+
+### 2.2 Ngoài cổng (đề xuất, chưa có code đo)
+
+| Mục | Lý tưởng | Trọng số | Ghi chú |
+|---|---|---|---|
+| Khớp Chrome thật | mọi giá trị probe không thuộc nhiễu bằng Chrome thật cùng máy | 3 | cần `reference-chrome.json` của vòng |
+| Dấu vết tự động hóa | `navigator.webdriver` sai, không lộ biến CDP / Playwright | 3 | chưa có probe |
+| WebRTC | không lộ IP thật của máy | 3 | README có bước so IP ra ngoài; WebRTC chưa đo |
+| Trang chấm bên ngoài | không có cờ nào chỉ xuất hiện ở profile AdsPower mà Chrome thật cùng máy không bị | 2 | chủ dự án duyệt 2026-12-03; so với Chrome thật chạy cùng trang |
+
+## 3. Vòng lặp
+
+1. **Đo** — một phiên, chỉ profile `TEST-`, ẩn, proxy thử, không sửa code; ghi `profiles.json`, `reference-chrome.json`, `REPORT.md`.
+2. **Chấm** — phiên điều phối tính điểm theo mục 2, ghi một hàng vào mục 4.
+3. **Rút nguyên nhân** — mỗi mục trượt một dòng: lỗi code của dự án / giới hạn của AdsPower / cổng kiểm sai (luật lấy từ tài liệu tham chiếu, chưa đo) / chưa đo được.
+4. **Sửa** — một phiên cho mỗi vùng file (bảng vùng trong `CLAUDE.md`), mỗi lần chỉ một phiên ghi một vùng.
+5. **Đo lại** — cùng script, cùng số profile, để so được với vòng trước.
+
+Mỗi lúc chỉ một phiên gọi Local API (luật 3: giới hạn tốc độ tính theo máy, hàng đợi của tool chỉ đếm trong một tiến trình).
+
+Khảo sát nhiều file thì dùng bộ chạy REFL của magicskill (`python3 "/Volumes/SS 2TB/Project/magicskill/magic-agentboard/platform/run-script.py"`), chỉ in phần cô đọng.
+
+## 4. Sổ điểm
+
+| Vòng | Ngày | Số profile | Điểm | Mục chưa đo | Mục trượt nặng nhất | Nguồn số |
+|---|---|---|---|---|---|---|
+| 1 | 2026-12-03 | 6 (2 lần × 3, ẩn, Chrome 155) | cổng như đang viết: 231/234 = 98,7%; chấm chặt: 213/234 = 91,0% | `gpuCaps`, `launchArgs`, 4 mục ngoài cổng, chế độ hiện cửa sổ | `screen` (6/6 profile) | `out/score/round-01/REPORT.md` |
+| 2 | 2026-12-03 | 6 ẩn + 3 hiện cửa sổ, Chrome 155, cả chín `mac_m4_max_16c` | ẩn: 252/252 = 100% (17 nhóm mục, trọng số 42, có thêm `gpuCaps` và `launchArgs`); hiện: cổng 26/26 ở 3/3 | tách múi giờ proxy với máy; WebRTC và trang ngoài đang đo; khớp Chrome thật ngoài phần GPU | không mục nào trượt trong cổng; còn mở ở mục "Sau vòng 2" | `out/score/round-02/REPORT.md` |
+
+Cách tính vòng 2: cổng nay chạy 26 mã mỗi profile (vòng 1: 18) và đã siết: so bản Chrome đầy đủ với nhân, bắt kích thước màn hình, chip máy, ba số nhiễu, trùng lặp ra kết quả mọi lần. Chạy cổng mới trên số đo vòng 1 thì cả 6 profile trượt. Phiên điều phối đối chiếu lại: `npm test` 197/197, `profiles.json` 6 × 26 kiểm, 0 trượt, màn hình 1512x982 (4) và 1728x1117 (2) ở dpr 2.
+
+### Sau vòng 2: còn mở
+
+| # | Mục | Hiện trạng | Vùng file |
+|---|---|---|---|
+| 1 | Dựng lại từ gói trên Mac | theo đọc mã, profile dựng lại có thể báo 800x600 khi ẩn mà vẫn đạt cổng; chưa đo | `src/browser/session/` |
+| 2 | Một profile, hai màn hình | ẩn báo màn MacBook của preset, hiện báo màn hình thật của máy (3840x2160, dpr 1, giống Chrome thật) | cần chủ dự án chọn |
+| 3 | Một cấu hình phần cứng | mọi profile mới trên máy này đều là M4 Max 16 nhân; khác nhau ở canvas, ảnh WebGL, audio, màn hình, bản macOS, ngôn ngữ | cần chủ dự án chọn |
+| 4 | 8 / 419 khóa GPU khác Chrome thật | WebGPU features 23 so với 25, WebGL2 extensions 36 so với 37; Chrome thật là 158, profile là 155, chưa tách được nguyên nhân | chưa đo |
+| 5 | Múi giờ | vẫn chưa tách được proxy với máy | cần proxy ở múi giờ khác |
+| 6 | Windows | chưa chạy gì trên Windows sau khi sửa; chỉ có test ghim luật Windows còn đạt | chưa đo |
+
+### Vòng 2: WebRTC và trang chấm bên ngoài (3 profile: 2 ẩn, 1 hiện; đối chứng Chrome thật 158)
+
+| Mục | Profile AdsPower | Chrome thật cùng máy | Chấm |
+|---|---|---|---|
+| WebRTC: địa chỉ trùng IP thật của máy | 0 ở 3/3 | 2 (không proxy) | đạt |
+| BrowserLeaks WebRTC | No Leak 3/3 | No Leak | đạt |
+| CreepJS | 25% like headless, 0% headless | 25% / 33% | đạt (không tệ hơn Chrome thật) |
+| Pixelscan | consistent, no masking, no automation, no proxy | inconsistent, automation (do cách đo) | đạt |
+| bot.sannysoft.com | 0 mục failed | 1 (do cách đo) | đạt |
+| BrowserScan | 90%, trừ 10% "Different time zones" (`Asia/Saigon` so với `Asia/Ho_Chi_Minh` theo IP) | 75%; mục múi giờ không đọc được | trượt một mục |
+
+Điểm hai mục ngoài cổng: WebRTC 3/3; trang chấm bên ngoài: một cờ ở BrowserScan (3/3 profile), **chủ dự án quyết 2026-12-03 không tính là lỗi** ("múi giờ như vậy là đúng mà"): `Asia/Saigon` giữ nguyên, không đổi tên múi giờ. Vòng 3 chỉ đo Chrome thật báo tên gì và có bị cùng cờ không, để có bằng chứng. Kết luận "không còn cờ nào khác" còn yếu: lượt đối chứng chỉ lưu dòng khớp từ khóa. Cột Chrome thật bị cờ tự động hóa vì được điều khiển qua cổng gỡ lỗi.
+
+### Vòng 3 (2026-12-03): dựng lại từ gói trên Mac, múi giờ (chỉ đo), đối chứng toàn văn
+
+Nguồn: `out/score/round-03/REPORT.md`. Phiên điều phối chạy lại `npm test`: 207/207; `timezones.js` không có thay đổi nào so với commit.
+
+| Mục | Trước | Sau |
+|---|---|---|
+| Profile dựng lại từ gói trên Mac | tái hiện được: báo 800x600 khi ẩn mà cổng vẫn đạt 22/22 | đo thật `retire` → dựng lại trên profile `TEST-`: 23/23 kiểm bắt buộc đạt, màn 1728x1117 dpr 2 bằng nguồn, 23/23 trường khớp nguồn, localStorage còn, cookie 2/2 |
+| Cổng profile mới trên code cuối | 26/26 (vòng 2) | 24/24 ở 2/2 (đo lẻ nên không có 2 kiểm trùng lặp) |
+| Múi giờ | BrowserScan trừ 10% | Chrome thật 158 trên máy này cũng báo `Asia/Saigon` và cũng bị trừ 10%: không phải lỗi của profile, đúng như chủ dự án nói; không sửa gì |
+| Trang chấm, so toàn văn với Chrome thật (lái không bật `webdriver`) | kết luận yếu | không cờ trừ điểm nào chỉ có ở profile; BrowserScan profile 90%, Chrome thật 80% |
+
+Còn mở sau vòng 3:
+
+| # | Mục | Hiện trạng |
+|---|---|---|
+| 1 | `deviceMemory` | Chrome thật 158 trên máy này báo 32, profile báo 8 và cổng đang đòi 8; chưa đo Chrome 155 thật báo gì |
+| 2 | Gói không đo (`export` không `--measure` → `import`) trên Mac | profile ra 800x600, `x86`, 4 nhân; cổng trả "not-measured", không báo đạt; cần chủ dự án quyết có từ chối `import` loại gói này không |
+| 3 | Windows | ba vòng sửa chưa chạy trên Windows lần nào; chỉ có test ghim hành vi |
+| 4 | Dashboard | chưa in `rebuildGaps`; đếm thêm 2 kiểm trùng lặp |
+| 5 | Chưa đo | profile dựng lại ở chế độ hiện cửa sổ; gói macOS cũ trên AdsPower thật; khôi phục từ thùng rác trên Mac |
+
+### Vòng 4 (2026-12-03): `deviceMemory`, gói chưa đo trên Mac
+
+Nguồn: `out/score/round-04/REPORT.md`. Phiên điều phối chạy lại `npm test` lúc phiên vòng 4 chốt: 217/218, test trượt là `src/ui/new-profile-gate.test.js` (nạp gói chưa đo, nay bị từ chối đúng thiết kế); đã cho phép phiên vòng 4 sửa đúng một dòng dữ liệu mẫu của test đó.
+
+| Mục | Trước | Sau |
+|---|---|---|
+| `deviceMemory` profile Mac mới (M4 Max) | 8; cổng đòi 8 | 32 ở 3/3, bằng Chrome 155 thật (155.0.8059.39, tải từ Chrome for Testing) và Chrome 158 thật trên máy này |
+| Cổng profile mới | 24/24 (2 profile) | 26/26 ở 3/3, gồm 2 kiểm trùng lặp |
+| Gói chưa đo trên Mac | tạo profile 800x600, `x86`, 4 nhân | `import` và `restore --recreate` từ chối trước khi tạo (đo thật: số profile không đổi) |
+| Cổng profile dựng lại trên Mac | đạt cả khi `deviceMemory` khác nguồn (lỗi do chính vòng này, người rà soát bắt) | đòi đúng giá trị của nguồn; đo thật 23/23 |
+| Trang chấm (1 profile) | BrowserScan 90% | 90%, không dòng phán quyết mới ở BrowserScan, Pixelscan, CreepJS |
+
+Còn mở sau vòng 4:
+
+| # | Mục | Hiện trạng |
+|---|---|---|
+| 1 | Windows `deviceMemory` | preset Windows vẫn 8; theo nguồn Chromium 155 desktop kẹp ở 32, nên 8 có thể sai trên máy từ 12 GB; chưa đo trên Windows |
+| 2 | Preset Mac ngoài M4 Max | giá trị 16 / 32 là suy ra từ cấu hình RAM đã bán, chưa đo trên máy thật |
+| 3 | Profile Mac tạo trước vòng 4 | vẫn báo 8; dựng lại từ gói chép đúng 8 theo nguồn |
+| 4 | Dashboard | ô "Đo fingerprint" mặc định tắt và `saveBaseline` khi profile đang mở tạo ra gói mà trên Mac không nạp được; lời từ chối bằng tiếng Anh, chỉ lệnh CLI; chưa chạy dashboard |
+| 5 | Cổng dựng lại trên Mac | `osVersion` chưa đòi đúng bản macOS của nguồn; nguồn ghim `screen_resolution` không có `--screen-info` có thể trượt oan; đều từ đọc mã, chưa chạy |
+| 6 | Bản Chrome 155 tải về | 554 MB trong thư mục tạm của phiên vòng 4, chủ dự án xóa khi muốn |
+
+Cách tính vòng 1: 15 nhóm mục trong cổng đo được, tổng trọng số 39 mỗi profile, 6 profile = 234. Cổng như đang viết chỉ trượt `arch` ở 1 profile (-3). Chấm chặt trừ thêm `screen` ở cả 6 profile (-18), vì cổng Mac nhận mọi kích thước màn hình còn bảng này thì không. Phiên điều phối đã đối chiếu lại với `profiles.json` và `profiles-run1-proxies-13-12-9.json`: 18 kiểm mỗi profile, 1 kiểm trượt, màn hình 800x600 ở 6/6.
+
+### Vòng 1: mục trượt và nguyên nhân
+
+| # | Mục | Số đo | Nguyên nhân (nhãn) | Hướng sửa |
+|---|---|---|---|---|
+| 1 | `screen` | 6/6 profile ẩn báo màn 800x600, dpr 1, cửa sổ 1200x880 đến 1280x900 lớn hơn màn | cổng kiểm sai (luật Mac nhận mọi kích thước) + lỗi code (không ghim màn hình trên Mac) | ghim độ phân giải của một máy Mac thật theo preset, cổng Mac bắt kích thước |
+| 2 | `arch` | 1/6 profile báo `x86` trên preset chip Apple | lỗi code: `createProfile` không ghi `client_hints`, AdsPower tự cấp | ghi đủ 7 khóa `client_hints` sau khi tạo (ngoại lệ đã duyệt trong `CLAUDE.md`) |
+| 3 | `version` (bản đầy đủ) | 6/6: `fullVersionList` 155.0.8059.39 đến .85, nhân thật 155.0.8059.40; cổng chỉ so số lớn | cổng kiểm lỏng; chưa biết ghi được không | đo xem ghim được bản đầy đủ không, cổng so cả bản đầy đủ nếu được |
+| 4 | Khớp Chrome thật (GPU) | preset M3 Max, M4 Pro mang nguyên năng lực M4 Max của máy, chỉ đổi nhãn; 8 đến 10 / 419 khóa khác Chrome thật 158 | giới hạn của AdsPower (chỉ đổi nhãn) | trên máy này chỉ bốc preset cùng chip với máy (như luật Windows "chỉ bốc máy Intel gen-12lp") |
+| 5 | `timezone` | đạt, nhưng múi giờ proxy trùng múi giờ máy nên không tách được | chưa đo được | cần một proxy ở nước khác múi giờ, hoặc tra nước của IP |
+
+Chế độ hiện cửa sổ: chủ dự án cho phép thử trên profile `TEST-` ngày 2026-12-03 (đã ghi vào luật 1 của `CLAUDE.md`); vòng 2 đo thêm 3 profile hiện cửa sổ. WebRTC và trang chấm bên ngoài: chủ dự án cho phép đo ngày 2026-12-03 ("cho phép đo WebRTC và trang chấm bên ngoài luôn"), trên profile `TEST-` qua proxy thử; vòng 2 đo sau khi xong phần sửa, chỉ đọc kết quả (CreepJS, BrowserLeaks, Pixelscan, BrowserScan, Sannysoft; danh sách trang do phiên điều phối chọn), không đăng nhập, không giải CAPTCHA, không ghi địa chỉ IP nào ra file.
