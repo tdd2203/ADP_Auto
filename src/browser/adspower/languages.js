@@ -69,16 +69,24 @@ export function languagesForWrite(fields) {
  * Natural navigator.languages lists per country. A country's profiles rotate through them, so that a batch does
  * not show one identical list (reference guide 5.4). The first is the country's usual list. Only languages people
  * of that country really have: no list may carry a foreign one (AdsPower's by-IP list puts fr-FR on VN proxies).
- * Measured: the three VN lists (2026-12-02, TEST, scripts/browser/adspower-explicit-fields.mjs). The lists of the
- * other countries have the same shapes; there was no proxy to measure them on.
+ * Every list was read back unchanged through the real gate on TEST- profiles (VN proxies, so the lists of other
+ * countries were not measured on their own proxy): round 11, 2026-12-04.
+ *
+ * AdsPower rewrites some declared lists before the page sees them: on the lists measured it added en-US to
+ * "en-GB,en", and en-GB to lists carrying en-AU, en-CA, en-IN, en-PH, en-NZ or en-SG without it (the rule is inferred
+ * from those cases, not known in full). Real Chrome 158 kept as set every old list of GB, CA, AU, PH and IN that
+ * failed (en-NZ and en-SG were not tried on it), so the added tag is not what Chrome does to a user's setting and the
+ * gate fails it. Chrome on a Mac set to en-AU or en-IN is a British English browser ("en-GB,en-US,en"), one set to
+ * en-CA or en-PH an American one ("en-US,en"): those are the first lists of these countries, and Intl then formats as
+ * such a real Chrome does. A new list must be measured through the gate before it goes in.
  */
 const usual = (locale, lang = locale.split('-')[0]) => [[locale, lang, 'en-US', 'en'], [locale, lang], ['en-US', 'en', locale, lang]];
 export const COUNTRY_LANGUAGE_LISTS = {
   VN: usual('vi-VN'),
   US: [['en-US', 'en']],
-  GB: [['en-GB', 'en-US', 'en'], ['en-GB', 'en']],
-  CA: [['en-CA', 'fr-CA', 'en-US', 'en'], ['en-CA', 'en-US', 'en'], ['en-CA', 'en']],
-  AU: [['en-AU', 'en-US', 'en'], ['en-AU', 'en']],
+  GB: [['en-GB', 'en-US', 'en'], ['en-US', 'en', 'en-GB']],
+  CA: [['en-US', 'en'], ['en-US', 'en', 'fr-CA', 'fr'], ['en-US', 'en', 'fr-CA']],
+  AU: [['en-GB', 'en-US', 'en'], ['en-GB', 'en-US', 'en', 'en-AU']],
   FR: usual('fr-FR'),
   DE: usual('de-DE'),
   ES: usual('es-ES'),
@@ -88,12 +96,12 @@ export const COUNTRY_LANGUAGE_LISTS = {
   KR: usual('ko-KR'),
   TH: usual('th-TH'),
   ID: usual('id-ID'),
-  // en-US stands before fil: AdsPower makes the browser's own language the first tag of the list it has a UI for, and a
-  // list led by en-PH with fil first became a Filipino browser with an Arabic default voice (measured 2026-12-03, round 10).
-  PH: [['en-PH', 'en-US', 'en', 'fil-PH', 'fil'], ['en-PH', 'en-US', 'en'], ['en-US', 'en', 'fil-PH', 'fil']],
+  // en-US stands first: AdsPower makes the browser's own language the first tag of the list it has a UI for, and a
+  // list led by en-PH with fil before en-US became a Filipino browser with an Arabic default voice (round 10).
+  PH: [['en-US', 'en'], ['en-US', 'en', 'fil-PH', 'fil'], ['en-US', 'en', 'fil']],
   BR: usual('pt-BR'),
   RU: usual('ru-RU'),
-  IN: [['en-IN', 'hi-IN', 'hi', 'en-US', 'en'], ['en-IN', 'en-US', 'en'], ['en-IN', 'en', 'hi-IN', 'hi']],
+  IN: [['en-GB', 'en-US', 'en'], ['en-GB', 'en-US', 'en', 'hi'], ['en-GB', 'en-US', 'en', 'en-IN']],
 };
 
 /** The usual (first) list of each country. */

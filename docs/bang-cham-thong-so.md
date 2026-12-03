@@ -286,3 +286,18 @@ Còn mở:
 4. Profile thật 15 → 16 trong lúc đo: profile thứ 16 do dashboard tạo ("Tạo nhanh từ dashboard"), không phải vòng 10.
 5. Một đợt đo hiện cửa sổ có dấu hiệu người chạm vào cửa sổ (suy ra), làm lệch 3 số đo; đợt 2 không bị.
 Code vòng 10 chưa commit.
+
+## Vòng 11: mọi danh sách ngôn ngữ theo nước phải ra profile đạt cổng (2026-12-04)
+
+Số thô: `out/score/round-11/REPORT.md`, `gate50.json`, patch `round11.diff`. Người chấm: grader độc lập Sonnet 5.5 của phiên vòng 11 (2 lượt); phiên điều phối chạy lại `npm test` (752/752 cây làm việc) và thử áp patch lên `HEAD` (`f357c2d`). Chỉ chạy ẩn, không mở cửa sổ hiện.
+
+| | Trước | Sau |
+|---|---|---|
+| Cổng thật (ẩn) trên 50 danh sách của bảng quốc gia | 39/50 | 50/50, mỗi danh sách 24/24 |
+| 8 profile `TEST-` mới | – | cổng ẩn 8/8 đạt 26/26; ngôn ngữ máy chủ không lộ 8/8 |
+| `Intl` (ngày, tiền) như Chrome thật: AU / IN / CA | 0/2, 0/3, 0/3 | 2/2, 3/3, 3/3 |
+| Giọng mặc định như Chrome thật: AU / IN | 2/2, 3/3 | 0/2, 0/3 (`Daniel/en-GB`; đánh đổi đã đo) |
+
+Nguyên nhân: AdsPower nở danh sách khai (thêm `en-GB` khi có `en-AU/CA/IN/PH` mà thiếu `en-GB`; thêm `en-US` ở vài danh sách); Chrome 158 thật đặt cùng danh sách thì giữ nguyên 21/21. Sửa: đổi 12 vị trí của bảng sang danh sách AdsPower giữ nguyên và trùng mặc định Chrome thật của Mac nước đó (AU, IN → `en-GB,en-US,en`; CA, PH → `en-US,en`) hoặc mặc định cộng một ngôn ngữ người dùng thêm. Cổng không nới.
+
+Còn mở: giọng mặc định AU / IN; chuỗi `Intl` locale của `fr-FR`, `de-DE`, `es-ES`, `it-IT`; `navigator.language` của CA / PH / IN / AU không còn mang mã nước. Chưa chạy: cửa sổ hiện cho các danh sách mới; proxy ngoài VN (50 danh sách đều đo qua proxy thử VN); trang chấm bên ngoài. Profile thật 17 → 17 (dashboard đã tạo thêm trước vòng này), `TEST-` còn 0. Code vòng 11 chưa commit.

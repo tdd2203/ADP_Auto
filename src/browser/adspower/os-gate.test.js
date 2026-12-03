@@ -790,10 +790,10 @@ test('language variants: VN has the three lists, every list of every country is 
   assert.deepEqual(COUNTRY_LANGUAGE_LISTS.VN, [['vi-VN', 'vi', 'en-US', 'en'], ['vi-VN', 'vi'], ['en-US', 'en', 'vi-VN', 'vi']]);
   for (const [code, lists] of Object.entries(COUNTRY_LANGUAGE_LISTS)) {
     assert.ok(lists.length >= 1 && new Set(lists.map(String)).size === lists.length, code);
-    // the usual list names every language of the country: no other list may add one
-    const own = new Set(lists[0].map((t) => t.split('-')[0]));
+    // English and at most one other language of the country (the usual list is real Chrome's default, which may lack it)
+    const own = new Set(lists.flat().map((t) => t.split('-')[0]).filter((t) => t !== 'en'));
+    assert.ok(own.size <= 1, `${code}: ${[...own]}`);
     for (const l of lists) {
-      assert.ok(l.every((t) => own.has(t.split('-')[0])), `${code}: ${l}`);
       if (!['FR', 'CA'].includes(code)) assert.ok(!l.some((t) => /^fr\b/i.test(t)), `${code}: ${l}`);
       assert.deepEqual(languagesForNewProfile({ country: code, variant: lists.indexOf(l) }), l);
     }
@@ -883,12 +883,14 @@ test('batch driver: rows are numbered per country before the cut, and the countr
 test('language lists: only the languages of the country (and English), and how many lists', () => {
   const own = { VN: 'vi', US: '', GB: '', CA: 'fr', AU: '', FR: 'fr', DE: 'de', ES: 'es', IT: 'it', NL: 'nl', JP: 'ja', KR: 'ko', TH: 'th', ID: 'id', PH: 'fil', BR: 'pt', RU: 'ru', IN: 'hi' };
   assert.deepEqual(Object.keys(COUNTRY_LANGUAGE_LISTS).sort(), Object.keys(own).sort());
+  // en-GB: what real Chrome reports first on a Mac set to Australian or Indian English
+  const british = ['AU', 'IN'];
   for (const [code, lists] of Object.entries(COUNTRY_LANGUAGE_LISTS)) {
     assert.equal(lists.length, { US: 1, GB: 2, AU: 2 }[code] ?? 3, code);
     for (const tag of lists.flat()) {
       const [lang, region] = tag.split('-');
       assert.ok(lang === 'en' || lang === own[code], `${code}: ${tag}`);
-      assert.ok(!region || region === code || tag === 'en-US', `${code}: ${tag}`);
+      assert.ok(!region || region === code || tag === 'en-US' || (tag === 'en-GB' && british.includes(code)), `${code}: ${tag}`);
     }
   }
 });
