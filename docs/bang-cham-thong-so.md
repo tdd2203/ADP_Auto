@@ -322,3 +322,66 @@ Chỗ còn lệch hoặc nối các profile với máy này:
 7. AdsPower mở profile với `--proxy-bypass-list` gồm ba tên miền của AdsPower: các tên đó đi thẳng từ IP máy (đọc tham số, chưa đo lưu lượng).
 
 Số profile: vòng 12 đếm 16 profile thật ở mọi lượt (vòng 11 ghi 17); vòng 12 không đụng profile thật; vì sao còn 16 chưa điều tra. Script `clean.mjs` / profile `TEST-auto…` mà phiên API thấy không phải của vòng 12.
+
+## Vòng 13: ba số đọc riêng của nhân / cách mở AdsPower (2026-12-04)
+
+Số thô: `out/score/round-13/REPORT.md`. Người chấm: agent độc lập Sonnet 5.5 của phiên vòng 13 (2 lượt). Chỉ chạy ẩn. Không sửa code: `round13.diff` rỗng (0 byte, phiên điều phối kiểm). 8 profile `TEST-` mới: cổng ẩn 8/8 đạt 26/26.
+
+| Mục | Đo được | Sửa? |
+|---|---|---|
+| `LanguageDetector.availability()` = `unavailable` (Chrome thật: `downloadable`) | 8/8 profile; không cờ nào tái hiện trên Chrome thật | không; nguyên nhân suy ra là trong nhân AdsPower |
+| Nhãn thiết bị âm thanh rỗng sau quyền mic | do `media_devices` `1` / `2`; đặt `0` thì giống Chrome thật từng chữ nhưng mọi profile cùng đưa tên màn hình của máy (`ARZOPA`, `XG2730D-4K`). `deviceId` / `groupId`: 0 giá trị dùng chung giữa các profile ở mọi cài đặt | đánh đổi, chờ chủ dự án chọn; mặc định giữ `1` |
+| `--proxy-bypass-list` (`download.`, `start.`, `sys.adspower.net`) | mở kiểu mặc định: trang khởi động và `sys.adspower.net/conf` đi thẳng từ IP máy; mở kiểu của cổng (`ip_tab` 0, `proxy_detection` 0): 0 request đi thẳng. **Script của trang bất kỳ ép được trình duyệt gọi thẳng ba tên miền đó** (`fetch`, `<img>`, `WebSocket`); trang bên thứ ba không đọc được IP máy ở các URL đã thử. Launch arg lưu chỉ nối thêm, không bỏ được | không |
+| Cờ AdsPower khác | không giá trị đã đo nào đổi vì cờ; thiếu header `x-browser-*` và `chrome.runtime` của Chrome thương hiệu trên host Google; rAF đầu tiên chậm hơn (26–33 ms so 4–7 ms), chưa rõ nguyên nhân | không có cờ |
+
+Việc nối tiếp, chưa làm: (1) trang khởi động gọi API ứng dụng AdsPower ở cổng 20725 trên địa chỉ máy, chưa thử một trang bên thứ ba có gọi / đọc được không; (2) mỗi điều hướng gửi một request `browserext.adspower.net/.../phishing_sites/check` qua proxy, nội dung chưa đọc; (3) chủ dự án chọn `media_devices`; (4) chủ dự án quyết có mở profile không trang khởi động AdsPower.
+
+Số profile thật, có đối chiếu danh sách mã: 16 đầu vòng, 17 cuối vòng, 0 mất, 1 thêm (`k1jpmbhm`, tạo 19:30:35Z, không phải của vòng 13).
+Thử thêm ở phiên vòng 12 (chủ dự án giao trực tiếp): ghim sáng / tối bằng cờ khởi chạy tạo mâu thuẫn header; ghi cài đặt giao diện Chrome thì nhất quán, cổng 24/24 trên `TEST-`; chưa sửa code.
+
+## Vòng 14: trang web trong profile biết/gọi được gì ở máy qua AdsPower (2026-12-04)
+
+Số thô: `out/score/round-14/REPORT.md`, patch `round14.diff`. Người chấm: agent độc lập Sonnet 5.5 của phiên vòng 14 (2 lượt, PASS; lượt 1 tìm 9 lỗi báo cáo, đã sửa). Chỉ chạy ẩn. Phiên điều phối chạy lại `npm test` (865/865 cây làm việc; `HEAD` + patch: 299 test, 298 đạt, 1 bỏ qua, 0 trượt), áp patch lên `HEAD` sạch.
+
+Ba câu trả lời phần A (trang bên thứ ba mở trong profile):
+1. **Biết AdsPower đang chạy trên máy: CÓ, dễ.** `fetch` tới `127.0.0.1:20725` phân biệt được cổng mở/đóng qua thời gian và loại lỗi, không cần cookie.
+2. **Đọc dữ liệu profile/máy: CÓ, nhưng chỉ từ gốc `localhost`/`127.0.0.1` (mọi cổng) hoặc chính các tên miền AdsPower; KHÔNG từ trang Internet công khai thường.** CORS cổng 20725 cho mọi cổng localhost đọc `GET /api/getBrowserInfo?id=<profile_id>` → 44 trường gồm cả cấu hình proxy (host, user, password), IP, nước.
+3. **Kích hoạt hành động: chưa xác lập (dừng theo luật).** Cổng 20725 có `POST /api/update` trong whitelist 22 route không cần token; chỉ đo được preflight `OPTIONS` thành công từ gốc localhost, không gửi POST thật.
+
+**Bị động quan trọng:** nhân SunBrowser của AdsPower KHÔNG chặn request loopback/LAN từ gốc công khai theo Local Network Access của Chrome (Chrome 158 và CfT 155 chặn hẳn). Nên một trang công khai mở trong profile có thể dò các máy chủ loopback/LAN khác trên máy (server dev, máy in, router). Có cờ `launch_args` chặn được nhưng phá trang khởi động AdsPower → không bật mặc định, để chủ dự án tự thêm nếu muốn.
+
+Phần B — `phishing_sites/check`: extension "AdsPower Assistant" gửi `POST` **mảng hostname** (không phải URL đầy đủ, không có id trong thân) qua proxy mỗi lần điều hướng; nhưng cookie `BROWSER_ID` (= profile id) vẫn gắn, nên tên miền AdsPower vẫn biết profile. Tắt được qua `chrome.storage.local` của extension (6→0), không có đường API chính thức.
+
+Phần C–D — **đã sửa (patch, chưa commit):** `exportProfile`, `compareWithBundle`, `verifyProfile` (trong `src/browser/session/`) nay mở với `{ip_tab:0, proxy_detection:0}` nên không tải trang khởi động → request đi thẳng từ IP máy giảm về 0 (trước: 5–7 request/lần). Đường mở cho người dùng xem (`actions.open`, login-runner, cookie-refresh, proxy-country) cố ý giữ trang khởi động. 4 profile mới vẫn qua cổng 26/26. Profile thật 17 → 17, 0 mất 0 thêm (đối chiếu id), `TEST-` còn 0.
+
+Chủ dự án quyết: (1) có thêm cờ LNA tùy chọn chặn dò loopback không; (2) CORS mọi-cổng-localhost của cổng 20725 nằm trong ứng dụng AdsPower, không sửa từ phía tool; (3) có cần đường ghi tắt `phishing_sites/check` không.
+
+## Vòng 15: thử bù header `x-browser-*` của Google Chrome bằng extension (2026-12-04)
+
+Số thô: `out/score/round-15/REPORT.md`. Người chấm: agent độc lập Sonnet 5.5 của phiên vòng 15 (2 lượt, 41/45, đã sửa). Chỉ chạy ẩn. Không sửa code, không patch. Chủ dự án hỏi "nếu AdsPower không làm được thì tôi tự thêm vào được không?" → "Có, chạy thử".
+
+**Kết luận: KHÔNG thêm gì.** Thêm được (extension nạp được bằng `--load-extension`, trang thử không thấy nó, cổng vẫn 26/26), nhưng không thêm cho giống được:
+1. cả 5 header `x-browser-*` nằm sai vị trí trên dây ở mọi request (so Chrome 158: 85/85 lệch vị trí);
+2. `x-sec-ch-ua-not-a-border` đổi giá trị mỗi 5 phút, rule tĩnh gửi giá trị cũ;
+3. chế độ ẩn danh và vài host Google không được rule phủ.
+Một request mang header đúng tên nhưng sai chỗ và giá trị cũ dễ lộ hơn là thiếu header (thiếu thì trông như Chromium / Chrome for Testing). Không header nào đạt hạng (a) "thêm được và không phân biệt được". `x-browser-validation` suy ra được từ UA (chạy Chrome 158 thật với UA 155), nhưng vẫn vướng vị trí; Chrome 155 có thương hiệu không có trên máy để xác nhận bộ 155, và không tìm được nguồn Google chính thức cho bộ cài macOS 155 cũ.
+
+**Sửa lại số của vòng 13 (đo kỹ hơn):** trên `www.google.com`, profile THIẾU `chrome.runtime` và `x-client-data` chỉ ở LẦN MỞ ĐẦU có mạng; lần mở 2, 3 thì có, và component `admccjkm…` trả lời y như Chrome 158. Vậy khoảng cách trên host Google nhỏ hơn vòng 13 ghi. Còn thật sự thiếu: `meet.google.com` Hangouts component (`cpu.getInfo`, `nkeimhog…`) mà cả Chrome 158 lẫn CfT 155 đều có; `x-chrome-id-consistency-request`. Profile thật 17 → 17 (đối chiếu id), `TEST-` còn 0, không upload extension nào lên tài khoản.
+
+## Vòng 16: nhân AdsPower 158 so với 155 (profile mới, Mac) (2026-12-04)
+
+Số thô: `out/score/round-16/REPORT.md`, patch `round16.diff` (chỉ áp nếu chuyển 158, mặc định vẫn 155). Người chấm: agent độc lập Sonnet 5.5 của phiên vòng 16 (2 lượt). Chỉ chạy ẩn. Chủ dự án hỏi "chrome ads 158 hay 155 tốt hơn, giống thật hơn" và duyệt tải nhân 158 + thêm vào danh sách tỉ lệ 0 ("Có, cho tải 158"). Nhân 158 build 158.0.8127.37 đã có sẵn trên máy (không phải tải mới); `data/kernel-settings.json` nay 155:1, 156:0, 157:0, 158:0; profile mới vẫn chỉ 155.
+
+**Kết luận: số đo KHÔNG cho thấy 158 giống Chrome thật hơn 155. Khuyến nghị giữ 155.**
+
+| | 155 | 158 |
+|---|---|---|
+| TLS / HTTP/2 / header (tập, thứ tự) | trùng Chrome 158 và CfT, 6/6 | trùng, 6/6 |
+| Trang chấm ngoài (2 profile/nhân) | — | giống hệt 155 |
+| `Summarizer` / `LanguageModel` | `downloadable` như Chrome 158, 6/6 | **`unavailable` 6/6** (Chrome 158 thật: `downloadable`) → 158 KÉM hơn |
+| Cổng mới, ẩn | 6/6 đạt 26/26 | 6/6 đạt 25/26 (`canvasStable` trượt giả: Chrome 158 thật cũng bất ổn canvas mặc định; cần `willReadFrequently:true`, patch làm cổng yếu đi, chưa chạy cổng đầy đủ với patch) |
+| Chuẩn tốt nhất trên máy | CfT 155 (KHÔNG thương hiệu) | Chrome 158 đã cài (thương hiệu) → 158 kiểm được KỸ hơn, không phải THẬT hơn |
+
+Lý lẽ duy nhất nghiêng về 158 là **tuổi bản** (số công khai bên ngoài, chưa kiểm phương pháp, không có riêng macOS): Chromium Dash Stable Mac — 159 ra 02/12, 158 ra 04/11, 155 ra ~15/10; hôm nay 155 cách bản mới nhất 4 bản lớn, 158 cách 1. Việc người dùng thật tự cập nhật không đo được trên máy này.
+
+`LanguageDetector` `unavailable` (vòng 13) cũng còn trên 158 (nhân AdsPower). Chưa chạy: `retire` → dựng lại trên 158, cửa sổ hiện trên 158, Chrome 155 bản thương hiệu, cổng đầy đủ với `round16.diff`. Chuyển sang 158 (nếu chủ dự án muốn) cần: áp `round16.diff` (`src/browser/adspower/gate-probe.js`, làm cổng canvas yếu đi — cân nhắc), đặt tỉ lệ 155:0/158:1 trên dashboard, chấp nhận thụt lùi `Summarizer`/`LanguageModel`, đo lại `retire`/hiện cửa sổ. Profile thật 17 → 17 (đối chiếu id), `TEST-` còn 0.
