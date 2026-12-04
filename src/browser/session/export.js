@@ -6,6 +6,7 @@ import { parseExportedCookies } from './cookies.js';
 import { newBundle } from './bundle.js';
 import { probeFingerprint, configFromMeasurement, readSeeds, readSettings } from './fingerprint.js';
 import { findCacheDir } from './cache.js';
+import { NO_START_PAGE } from './open-options.js';
 
 // Fields create-browser accepts in user_proxy_config (adspower-browser 2.1.5 schema).
 // get-browser-list also returns latest_ip / proxy_partner, which are output-only.
@@ -145,7 +146,7 @@ export async function exportProfile(ads, profileId, options = {}) {
     // Measured 2026-11-14 on one TEST profile, hidden vs visible: WebGL, CPU and memory (the fields
     // we copy) are identical; screen (800x600 vs real), window size and clientRects differ, and those
     // are only stored for comparison, never copied. Compare measurements taken in the same mode.
-    const openOptions = options.show ? { headless: '0' } : {};
+    const openOptions = { ...NO_START_PAGE, ...(options.show ? { headless: '0' } : {}) };
     // Noise seeds can only be read while the profile is open, so they ride on the measurement run.
     measured = await ads.withProfile(profileId, async (session) => {
       seeds = await readSeeds(ads, profileId); // the profile is open here: nothing extra is opened

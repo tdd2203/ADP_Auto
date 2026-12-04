@@ -24,6 +24,7 @@ import { CPU_VALUES } from '../adspower/hardware-presets.js';
 import { clientHintsFromUaData, CLIENT_HINT_FIELDS, REQUIRED_CLIENT_HINTS } from '../adspower/client-hints.js';
 import { detectHostOs, HOST_TRAITS } from '../../platform/index.js';
 
+import { NO_START_PAGE } from './open-options.js';
 import { settingsFromLaunch, settingsForBundle } from './settings.js';
 
 const PROBE_URL = 'https://example.com/'; // neutral https page: secure context, touches no account
@@ -275,7 +276,7 @@ export async function compareWithBundle(ads, profileId, bundle, options = {}) {
   if (!source) throw new Error('The bundle has no fingerprint measurement: export it with --measure (retire measures by default).');
   if ((await ads.getActive(profileId)).active) throw new Error(`Profile ${profileId} is open. Close it first (comparing opens and closes it).`);
   const headless = source.mode === 'visible' ? '0' : '1';
-  const rebuilt = await ads.withProfile(profileId, ({ ws }) => probeFingerprint(ws), { headless });
+  const rebuilt = await ads.withProfile(profileId, ({ ws }) => probeFingerprint(ws), { ...NO_START_PAGE, headless });
   rebuilt.mode = headless === '1' ? 'hidden' : 'visible';
   const seedsWritten = options.seedsWritten ?? Boolean(bundle.noise?.seeds);
   const hintsWritten = options.hintsWritten ?? (clientHintsComplete(clientHintsForBundle(bundle)) && canWriteClientHints(ads));

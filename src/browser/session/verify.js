@@ -2,6 +2,7 @@
 // Reports cookie NAMES and HTTP status codes only, never cookie values or page content.
 import { connectCdp, evaluateInNewTab } from '../adspower/cdp.js';
 import { domainMatches } from './cookies.js';
+import { NO_START_PAGE } from './open-options.js';
 
 const wait = (ms) => `await new Promise((r) => setTimeout(r, ${ms}));`;
 
@@ -68,6 +69,6 @@ export async function verifyProfile(ads, profileId, site, options = {}) {
         seconds: Math.round((Date.now() - startedAt) / 1000),
       };
     },
-    options, // headless follows ADS_HEADLESS (default hidden) unless options.headless is given
+    { ...NO_START_PAGE, ...options }, // headless follows ADS_HEADLESS (default hidden) unless options.headless is given
   );
 }
