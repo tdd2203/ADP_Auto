@@ -43,9 +43,10 @@ import { assertHostOs, HOST_TRAITS } from '../../platform/index.js';
  * @param {object} fp      caller's fingerprint_config (wins over every default)
  * @param {object} preset  the machine (hardware-presets.js)
  * @param {'windows'|'mac'} os host OS
+ * @param {() => number} [random] draws the pinned screen; float in [0,1)
  * @returns {object} a new fingerprint_config; `fp` is not mutated
  */
-export function newProfileFingerprint(fp = {}, preset, os) {
+export function newProfileFingerprint(fp = {}, preset, os, random = Math.random) {
   assertHostOs(os);
   const out = applyHardwarePreset(fp, preset);
   const dflt = (key, value) => { if (out[key] === undefined) out[key] = value; };
@@ -55,7 +56,7 @@ export function newProfileFingerprint(fp = {}, preset, os) {
     out.random_ua = { ua_browser: ['chrome'], ...(out.random_ua ?? {}) };
     if (out.random_ua.ua_system_version === undefined) out.random_ua.ua_system_version = [...preset.ua_system_version];
   }
-  dflt('screen_resolution', HOST_TRAITS[os].screen === 'pinned' ? pickScreenResolution(preset) : 'none');
+  dflt('screen_resolution', HOST_TRAITS[os].screen === 'pinned' ? pickScreenResolution(preset, random) : 'none');
   dflt('webrtc', 'forward');
   dflt('canvas', '1');
   dflt('webgl_image', '1');

@@ -14,14 +14,18 @@ export function hostNeedsMeasuredBundle(os) {
 /**
  * The session layer's UNMEASURED_BUNDLE refusal in plain words, or null for any other error.
  * measuredFile: a measured bundle of the same source profile, when one exists. err.gone: the source is no
- * longer in the recycle bin.
+ * longer in the recycle bin. locked: why the source profile may not be used (gate), so it cannot be exported.
  */
-export function unmeasuredRefusalText(err, { measuredFile } = {}) {
+export function unmeasuredRefusalText(err, { measuredFile, locked } = {}) {
   if (err?.code !== 'UNMEASURED_BUNDLE') return null;
+  // Rows read this: short sentences (the reason of a lock is in that profile's details).
+  const kept = 'Cookie còn trong bản lưu';
   const what = measuredFile
-    ? `Cách làm: dùng bản đã đo của profile này (${measuredFile}) ở tab "Dữ liệu đã xuất".`
+    ? `Dùng bản đã đo: ${measuredFile}`
     : err.gone
-      ? 'Profile gốc không còn trong thùng rác nên không đo lại được: máy này không tạo được profile từ bản này. Cookie vẫn nằm trong file dữ liệu (data/bundles/).'
-      : 'Cách làm: đóng profile gốc, bấm "Xuất" (máy này luôn đo; profile thật phải gắn email trước), rồi dùng bản mới. Gốc đã xóa chưa quá 30 ngày thì bấm "Khôi phục" ở tab "Dữ liệu đã xuất" để lấy từ thùng rác trước. Quá 30 ngày thì không đo lại được.';
-  return `Chưa tạo gì. Bản dữ liệu này được lưu không đo fingerprint, nên máy này không dựng profile từ nó (profile dựng ra sẽ lộ là máy giả: sai màn hình, CPU, ngôn ngữ). ${what}`;
+      ? `Không còn trong thùng rác. ${kept}`
+      : locked
+        ? `Profile gốc bị khóa. ${kept}`
+        : 'Đóng profile gốc rồi bấm "Xuất". Đã xóa: khôi phục thùng rác';
+  return `Chưa tạo gì. Bản lưu chưa đo fingerprint. ${what}`;
 }

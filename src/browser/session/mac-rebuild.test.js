@@ -53,7 +53,7 @@ function seen(args) {
   return {
     kernel: BUILD, seeds: SEEDS,
     switches: args ? { scaleFactor: null, windowSize: arg(args, 'window-size'), screenInfo: arg(args, 'screen-info'),
-      blinkOff: args.some((a) => a.startsWith('--disable-blink-features=')) ? arg(args, 'disable-blink-features') : undefined } : { scaleFactor: null, windowSize: null },
+      windowPosition: arg(args, 'window-position'), colorProfile: arg(args, 'force-color-profile'), blinkOff: args.some((a) => a.startsWith('--disable-blink-features=')) ? arg(args, 'disable-blink-features') : undefined } : { scaleFactor: null, windowSize: null },
     probe: { ...measuredSource(), canvas: 'c1' },
     gate: {
       navigatorPlatform: 'MacIntel', uaOsToken: 'Macintosh; Intel Mac OS X 10_15_7', uaFullVersion: BUILD,

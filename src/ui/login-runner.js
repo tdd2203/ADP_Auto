@@ -9,7 +9,8 @@ import { SITES } from '../browser/session/verify.js';
 import { SITE_LOGINS, loginSite } from '../tasks/claude/login.js';
 import { evaluateInNewTab } from '../browser/adspower/cdp.js';
 import { EmailClient } from '../tasks/claude/email-client.js';
-import { CancelledError } from './jobs.js';
+import { CancelledError, ROW_FAILED, pageText } from './jobs.js';
+import { logDetail } from './error-reply.js';
 
 // proxy_detection '1' keeps AdsPower's start page (start.adspower.net, shows the exit IP / proxy) as
 // the first tab, so the owner can see the proxy is in use. Measured 2026-12-01 on a TEST- profile,
@@ -133,12 +134,14 @@ export async function checkProfile({ ads, monitor }, ctx, profile, opts) {
       await ads.closeAndConfirm(key);
       monitor.markOpen(key, false);
     } catch (err) {
-      log(`Đóng profile lỗi: ${err.message}`, 'warn');
+      logDetail(err, `đóng profile ${key}`);
+      log('Chưa đóng được profile', 'warn');
     }
   }
   if (failure) {
     if (failure instanceof CancelledError) throw failure;
-    return { status: 'error', detail: failure.message, href: '' };
+    if (!pageText(failure)) logDetail(failure, `kiểm đăng nhập ${key}`);
+    return { status: 'error', detail: pageText(failure) ?? ROW_FAILED, href: '' };
   }
   return result;
 }

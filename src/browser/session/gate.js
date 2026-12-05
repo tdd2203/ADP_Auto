@@ -123,6 +123,8 @@ function againstSource(checks, { bundle, measured, expected, os }) {
     gate: measured.gate,
     switches: measured.switches ?? null,
     source: comparable ? source.screen ?? null : null,
+    window: measured.probe?.window ?? null,
+    sourceWindow: comparable ? source.window ?? null : null,
     pin: parseResolution(expected.created.screen_resolution),
     launchArgs: expected.created.launch_args,
     screen: checks.find((c) => c.id === 'screen'),

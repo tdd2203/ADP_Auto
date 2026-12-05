@@ -19,6 +19,20 @@ export const DEFAULT_KERNEL_VERSIONS = Object.freeze([
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** A file system error in our words: its own message holds the full path. The code stays on the error. */
+export function diskError(file, err, doing = 'ghi') {
+  return Object.assign(new Error(`Không ${doing} được data/${path.basename(file)} (${err?.code ?? 'lỗi tệp'}).`), { code: err?.code });
+}
+
+/** Run file system work on a data file; whatever it throws comes out as a diskError. */
+export function onDisk(file, work, doing) {
+  try {
+    return work();
+  } catch (err) {
+    throw err?.code ? diskError(file, err, doing) : err; // no code: not the file system's, and no path in it
+  }
+}
+
 /**
  * @param {string} file
  * @returns {{versions:{version:string, weight:number}[], updated_at:string|null, is_default:boolean}}
@@ -27,7 +41,7 @@ export function readKernelSettings(file) {
   if (!fs.existsSync(file)) {
     return { versions: DEFAULT_KERNEL_VERSIONS.map((v) => ({ ...v })), updated_at: null, is_default: true };
   }
-  const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const data = JSON.parse(onDisk(file, () => fs.readFileSync(file, 'utf8'), 'đọc'));
   return { versions: data.versions, updated_at: data.updated_at ?? null, is_default: false };
 }
 
@@ -78,10 +92,12 @@ export function writeKernelSettings(file, versions) {
   const current = readKernelSettings(file);
   const same = !current.is_default && JSON.stringify(current.versions) === JSON.stringify(versions);
   const data = { versions, updated_at: same ? current.updated_at : new Date().toISOString() };
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n');
-  fs.renameSync(tmp, file);
+  onDisk(file, () => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n');
+    fs.renameSync(tmp, file);
+  });
   return { ...data, is_default: false };
 }
 
@@ -92,7 +108,7 @@ export function writeKernelSettings(file, versions) {
 export function readLedgerVersions(file, since = null) {
   if (!fs.existsSync(file)) return [];
   const out = [];
-  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+  for (const line of onDisk(file, () => fs.readFileSync(file, 'utf8'), 'đọc').split('\n')) {
     if (!line.trim()) continue;
     let entry;
     try {
@@ -106,38 +122,40 @@ export function readLedgerVersions(file, since = null) {
 }
 
 export function appendLedger(file, { profile_id, version }) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.appendFileSync(file, JSON.stringify({ at: new Date().toISOString(), profile_id, version }) + '\n');
+  onDisk(file, () => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, JSON.stringify({ at: new Date().toISOString(), profile_id, version }) + '\n');
+  });
 }
 
 /**
  * Run fn while holding `<file>` as a lock (created exclusively). Works across processes.
  * A lock older than staleMs (left by a killed process) is taken over.
  */
-export async function withFileLock(lockFile, fn, { waitMs = 120_000, staleMs = 180_000 } = {}) {
-  fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+export async function withFileLock(lockFile, fn, { waitMs = 120_000, staleMs = 180_000, busy = 'Kernel quota lock is busy' } = {}) {
+  onDisk(lockFile, () => fs.mkdirSync(path.dirname(lockFile), { recursive: true }));
   const deadline = Date.now() + waitMs;
   for (;;) {
     try {
       fs.writeFileSync(lockFile, `${process.pid} ${new Date().toISOString()}\n`, { flag: 'wx' });
       break;
     } catch (err) {
-      if (err.code !== 'EEXIST') throw err;
+      if (err.code !== 'EEXIST') throw diskError(lockFile, err);
       try {
         if (Date.now() - fs.statSync(lockFile).mtimeMs > staleMs) {
-          fs.rmSync(lockFile, { force: true });
+          onDisk(lockFile, () => fs.rmSync(lockFile, { force: true }));
           continue;
         }
       } catch {
         continue; // removed meanwhile: try again
       }
-      if (Date.now() > deadline) throw new Error(`Kernel quota lock is busy (${lockFile}): another process is creating a profile`);
+      if (Date.now() > deadline) throw new Error(`${busy} (data/${path.basename(lockFile)}): another process holds it`);
       await sleep(200);
     }
   }
   try {
     return await fn();
   } finally {
-    fs.rmSync(lockFile, { force: true });
+    onDisk(lockFile, () => fs.rmSync(lockFile, { force: true }));
   }
 }

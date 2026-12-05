@@ -129,7 +129,9 @@ export function fingerprintFromUA(ua, engineVersion = null, options = {}) {
  * @returns {Promise<import('./bundle.js').Bundle>}
  */
 export async function exportProfile(ads, profileId, options = {}) {
-  const { profile, ua } = await ads.getProfileConfig(profileId);
+  // The bundle carries the proxy password (retire / restore recreate the profile with it): ask for the full
+  // record. getProfileConfig otherwise withholds it and throws PROXY_SECRET_WITHHELD. Goes only into the bundle.
+  const { profile, ua } = await ads.getProfileConfig(profileId, { includeProxyPassword: true });
 
   let measured = null;
   let seeds = null;

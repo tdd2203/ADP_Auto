@@ -9,19 +9,27 @@ import path from 'node:path';
 import { loadConfig, PROJECT_ROOT } from './config.js';
 import { runCli, AdsCliError } from './runner.js';
 import { createLimiter } from './limiter.js';
-import { requestedChromeVersion, pinChromeVersion, pickByShare, shareStatus, isChromeDownloaded, KernelVersionError } from './kernel.js';
+import { requestedChromeVersion, pickByShare, shareStatus, isChromeDownloaded, KernelVersionError } from './kernel.js';
 import {
   readKernelSettings, writeKernelSettings, validateKernelVersions, readLedgerVersions, appendLedger, withFileLock,
 } from './kernel-settings.js';
 import { readBrowserProcess, readSeedsFromProcess, seedsForWrite } from './noise.js';
 import { clientHintsForWrite } from './client-hints.js';
 import { languagesForWrite, languagesForNewProfile, variantForName } from './languages.js';
-import { presetsForOs, screenLaunchArgs } from './hardware-presets.js';
+import { presetsForOs } from './hardware-presets.js';
 import { chooseMachine, machineLedgerFile, readMachineLedger, appendMachineLedger } from './machine-draw.js';
-import { newProfileFingerprint } from './new-profile-defaults.js';
-import { newProfileVersions, parseResolution } from './fingerprint-verify.js';
-import { detectHostOs, assertHostOs, HOST_TRAITS, kernelBuild, macScreenLaunchArgs, macClientHints, macUserAgent, hostMonitors, macHostLayoutPreset, macUiLanguageArgs } from '../../platform/index.js';
+import { DEFAULT_GROUP_ID, FRESH_FORBIDDEN, planNewProfile, createFingerprint, pinUserAgentBuild, newProfileLanguageFields } from './new-profile-plan.js';
+import { newProfileVersions } from './fingerprint-verify.js';
+import { appliedItems } from './create-preview.js';
+import { detectHostOs, assertHostOs, HOST_TRAITS, kernelBuild, hostGpuChip, hostMonitors, macHostLayoutPreset, macUiLanguageArgs } from '../../platform/index.js';
 
+import { proxyCountry, proxyCountries, measureProfileCountry } from './proxy-country.js';
+import { PROBE_PREFIX, ProbeRegistry, assertEmptyProbeBody, paramsOf, namedEntries, filledDataFields, showsAnOpen, probeProxyCountry, probeUnmeasuredProxies, listProbeOrphans } from './proxy-probe.js';
+import { BIN_CHANGERS, binChanged } from './recycle-bin.js';
+import { isGateOpen, sameRemark } from './fresh-profile.js';
+import { assertProxyComplete, readProxyConfig, withholdProxySecrets } from './profile-secrets.js';
+import { PROCESS_HOLDS, ProxyBookError, inTurn, addProxies, listProxies, renameProxy, setProxyTags, setProxyNote, deleteProxies, proxyLines, proxyTags, pickFreeProxies, releaseProxies, changeProfileProxy, setProxyTagsMany, changeProfileProxies } from './proxy-book.js';
+import { readNewProfileSettings, writeNewProfileSettings, resetNewProfileSettings, validateOverrides, applySettings, settingsPool, chosenLanguageLists } from './new-profile-settings.js';
 export { AdsCliError, KernelVersionError };
 export { clientHintsFromUaData, CLIENT_HINT_FIELDS, REQUIRED_CLIENT_HINTS } from './client-hints.js';
 export { LANGUAGE_FIELDS, COUNTRY_LANGUAGES, COUNTRY_LANGUAGE_LISTS, languagesForCountry, languagesForNewProfile } from './languages.js';
@@ -31,18 +39,29 @@ export { detectHostOs, HOST_OS_LABEL } from '../../platform/index.js';
 export { PROJECT_ROOT } from './config.js';
 export { chromeMajorOfUA, requestedChromeVersion } from './kernel.js';
 export { DEFAULT_KERNEL_VERSIONS } from './kernel-settings.js';
+export { ProxyCountryError, PROXY_COUNTRY_MAX_AGE_MS } from './proxy-country.js';
+export { SettingsError } from './new-profile-settings.js';
+export { ProbeError, PROBE_PREFIX } from './proxy-probe.js';
+export { ProxyBookError };
+export { TRASH_CACHE_MS, showsProxy } from './recycle-bin.js';
+export { assertProxyComplete, PROXY_WITHHELD_MARK } from './profile-secrets.js';
+export { ProxyHolds, HOLD_MS, NAME_MAX, TAG_MAX, TAGS_MAX, NOTE_MAX, DELETE_MAX, LIST_MAX, LINES_MAX, CHANGE_MAX, SNAPSHOT_MAX_AGE_MS, ADD_BUDGET_MS } from './proxy-book.js';
+export { parseProxyLines, PROXY_TYPES } from './proxy-input.js';
+export { detectProxyType, isLocalAddress, localCheck, DETECT_TIMEOUT_MS } from './proxy-detect.js';
 
 /** Every profile created by our own tests starts with this name. Scripts refuse to delete anything else. */
 export const TEST_PREFIX = 'TEST-auto-xoa-duoc';
 
 // Endpoints AdsPower limits to 1 request/second regardless of plan.
-const SLOW_COMMANDS = new Set(['get-browser-list', 'get-group-list', 'get-profile-cookies', 'download-kernel']);
+const SLOW_COMMANDS = new Set(['get-browser-list', 'get-group-list', 'get-proxy-list', 'get-recycle-bin-list', 'get-profile-cookies', 'download-kernel']);
 const RATE_LIMIT_MSG = /too many request|rate limit|频繁/i;
 const KERNEL_LIST_TTL_MS = 10 * 60_000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** Fields that put data into a profile; a { fresh: true } create must not carry any of them. */
-const FRESH_FORBIDDEN = ['cookie', 'tabs', 'username', 'password', 'fakey', 'platform', 'platform_account'];
+/** Only createProfile's own settings writes and the gate's own open carry this: any other write ends "fresh". */
+const KEEPS_FRESH = Symbol('keeps a fresh profile fresh');
+// Commands that leave a fresh profile as it was. create-browser makes another profile.
+const leavesFresh = (command) => command.startsWith('get-') || ['check-status', 'close-browser', 'delete-browser', 'create-browser'].includes(command);
 
 function refuseDelete(why) {
   const err = new Error(`Refusing to delete: ${why}`);
@@ -61,26 +80,69 @@ function checkRetireBundle(ids, retire) {
   if (typeof file !== 'string' || !file) throw refuseDelete('retire needs { bundleFile }');
   const bundleDir = path.join(PROJECT_ROOT, 'data', 'bundles') + path.sep;
   const abs = path.resolve(PROJECT_ROOT, file);
-  if (!abs.toLowerCase().startsWith(bundleDir.toLowerCase())) throw refuseDelete(`retire bundle is not under data/bundles/: ${file}`);
-  if (!fs.existsSync(abs)) throw refuseDelete(`retire bundle not found: ${file}`);
+  // Messages name the file, never its full path.
+  const shown = `data/bundles/${path.basename(abs)}`;
+  if (!abs.toLowerCase().startsWith(bundleDir.toLowerCase())) throw refuseDelete(`retire bundle is not under data/bundles/: ${path.basename(abs)}`);
+  if (!fs.existsSync(abs)) throw refuseDelete(`retire bundle not found: ${shown}`);
   let bundle;
   try {
     bundle = JSON.parse(fs.readFileSync(abs, 'utf8'));
   } catch {
-    throw refuseDelete(`retire bundle is not valid JSON: ${file}`);
+    throw refuseDelete(`retire bundle is not valid JSON: ${shown}`);
   }
-  if (bundle?.source?.profile_id !== id) throw refuseDelete(`retire bundle ${file} is for ${bundle?.source?.profile_id ?? '(none)'}, not ${id}`);
-  if (bundle.deleted_at) throw refuseDelete(`retire bundle ${file} was already used for a delete (deleted_at ${bundle.deleted_at}): retire saves a new bundle each time`);
+  if (bundle?.source?.profile_id !== id) throw refuseDelete(`retire bundle ${shown} is for ${bundle?.source?.profile_id ?? '(none)'}, not ${id}`);
+  if (bundle.deleted_at) throw refuseDelete(`retire bundle ${shown} was already used for a delete (deleted_at ${bundle.deleted_at}): retire saves a new bundle each time`);
   const backup = bundle?.cache?.backup_dir && path.resolve(PROJECT_ROOT, bundle.cache.backup_dir);
-  if (!backup || !fs.existsSync(backup)) throw refuseDelete(`retire bundle ${file} has no browser-data backup on disk`);
+  if (!backup || !fs.existsSync(backup)) throw refuseDelete(`retire bundle ${shown} has no browser-data backup on disk`);
 }
 
+/** Why moveProfile did not move: .code is one of the PROFILE_* / INVALID_* codes listed at the method. */
+export class ProfileMoveError extends Error {
+  constructor(code, message, details = {}) {
+    super(message);
+    this.name = 'ProfileMoveError';
+    this.code = code;
+    Object.assign(this, details);
+  }
+}
+
+// Nothing the CLI printed is copied into a move error (it can echo parameters): only which known kind of failure it was.
+function moveFailureKind(err) {
+  const said = String(err?.apiMessage ?? '');
+  if (err?.timedOut) return ': quá thời gian chờ, AdsPower có thể đã làm xong';
+  if (/api[- ]?key/i.test(said)) return ': API key không khớp tài khoản';
+  return RATE_LIMIT_MSG.test(said) ? ': gọi quá nhanh' : '';
+}
+
+/** Why trashProfiles sent no delete at all: .code is listed at the method. */
+export class ProfileTrashError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = 'ProfileTrashError';
+    this.code = code;
+  }
+}
+
+/** Most profiles one trashProfiles call takes. */
+export const TRASH_MAX = 50;
+
+// The same, for a call that wrote nothing: a timeout cannot have "done it anyway".
+const readFailureKind = (err) => (err?.timedOut ? ': quá thời gian chờ' : moveFailureKind(err));
+
 export class AdsPower {
-  /** profile_id -> { name, account }, for profiles created EMPTY by this process and not yet written to (rule 1). */
+  /** profile_id -> { name, remark, account, profileNo, gateOpens }: created EMPTY by this process, not written to (rule 1). */
   #fresh = new Map();
 
+  /** Probe profiles (proxy-probe.js) this process created to measure a proxy's country (rule 1, second exception). */
+  #probes = new ProbeRegistry();
+
   /** @param {Partial<ReturnType<typeof loadConfig>> & {account?:'real'|'test', kernelBuild?:(version:string)=>string|null}} [options]
-   *  kernelBuild: full build of a downloaded kernel (default: read from AdsPower's folder; unit tests replace it) */
+   *  kernelBuild: full build of a downloaded kernel (default: read from AdsPower's folder; unit tests replace it)
+   *  hostChip: this computer's GPU chip for the new-profile settings (default: measured; unit tests replace it)
+   *  hostForm: its form factor, 'desktop' | 'laptop' | null, for the draw of a new profile (same)
+   *  hostMonitors: reads its monitor layout (macos.js hostMonitors) for a new desktop Mac profile; null = none.
+   *  Default: this computer's, but none when hostChip, hostForm or createProfile's os describe another computer
+   *  clock: milliseconds for the age of the kept recycle-bin reading; unit tests replace it */
   constructor(options = {}) {
     this.cfg = loadConfig(options);
     // Which account un-classified calls use: 'real' (ADS_API_KEY) by default, 'test' (ADS_TEST_API_KEY)
@@ -88,13 +150,13 @@ export class AdsPower {
     // own account from the operation and override this.
     this.account = this.cfg.defaultAccount;
     this.kernelBuild = options.kernelBuild ?? kernelBuild;
-    // This computer's GPU chip and form factor for the draw of a new profile (default: measured; tests replace them).
     this.hostChip = options.hostChip;
     this.hostForm = options.hostForm;
-    // Reads this computer's monitor layout for a new desktop Mac profile; null = none. Default: this computer's, but
-    // none when hostChip, hostForm or createProfile's os describe another computer.
     this.hostMonitors = options.hostMonitors;
     this.schedule = createLimiter(this.cfg);
+    this.proxyHolds = options.proxyHolds ?? PROCESS_HOLDS; // proxy-book.js
+    this.clock = options.clock ?? (() => performance.now()); // age of the kept recycle-bin reading (unit tests)
+    this.resolveHost = options.resolveHost; // name lookup of a proxy host (unit tests); default: the system's
   }
 
   /**
@@ -114,20 +176,39 @@ export class AdsPower {
    * Run any `ads` command through the rate-limited queue, keyed for `account`. Returns parsed JSON (or text).
    * @param {'real'|'test'} [options.account] defaults to this.account (the instance default)
    */
-  async call(command, params, { account = this.account } = {}) {
+  async call(command, params, { account = this.account, [KEEPS_FRESH]: keepsFresh = false } = {}) {
     // check-status needs no key (it only pings the Local API); everything else is keyed per account.
     const key = command === 'check-status' ? (this.cfg.apiKey || this.cfg.testApiKey || '') : this.#keyFor(account);
     const cfg = key === this.cfg.apiKey ? this.cfg : { ...this.cfg, apiKey: key };
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await this.schedule(SLOW_COMMANDS.has(command), () => runCli(cfg, command, params));
-      } catch (err) {
-        if (attempt < 2 && err instanceof AdsCliError && RATE_LIMIT_MSG.test(err.apiMessage)) {
-          await sleep(1500 * (attempt + 1));
-          continue;
+    const body = command === 'create-browser' ? paramsOf(params) : null;
+    if (String(body?.name ?? '').startsWith(PROBE_PREFIX)) assertEmptyProbeBody(body);
+    // A copy of a withheld proxy config would write the proxy without its password.
+    if (command === 'create-browser' || command === 'update-browser') assertProxyComplete(paramsOf(params)?.user_proxy_config);
+    const done = this.#probes.note(command, params); // an open or a write of a probe, counted once whatever the retries
+    // A write or an open of a fresh profile through any road ends its freshness, before it is sent.
+    if (!keepsFresh && this.#fresh.size && params && !leavesFresh(command)) {
+      for (const entry of namedEntries(params, (id) => this.#fresh.get(id), () => this.#fresh.values())) this.#fresh.delete(entry.profileId);
+    }
+    const changesBin = BIN_CHANGERS.has(command);
+    if (changesBin) binChanged(cfg.port);
+    let failed = true;
+    try {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const out = await this.schedule(SLOW_COMMANDS.has(command), () => runCli(cfg, command, params));
+          failed = false;
+          return out;
+        } catch (err) {
+          if (attempt < 2 && err instanceof AdsCliError && RATE_LIMIT_MSG.test(err.apiMessage)) {
+            await sleep(1500 * (attempt + 1));
+            continue;
+          }
+          throw err;
         }
-        throw err;
       }
+    } finally {
+      done?.(failed);
+      if (changesBin) binChanged(cfg.port); // also after a failure: AdsPower may have done it
     }
   }
 
@@ -220,6 +301,111 @@ export class AdsPower {
     return all;
   }
 
+  // ---- new-profile settings (new-profile-settings.js) -----------------------
+
+  #settingsContext(os, described = os !== undefined) {
+    const hostOs = assertHostOs(os ?? detectHostOs());
+    // The monitors a new desktop Mac profile would declare: the same rule as planMachine below.
+    const monitors = this.hostMonitors !== undefined ? this.hostMonitors
+      : described || this.hostChip !== undefined || this.hostForm !== undefined || hostOs !== 'mac' ? null : hostMonitors;
+    // hostGpuChip runs a system command once per process and remembers the answer (src/platform/macos.js).
+    return { os: hostOs, hostChip: this.hostChip !== undefined ? this.hostChip : (hostOs === 'mac' ? hostGpuChip() : null), hostForm: this.hostForm, hostLayout: monitors?.() ?? null };
+  }
+
+  /** @returns {{overrides:object, updated_at:string|null, file:string}} throws SETTINGS_BROKEN on a damaged file */
+  getNewProfileSettings() {
+    return { ...readNewProfileSettings(this.cfg.newProfileSettingsFile), file: this.cfg.newProfileSettingsFile };
+  }
+
+  /** Change settings (null: back to the default). Throws SettingsError and writes nothing when anything is refused. */
+  async setNewProfileSettings(patch, { os } = {}) {
+    const saved = await writeNewProfileSettings(this.cfg.newProfileSettingsFile, patch, this.#settingsContext(os));
+    return { ...saved, file: this.cfg.newProfileSettingsFile };
+  }
+
+  /** Back to the defaults: the keys given, or everything (also a damaged file). Dropping the machine choice makes the screens follow. */
+  async resetNewProfileSettings(keys, { os } = {}) {
+    const ctx = keys == null ? undefined : this.#settingsContext(os);
+    return { ...await resetNewProfileSettings(this.cfg.newProfileSettingsFile, keys, undefined, ctx), file: this.cfg.newProfileSettingsFile };
+  }
+
+  // ---- proxy country (proxy-country.js) -------------------------------------
+
+  /** Country of a saved proxy's exit IP from what AdsPower records, or ProxyCountryError. Read-only. */
+  proxyCountry(proxyId, options) { return proxyCountry(this, proxyId, options); }
+
+  /** The same for many saved proxies at once: Map id -> result or { error, message }. */
+  proxyCountries(options) { return proxyCountries(this, options); }
+
+  /** Open a profile without ip_country, with AdsPower's proxy detection, read the country, close. */
+  measureProfileCountry(profileId, options) { return measureProfileCountry(this, profileId, options); }
+
+  /**
+   * A saved proxy's country, measured through an empty PROBE profile when nothing is known: created, opened once,
+   * read, deleted (rule 1, second exception). Needs one free slot. Throws ProbeError / ProxyCountryError.
+   */
+  probeProxyCountry(proxyId, options) { return probeProxyCountry(this, this.#probes, proxyId, options); }
+
+  /** The same for every unmeasured saved proxy (or options.proxyIds), one at a time; options.onProgress per proxy. */
+  probeUnmeasuredProxies(options) { return probeUnmeasuredProxies(this, this.#probes, options); }
+
+  /** PROBE profiles still listed. Read-only: never deleted from here. */
+  listProbeOrphans() { return listProbeOrphans(this, this.#probes); }
+
+  // ---- saved proxies (proxy-book.js): no method returns a proxy password except proxyLines; only listProxies returns the user
+
+  /** Save pasted proxies (parseProxyLines output); a line without a protocol is detected. Per line: result or error. */
+  addProxies(list, options) { return addProxies(this, list, options); }
+
+  /** Every saved proxy: { proxyId, name, type, host, port, country, tags, usedBy, test, user, … }. Read-only. */
+  listProxies(options) { return listProxies(this, options); }
+
+  /** Set a saved proxy's name (AdsPower's remark). */
+  renameProxy(proxyId, name, options) { return renameProxy(this, proxyId, name, options); }
+
+  /** Replace the person's tags of a saved proxy (data/proxy-meta.json). */
+  setProxyTags(proxyId, tags, options) { return setProxyTags(this, proxyId, tags, options); }
+
+  /** Add / remove tags on many saved proxies with one list read and one write; per id `{ok, tags}` or `{ok:false, code}`. */
+  setProxyTagsMany(ids, options) { return setProxyTagsMany(this, ids, options); }
+
+  /** Replace the person's note on a saved proxy (data/proxy-meta.json); '' removes it. */
+  setProxyNote(proxyId, note, options) { return setProxyNote(this, proxyId, note, options); }
+
+  /** Delete saved proxies that no profile is on and nobody holds; per id what happened. */
+  deleteProxies(proxyIds, options) { return deleteProxies(this, proxyIds, options); }
+
+  /**
+   * Saved proxies as pasteable lines WITH passwords, for the dashboard's "copy accounts" click only (owner 2026-12-04).
+   * No script, job or log may call it or record its output.
+   */
+  proxyLines(proxyIds, options) { return proxyLines(this, proxyIds, options); }
+
+  /** Every tag some saved proxy carries. */
+  proxyTags(options) { return proxyTags(this, options); }
+
+  /** n unused, measured proxies for new profiles, held until createProfile ends, releaseProxies or 15 minutes. */
+  pickFreeProxies(n, options) { return pickFreeProxies(this, n, options); }
+
+  /** Give back proxies pickFreeProxies is holding. */
+  releaseProxies(proxyIds) { releaseProxies(this, proxyIds); }
+
+  /** Move a closed profile to an unused, measured saved proxy; another country needs acceptCountryChange. */
+  changeProfileProxy(profileId, proxyId, options) { return changeProfileProxy(this, profileId, proxyId, options); }
+
+  /** changeProfileProxy for rows [{profileId, proxyId, acceptCountryChange}] with one read of each list; per row `{ok, …}` or `{ok:false, code}`. */
+  changeProfileProxies(rows, options) { return changeProfileProxies(this, rows, options); }
+
+  /**
+   * ensureGroup under the name the dashboard uses: the group of that name, created when missing.
+   * @returns {Promise<{group_id:string, created:boolean}>}  throws ProxyBookError GROUP_NAME_INVALID on an empty name
+   */
+  createGroup(name) {
+    if (typeof name !== 'string' || !name.trim()) return Promise.reject(new ProxyBookError('GROUP_NAME_INVALID', 'Tên nhóm đang trống.'));
+    // In turn for the whole process, so two calls of one name cannot make two groups.
+    return inTurn(`group ${this.cfg.port}`, () => this.ensureGroup(name));
+  }
+
   /** One profile by id, or null. */
   async getProfile(profileId) {
     const list = await this.listProfiles({ profile_id: [profileId] });
@@ -276,6 +462,8 @@ export class AdsPower {
    *   preset:    force one machine (from generateHardwarePlan) instead of a random one
    *   fresh:     the caller promises to create it EMPTY (verify-gate flow), so that a gate failure may delete
    *              it directly (deleteFreshProfiles). Anything that would put data in it is refused.
+   *   settings:  null: ignore the saved new-profile settings (a control profile, a measurement). Default: apply them
+   *              (new-profile-settings.js). What the caller names (fingerprint_config, preset, languages) still wins.
    *   os:        host OS override, tests only
    * @returns {Promise<{profile_id:string, profile_no:string, chrome_version:string, kernel_pick:'named'|'quota'|'quota-test',
    *   hardware_preset:string|null, host_os:string|null, screen_resolution:string|null, launch_args:string[]|null,
@@ -283,7 +471,16 @@ export class AdsPower {
    *   kernel_build:string|null}>} everything from hardware_preset on is null on the recreate path
    */
   async createProfile(params = {}, options = {}) {
-    const body = { group_id: '0', ...params };
+    try {
+      return await this.#create(params, options);
+    } finally {
+      // A pick held for this create is over either way: the lists show from now on whether a profile is on the proxy.
+      if (params?.proxyid) this.releaseProxies([params.proxyid]);
+    }
+  }
+
+  async #create(params, options) {
+    const body = { group_id: DEFAULT_GROUP_ID, ...params };
     if (!body.proxyid && !body.user_proxy_config) {
       throw new Error('createProfile: pass proxyid or user_proxy_config (no default: without a proxy the profile uses the real IP)');
     }
@@ -305,10 +502,21 @@ export class AdsPower {
     let machine = { hardware_preset: null, host_os: null, screen_resolution: null, launch_args: null, languages: null, country: null, fingerprint_config: null, client_hints: null, kernel_build: null };
     let traits = null; // the host's traits, NEW profiles only
     let planMachine = null; // NEW profiles only: draws the machine and fills fp and machine
+    let drawnPreset = null;
     if (!requested.version) {
       const hostOs = assertHostOs(options.os ?? detectHostOs());
+      // The person's saved choices (new-profile-settings.js). A damaged file or a choice this host cannot take
+      // throws here, before anything is created.
+      const chosen = options.settings === null ? {} : readNewProfileSettings(this.cfg.newProfileSettingsFile).overrides;
+      const set = Object.keys(chosen).length > 0;
+      const ctx = set ? this.#settingsContext(hostOs, Boolean(options.os)) : null;
+      if (set) validateOverrides(chosen, ctx);
+      const table = presetsForOs(hostOs, set ? ctx : { hostChip: this.hostChip, hostForm: this.hostForm });
       if (options.preset && options.preset.os !== hostOs) throw new Error(`createProfile: preset ${options.preset.key} is a ${options.preset.os} machine but this host is ${hostOs}`);
-      const languages = languagesForNewProfile({ ...options, variant: options.languageVariant ?? (body.name ? variantForName(body.name) : crypto.randomInt(1000)) }); // throws COUNTRY_UNKNOWN
+      const variant = options.languageVariant ?? (body.name ? variantForName(body.name) : crypto.randomInt(1000));
+      let languages = languagesForNewProfile({ ...options, variant }); // throws COUNTRY_UNKNOWN
+      const lists = options.languages ? null : chosenLanguageLists(chosen, options.country);
+      if (lists) languages = lists[variant % lists.length];
       const own = fp;
       traits = HOST_TRAITS[hostOs];
       // Called where the profile is about to be created: under the lock, so the draw sees every earlier one.
@@ -319,25 +527,20 @@ export class AdsPower {
         const monitors = this.hostMonitors !== undefined ? this.hostMonitors : described ? null : hostMonitors;
         const layout = traits.screen === 'screen-info' && (own.screen_resolution ?? 'none') === 'none' ? monitors?.() ?? null : null;
         const here = (preset) => (preset ? macHostLayoutPreset(preset, layout) : preset);
-        const { preset, record } = chooseMachine({ pool: presetsForOs(hostOs, { hostChip: this.hostChip, hostForm: this.hostForm }).map(here), forced: here(options.preset), fp: own, history });
-        fp = newProfileFingerprint(own, preset, hostOs);
-        let launchArgs = null;
-        if (traits.screen === 'pinned' && parseResolution(fp.screen_resolution)) launchArgs = screenLaunchArgs(fp.screen_resolution);
-        else if (traits.screen === 'screen-info' && fp.screen_resolution === 'none') launchArgs = macScreenLaunchArgs(preset);
+        // The saved choice is applied to the machines as this computer shows them (their screens may be its monitors).
+        const drawn = chooseMachine({ pool: settingsPool(chosen, table.map(here)), forced: here(options.preset), fp: own, history, screens: chosen.screens });
+        const applied = applySettings(chosen, { preset: drawn.preset, fp: own });
+        const plan = planNewProfile({ fp: applied.fp, preset: applied.preset, hostOs });
+        drawnPreset = drawn.preset;
+        fp = plan.fp;
+        const { clientHints } = plan;
         // A Mac profile's stored screen args also carry the UI language a shown window gets (hidden = shown).
-        if (traits.screen === 'screen-info' && launchArgs) launchArgs = [...launchArgs, ...macUiLanguageArgs(languages[0])];
-        let clientHints = null;
-        if (traits.clientHints) {
-          // The CLI drops fingerprint_config.client_hints: written with the direct update after create.
-          const { client_hints: given, ...rest } = fp;
-          fp = rest;
-          clientHints = clientHintsForWrite({ ...macClientHints(preset, Math.random, fp.random_ua?.ua_system_version ?? preset.ua_system_version), ...given });
-        }
+        const launchArgs = traits.screen === 'screen-info' && plan.launchArgs ? [...plan.launchArgs, ...macUiLanguageArgs(languages[0])] : plan.launchArgs;
         machine = {
-          hardware_preset: preset.key, host_os: hostOs, languages, country: String(options.country ?? '').trim().toUpperCase() || null, fingerprint_config: fp,
+          hardware_preset: drawn.preset.key, host_os: hostOs, languages, country: String(options.country ?? '').trim().toUpperCase() || null, fingerprint_config: fp,
           screen_resolution: fp.screen_resolution, launch_args: launchArgs, client_hints: clientHints, kernel_build: null,
         };
-        return record;
+        return drawn.record;
       };
     }
 
@@ -348,46 +551,58 @@ export class AdsPower {
 
     const create = async (version, source) => {
       const settings = readKernelSettings(this.cfg.kernelSettingsFile);
-      body.fingerprint_config = pinChromeVersion(fp, version, settings.versions.map((v) => v.version), source);
-      // Audio noise on unless the caller says otherwise (owner, 2026-11-15). Without audio: '1'
-      // AdsPower passes no audio seed and every profile has the same audio hash (measured).
-      if (body.fingerprint_config.audio === undefined) body.fingerprint_config.audio = '1';
+      body.fingerprint_config = createFingerprint(fp, version, settings.versions.map((v) => v.version), source);
       await this.assertChromeKernelDownloaded(version, { account });
       if (traits?.pinBuild) {
         const build = this.kernelBuild(version);
         if (!String(build ?? '').startsWith(`${version}.`)) {
           throw new KernelVersionError(`createProfile: cannot read the full build of the Chrome ${version} kernel (got ${JSON.stringify(build)}): the User-Agent cannot be matched to it.`, { code: 'NO_BUILD', version });
         }
-        delete body.fingerprint_config.random_ua; // the API ignores it next to a fixed ua
-        body.fingerprint_config.ua = macUserAgent(build);
-        const { random_ua: _unused, ...kept } = fp;
-        machine = { ...machine, kernel_build: build, fingerprint_config: { ...kept, ua: body.fingerprint_config.ua } };
+        const pinned = pinUserAgentBuild(body.fingerprint_config, fp, build);
+        body.fingerprint_config = pinned.sent;
+        machine = { ...machine, kernel_build: build, fingerprint_config: pinned.recorded };
       }
-      return this.call('create-browser', body, { account });
+      const result = await this.call('create-browser', body, { account });
+      // Registered here and nowhere later: a write that comes in between must find it, and end it for good.
+      if (options.fresh && result?.profile_id) {
+        const id = result.profile_id;
+        this.#fresh.set(id, { profileId: id, profileNo: String(result.profile_no ?? ''), name: String(body.name ?? ''), remark: String(body.remark ?? ''), account, gateOpens: 0 });
+      }
+      return result;
     };
 
     if (requested.version) {
       const created = await create(requested.version, requested.source);
-      return { ...created, chrome_version: requested.version, kernel_pick: 'named', ...machine };
+      return { ...created, chrome_version: requested.version, kernel_pick: 'named', ...machine, applied: null };
     }
     // Steps that need the profile to exist. They write settings, not data, so they do not go through the
     // public updateProfile / writeLanguages: those end freshness, and a profile that then failed the gate
     // could never be deleted directly.
     const finish = async (result) => {
-      if (options.fresh && result.profile_id) this.#fresh.set(result.profile_id, { name: String(body.name ?? ''), account });
       try {
         if (machine.launch_args) {
-          await this.call('update-browser', { profile_id: result.profile_id, launch_args: machine.launch_args }, { account });
+          await this.call('update-browser', { profile_id: result.profile_id, launch_args: machine.launch_args }, { account, [KEEPS_FRESH]: true });
         }
-        const fields = languagesForWrite({ language: machine.languages, language_switch: '0', page_language_switch: '1' });
+        const fields = newProfileLanguageFields(machine.languages);
         await this.#directFingerprintUpdate(result.profile_id, fields, 'languages', { account });
         if (machine.client_hints) await this.#directFingerprintUpdate(result.profile_id, { client_hints: machine.client_hints }, 'client hints', { account });
       } catch (err) {
-        err.profile = result;
+        err.profile = { ...result, applied: null }; // not everything was written
         err.message += ` (profile ${result.profile_id} was created and still exists)`;
         throw err;
       }
-      return result;
+      // Everything is written: say what this profile was given (create-preview.js). A fault in the saying must not
+      // turn a made profile into a failed create.
+      let applied = null;
+      try {
+        applied = appliedItems({
+          os: machine.host_os, preset: drawnPreset, version: result.chrome_version, body, languageFields: newProfileLanguageFields(machine.languages),
+          clientHints: machine.client_hints, launchArgs: machine.launch_args, country: machine.country,
+        });
+      } catch (err) {
+        console.warn(`[adspower] createProfile: the list of applied values could not be made: ${err.message}`);
+      }
+      return { ...result, applied };
     };
     const draw = () => {
       const settings = readKernelSettings(this.cfg.kernelSettingsFile);
@@ -412,8 +627,7 @@ export class AdsPower {
       const record = planMachine();
       const version = draw(); // inside the lock: another process may just have created one
       const created = await create(version, 'share draw');
-      made = { ...created, chrome_version: version, kernel_pick: 'quota', ...machine };
-      if (options.fresh && made.profile_id) this.#fresh.set(made.profile_id, { name: String(body.name ?? ''), account });
+      made = { ...created, chrome_version: version, kernel_pick: 'quota', ...machine, applied: null };
       appendLedger(this.cfg.kernelLedgerFile, { profile_id: created?.profile_id, version });
       if (record) appendMachineLedger(machineLedgerFile(this.cfg.kernelLedgerFile), { profile_id: created?.profile_id, ...record });
       return made;
@@ -506,7 +720,8 @@ export class AdsPower {
   }
 
   /**
-   * Update fields of a profile (profile_id required): name, remark, group, proxy, cookie, ...
+   * Update fields of a profile (profile_id required): name, remark, proxy, cookie, ...
+   * AdsPower bỏ qua group_id ở update-browser (đo 2026-12-04): dùng moveProfile.
    * fingerprint_config is REFUSED. Measured 2026-11-15 (TEST profiles): through the CLI there is no
    * way to update it and keep rule 7 for Chrome 155-157:
    *   - without browser_kernel_config the CLI fills version "latest";
@@ -516,7 +731,7 @@ export class AdsPower {
    * Noise seeds: use writeNoiseSeeds. Client hints: writeClientHints. Anything else in
    * fingerprint_config: recreate the profile.
    */
-  async updateProfile(profileId, fields = {}) {
+  async updateProfile(profileId, fields = {}, { account } = {}) {
     if (fields.fingerprint_config) {
       throw new KernelVersionError(
         'updateProfile: fingerprint_config cannot be updated safely through the ads CLI (kernel would become "latest" or the API refuses ua_auto). Use writeNoiseSeeds for noise seeds, writeClientHints for client hints; recreate the profile for other fingerprint fields.',
@@ -525,7 +740,49 @@ export class AdsPower {
     }
     // Any write means the profile is no longer provably empty: it leaves the fresh registry first.
     this.#fresh.delete(profileId);
-    return this.call('update-browser', { ...fields, profile_id: profileId });
+    return this.call('update-browser', { ...fields, profile_id: profileId }, { account });
+  }
+
+  /**
+   * Put a profile in another group ("0" = Ungrouped) with `move-browser`, then read the profile back: success is
+   * only what AdsPower shows afterwards. Like any write, it ends "freshly created and empty".
+   * @param {string} profileId letters and digits, at most 64
+   * @param {string} groupId digits, no leading zero
+   * @returns {Promise<{profileId:string, groupId:string, groupName:string}>} as read back
+   * @throws {ProfileMoveError} .code:
+   *   INVALID_PROFILE_ID, INVALID_GROUP_ID  nothing was sent
+   *   PROFILE_MOVE_FAILED      the command failed (.timedOut: AdsPower may still have done it)
+   *   PROFILE_MOVE_UNVERIFIED  the command succeeded but the profile could not be read back (.maybeMoved: true)
+   *   PROFILE_NOT_FOUND        the command succeeded but AdsPower lists no such profile
+   *   PROFILE_MOVE_IGNORED     the command succeeded but the group read back (.groupId) is not the one asked for
+   */
+  async moveProfile(profileId, groupId, { account } = {}) {
+    if (typeof profileId !== 'string' || !/^[A-Za-z0-9]{1,64}$/.test(profileId)) {
+      throw new ProfileMoveError('INVALID_PROFILE_ID', 'moveProfile: mã profile phải gồm chữ và số, tối đa 64.');
+    }
+    if (typeof groupId !== 'string' || !/^(0|[1-9][0-9]*)$/.test(groupId)) {
+      throw new ProfileMoveError('INVALID_GROUP_ID', 'moveProfile: mã nhóm phải là chuỗi số ("0" = không nhóm).', { profileId });
+    }
+    // Left the fresh registry before the write, as in updateProfile: a failed command may still have written.
+    this.#fresh.delete(profileId);
+    try {
+      await this.call('move-browser', { user_ids: [profileId], group_id: groupId }, { account });
+    } catch (err) {
+      throw new ProfileMoveError('PROFILE_MOVE_FAILED', `AdsPower chưa chuyển được nhóm của profile ${profileId}${moveFailureKind(err)}.`, { profileId, timedOut: Boolean(err?.timedOut) });
+    }
+    let list;
+    try {
+      list = await this.listProfiles({ profile_id: [profileId] }, { account });
+    } catch (err) {
+      throw new ProfileMoveError('PROFILE_MOVE_UNVERIFIED', `Đã gửi lệnh chuyển nhóm cho profile ${profileId} nhưng chưa đọc lại được${moveFailureKind(err)}.`, { profileId, maybeMoved: true });
+    }
+    const found = list.find((p) => p.profile_id === profileId);
+    if (!found) throw new ProfileMoveError('PROFILE_NOT_FOUND', `Không thấy profile ${profileId} sau lệnh chuyển nhóm.`, { profileId });
+    const now = String(found.group_id ?? '');
+    if (now !== groupId) {
+      throw new ProfileMoveError('PROFILE_MOVE_IGNORED', `AdsPower báo thành công nhưng nhóm của profile ${profileId} không đổi sang ${groupId}.`, { profileId, groupId: now, wantedGroupId: groupId });
+    }
+    return { profileId, groupId: now, groupName: String(found.group_name ?? '') };
   }
 
   /** True while `profileId` was created empty by this process and nothing has been written to it. */
@@ -538,10 +795,13 @@ export class AdsPower {
    * 2026-12-01 ("xoa luon"): such a profile holds nothing worth a retire bundle. All checked before
    * anything is deleted:
    *   - every id is in this process's fresh registry (createProfile(..., { fresh: true })): created
-   *     without cookie, password, 2FA key, tabs, platform or username, never written to since (the launch
-   *     args and languages createProfile itself stores are settings, not data), and never opened except by
-   *     the gate itself (openProfile with gateOpen: true);
-   *   - the profile still exists under the name it was created with.
+   *     without cookie, password, 2FA key, tabs, platform or username; since then no command of this layer has written
+   *     to it (the launch args and languages createProfile itself stores are settings, not data), and it was opened
+   *     at most once, by the gate (openProfile with gateOpen: true and nothing that loads an outside page);
+   *   - AdsPower still lists it under the name and remark it was created with, with no username or platform, and with
+   *     no open recorded when the gate never opened it;
+   *   - it is closed (get-browser-active says Inactive).
+   * What the page the gate loads is, and opens from outside this process after the gate's own, are not seen here.
    * A profile that fails any guard refuses the whole batch (DELETE_REFUSED); real profiles with data go
    * through retire. After a process restart the registry is empty, so leftovers are never deleted here.
    * @param {string|string[]} profileIds
@@ -554,14 +814,28 @@ export class AdsPower {
     if (unknown.length) {
       throw refuseDelete(`not freshly-created empty profiles of this run: ${unknown.join(', ')}. Profiles with data are deleted only through retire (rule 1).`);
     }
-    const accounts = [...new Set(ids.map((id) => this.#fresh.get(id).account))];
+    const entries = new Map(ids.map((id) => [id, this.#fresh.get(id)]));
+    const accounts = [...new Set([...entries.values()].map((e) => e.account))];
     if (accounts.length !== 1) throw refuseDelete('the profiles belong to different AdsPower accounts: delete them separately');
     const account = await this.assertAccount(accounts[0]);
-    const found = await this.listProfiles({ profile_id: ids }, { account });
-    const bad = ids.filter((id) => !found.some((p) => p.profile_id === id && String(p.name ?? '') === this.#fresh.get(id)?.name));
+    const found = await this.#listedByIds(ids, account);
+    const bad = ids.filter((id) => !found.has(id) || String(found.get(id).name ?? '') !== entries.get(id).name);
     if (bad.length) throw refuseDelete(`fresh profiles not found or renamed since creation: ${bad.join(', ')}`);
-    // Something may have been written or opened while the list call ran: look at the registry once more.
-    const changed = ids.filter((id) => !this.#fresh.has(id));
+    const filled = ids.filter((id) => filledDataFields(found.get(id)).length || !sameRemark(found.get(id).remark, entries.get(id).remark));
+    if (filled.length) throw refuseDelete(`written to since creation (AdsPower shows a username, platform or another remark): ${filled.join(', ')}`);
+    const opened = ids.filter((id) => !entries.get(id).gateOpens && showsAnOpen(found.get(id)));
+    if (opened.length) throw refuseDelete(`opened outside the gate (AdsPower records an open): ${opened.join(', ')}`);
+    for (const id of ids) {
+      let state = null;
+      try {
+        state = (await this.call('get-browser-active', { profile_id: id }, { account }))?.status;
+      } catch {
+        // not readable: refused below
+      }
+      if (state !== 'Inactive') throw refuseDelete(`${state === 'Active' ? 'still open' : 'cannot tell whether it is open'}: ${id}`);
+    }
+    // Something may have been written or opened while these calls ran: look at the registry once more.
+    const changed = ids.filter((id) => this.#fresh.get(id) !== entries.get(id));
     if (changed.length) throw refuseDelete(`written to or opened meanwhile: ${changed.join(', ')}`);
     const res = await this.call('delete-browser', { profile_id: ids }, { account });
     for (const id of ids) this.#fresh.delete(id);
@@ -621,6 +895,120 @@ export class AdsPower {
     return this.call('delete-browser', { profile_id: ids }, { account: 'test' });
   }
 
+  // ---- trash without retire (rule 1, third exception) -------------------------
+
+  /**
+   * Put profiles in AdsPower's recycle bin WITHOUT a retire bundle: their browser-data folders are lost for good,
+   * even after a restore. Rule 1, third exception (CLAUDE.md, 2026-12-04).
+   *
+   * ONLY the dashboard's Delete box may call this on a real profile: the owner pressed delete there for exactly
+   * these profiles, "Lưu dữ liệu trước khi xóa" is unticked, no job runs on them, and the box said the login data
+   * will be lost. Those conditions are the UI server's to hold; this method cannot see them. Scripts, automatic
+   * jobs and Claude sessions never call it on a real profile (tests: TEST- profiles only).
+   *
+   * It never deletes permanently and never empties the recycle bin. Each profile must be listed by AdsPower and
+   * be 'Inactive' (on this computer) to be sent; success is only what the list shows afterwards.
+   * @param {string|string[]} profileIds 1 to 50 ids (letters and digits, at most 64 each); repeats count once
+   * @returns {Promise<{profileId:string, name:string|null, outcome:'trashed'|'refused'|'failed'|'unknown', reason:string|null}[]>}
+   *   in the order asked. reason:
+   *     trashed  null
+   *     refused  NOT_FOUND, PROFILE_OPEN, OPEN_STATE_UNKNOWN: not sent
+   *     failed   still listed after the command: STILL_LISTED (the command reported success), COMMAND_FAILED
+   *     unknown  sent, outcome open: READBACK_FAILED (the list could not be read afterwards), COMMAND_TIMEOUT
+   *              (still listed, but AdsPower may yet finish the delete)
+   * @throws {ProfileTrashError} nothing was sent. .code: NO_PROFILE_ID, INVALID_PROFILE_ID, TOO_MANY_PROFILES,
+   *   ACCOUNT_UNCONFIRMED, READ_FAILED
+   */
+  async trashProfiles(profileIds, { account = this.account } = {}) {
+    const ids = [...new Set([].concat(profileIds ?? []))];
+    if (!ids.length) throw new ProfileTrashError('NO_PROFILE_ID', 'Chưa chọn profile nào để xóa.');
+    if (!ids.every((id) => typeof id === 'string' && /^[A-Za-z0-9]{1,64}$/.test(id))) {
+      throw new ProfileTrashError('INVALID_PROFILE_ID', 'Mã profile phải gồm chữ và số, tối đa 64: chưa xóa gì.');
+    }
+    if (ids.length > TRASH_MAX) throw new ProfileTrashError('TOO_MANY_PROFILES', `Mỗi lần xóa tối đa ${TRASH_MAX} profile: chưa xóa gì.`);
+    try {
+      await this.assertAccount(account);
+    } catch (err) {
+      throw new ProfileTrashError('ACCOUNT_UNCONFIRMED', `Chưa xác nhận được tài khoản AdsPower${readFailureKind(err)}: chưa xóa gì.`);
+    }
+    let before;
+    try {
+      before = await this.#listedByIds(ids, account);
+    } catch (err) {
+      throw new ProfileTrashError('READ_FAILED', `Chưa đọc được danh sách profile${readFailureKind(err)}: chưa xóa gì.`);
+    }
+
+    const results = new Map();
+    const settle = (id, outcome, reason) => results.set(id, { profileId: id, name: before.has(id) ? String(before.get(id).name ?? '') : null, outcome, reason });
+    let send = [];
+    for (const id of ids) {
+      if (!before.has(id)) {
+        settle(id, 'refused', 'NOT_FOUND');
+        continue;
+      }
+      let state = null;
+      try {
+        state = (await this.call('get-browser-active', { profile_id: id }, { account }))?.status;
+      } catch {
+        // not readable: refused below
+      }
+      if (state === 'Inactive') send.push(id);
+      else settle(id, 'refused', state === 'Active' ? 'PROFILE_OPEN' : 'OPEN_STATE_UNKNOWN');
+    }
+
+    // The checks above take about a call per profile: one more look at what is open, right before the delete.
+    if (send.length) {
+      let opened = null;
+      try {
+        const list = (await this.call('get-opened-browser', undefined, { account }))?.list;
+        // An entry that names no profile makes the whole answer unreadable: it could be any of these.
+        const named = Array.isArray(list) ? list.map((b) => b?.user_id ?? b?.profile_id) : null;
+        if (named?.every(Boolean)) opened = new Set(named.map(String));
+      } catch {
+        // not readable: nothing is sent
+      }
+      send = send.filter((id) => {
+        if (opened && !opened.has(id)) return true;
+        settle(id, 'refused', opened ? 'PROFILE_OPEN' : 'OPEN_STATE_UNKNOWN');
+        return false;
+      });
+    }
+
+    if (send.length) {
+      // A write like any other: none of these is "freshly created and empty" any more.
+      for (const id of send) this.#fresh.delete(id);
+      let failure = null;
+      try {
+        await this.call('delete-browser', { profile_id: send }, { account });
+      } catch (err) {
+        failure = err?.timedOut ? 'COMMAND_TIMEOUT' : 'COMMAND_FAILED';
+      }
+      // Whatever the command said, the list decides.
+      let after = null;
+      try {
+        after = await this.#listedByIds(send, account);
+      } catch {
+        // unknown below
+      }
+      for (const id of send) {
+        if (!after) settle(id, 'unknown', 'READBACK_FAILED');
+        else if (after.has(id)) settle(id, failure === 'COMMAND_TIMEOUT' ? 'unknown' : 'failed', failure ?? 'STILL_LISTED');
+        else settle(id, 'trashed', null);
+      }
+    }
+    return ids.map((id) => results.get(id));
+  }
+
+  /**
+   * Which of `ids` AdsPower lists, as a Map id -> profile. Stricter than listProfiles: an answer that is not a
+   * list throws, so a garbled reply is never read as "these profiles are gone".
+   */
+  async #listedByIds(ids, account) {
+    const data = await this.call('get-browser-list', { profile_id: ids, page: 1, limit: 200 }, { account });
+    if (!Array.isArray(data?.list)) throw new Error('get-browser-list: the answer is not a list');
+    return new Map(data.list.map((p) => [p.profile_id, p])); // looked up by id only: other rows are never read
+  }
+
   // ---- open / close ---------------------------------------------------------
 
   /**
@@ -631,12 +1019,17 @@ export class AdsPower {
    *          ws = CDP websocket for Puppeteer (connect) / Playwright (connectOverCDP)
    */
   async openProfile(profileId, options = {}) {
-    // An open can put data in a profile (a person logs in), so it ends "freshly created and empty",
-    // except the verify gate's own open (gateOpen: true), which only loads the local probe page.
+    // An open can put data in a profile (a person logs in), so it ends "freshly created and empty", except the
+    // verify gate's own open: gateOpen: true, once, with nothing that loads an outside page (isGateOpen).
     const { gateOpen, ...openOptions } = options;
-    if (!gateOpen) this.#fresh.delete(profileId);
+    const entry = this.#fresh.get(profileId);
+    let keeps = false;
+    if (entry) {
+      keeps = gateOpen === true && isGateOpen(openOptions) && (entry.gateOpens += 1) === 1; // counted before the command: a failed open may have opened
+      if (!keeps) this.#fresh.delete(profileId);
+    }
     // headless defaults to this.cfg.headless ("1" = hidden, from ADS_HEADLESS); options.headless wins.
-    const data = await this.call('open-browser', { headless: this.cfg.headless, ...openOptions, profile_id: profileId });
+    const data = await this.call('open-browser', { headless: this.cfg.headless, ...openOptions, profile_id: profileId }, { [KEEPS_FRESH]: keeps });
     return {
       ws: data?.ws?.puppeteer,
       selenium: data?.ws?.selenium,
@@ -807,6 +1200,7 @@ export class AdsPower {
    * the key. Keyed for `account` (defaults to this.account), so TEST-account writes use ADS_TEST_API_KEY.
    */
   async #directFingerprintUpdate(profileId, fingerprintConfig, what, { account = this.account } = {}) {
+    this.#probes.noteWrite(profileId);
     const key = this.#keyFor(account);
     if (typeof profileId !== 'string' || !/^[A-Za-z0-9]+$/.test(profileId)) {
       throw new Error(`${what}: profile id must be letters and digits, got ${JSON.stringify(profileId)}`);
@@ -863,22 +1257,32 @@ export class AdsPower {
   async getUAString(profileId) {
     const data = await this.getUA(profileId);
     const items = Array.isArray(data) ? data : (data?.list ?? []);
-    const hit = items.find((x) => x.profile_id === profileId) ?? items[0];
+    // A list that names profiles is read by id; only a lone entry without one is taken as the answer.
+    const hit = items.find((x) => x.profile_id === profileId) ?? (items.length === 1 && !items[0]?.profile_id ? items[0] : null);
     return hit?.ua ?? null;
   }
 
   /**
    * What AdsPower reports about a profile's setup.
    * fingerprint_config / user_proxy_config are null when the list endpoint does not return them.
+   * A config sent as a JSON string is returned as an object. The proxy's password and proxy_url are WITHHELD, in
+   * `user_proxy_config` and in `profile.user_proxy_config`: reading one throws PROXY_SECRET_WITHHELD, and a config that
+   * had one carries proxy_secrets_withheld: true, which every copy keeps (assertProxyComplete; create-browser and
+   * update-browser refuse such a config).
+   * @param {object} [options]
+   * @param {boolean} [options.includeProxyPassword=false] exactly true: both come back as AdsPower sent them. Only for
+   *   a caller that must write the proxy again (the export of a bundle).
    */
-  async getProfileConfig(profileId) {
+  async getProfileConfig(profileId, { includeProxyPassword = false } = {}) {
     const profile = await this.getProfile(profileId);
     if (!profile) throw new Error(`Profile not found: ${profileId}`);
     const ua = await this.getUAString(profileId);
+    const raw = profile.user_proxy_config ?? null;
+    const proxy = includeProxyPassword === true ? (readProxyConfig(raw) ?? raw) : withholdProxySecrets(raw);
     return {
-      profile,
+      profile: raw === null ? profile : { ...profile, user_proxy_config: proxy },
       fingerprint_config: profile.fingerprint_config ?? null,
-      user_proxy_config: profile.user_proxy_config ?? null,
+      user_proxy_config: proxy,
       ua,
     };
   }

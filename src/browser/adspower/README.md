@@ -161,7 +161,24 @@ node scripts/browser/adspower-batch-create.mjs <mẫu.xlsx|.csv|.tsv> "<nhóm>" 
 3. Dòng không proxy, hoặc không biết nước mà không có `--languages`: dừng cả lô trước khi tạo gì.
 4. Tên đã có trong nhóm chỉ coi là xong khi mọi profile mang tên đó có bản ghi `ok` trong báo cáo (so theo mã); còn lại in `INCOMPLETE`, không tự xóa.
 
-`deleteFreshProfiles` chỉ xóa profile do chính tiến trình này tạo rỗng, chưa ai ghi gì vào (`updateProfile`, `writeLanguages`, `writeNoiseSeeds`, `writeClientHints`), chưa mở lần nào ngoài lần mở của cổng, và còn đúng tên lúc tạo. Thiếu một điều kiện thì từ chối cả lô (`DELETE_REFUSED`).
+`deleteFreshProfiles` (luật 1, ngoại lệ một) tự kiểm trước khi xóa; thiếu một điều kiện thì từ chối cả lô (`DELETE_REFUSED`):
+
+| Điều kiện | Lớp này tự kiểm |
+|---|---|
+| do tiến trình đang chạy tạo, tạo rỗng | sổ riêng, chỉ `createProfile(..., { fresh: true })` ghi vào, ngay sau `create-browser` |
+| chưa ghi gì | mọi lệnh gửi qua `ads.call` có nêu mã hoặc số của profile (trừ `get-*`, `close-browser`, `delete-browser`) và mọi hàm ghi của lớp này đưa profile ra khỏi sổ; riêng `launch_args`, ngôn ngữ, client hints mà `createProfile` tự lưu thì không. Bản ghi đọc lại không có `username`, `platform`, `domain_name`, và `remark` còn như lúc tạo |
+| mở nhiều nhất một lần, của cổng | `openProfile` với `gateOpen: true`, `ip_tab`, `proxy_detection`, `last_opened_tabs` đều truyền `'0'`, `launch_args` (nếu có) chỉ gồm công tắc hoặc địa chỉ `localhost` / `127.0.0.1` / `[::1]`. Lần mở thứ hai, mở kiểu khác, hay `open-browser` gửi thẳng: ra khỏi sổ. Cổng chưa mở lần nào mà bản ghi có `last_open_time`: từ chối |
+| tên | còn đúng tên lúc tạo |
+| trạng thái | `get-browser-active` trả `Inactive`; đọc không được cũng từ chối. Xem lại sổ ngay trước lệnh xóa |
+
+Mỗi lần xóa vì vậy gửi: 1 `get-browser-list`, 1 `get-browser-active` mỗi profile, 1 `delete-browser`.
+
+**Còn dựa vào người gọi (lớp này không thấy):** trang cổng điều hướng tới qua CDP có phải `localhost`; lần mở từ ngoài tiến trình (cửa sổ AdsPower, chương trình khác) **sau** lần mở của cổng; file chép thẳng vào thư mục dữ liệu.
+
+**Chờ chủ dự án quyết (chưa làm):**
+1. Profile tạo rỗng **chưa từng mở** (ví dụ `createProfile` hỏng ở bước lưu ngôn ngữ) hiện vẫn được xóa thẳng; luật 1 viết «chỉ mở đúng một lần để kiểm». Bắt buộc đúng một lần thì những profile đó phải đi `retire`.
+2. Có bắt cổng mở ẩn không (hiện nhận cả cửa sổ hiện, `ads:batch --headed`).
+3. Muốn bắt được lần mở từ ngoài sau lần của cổng thì phải đọc `last_open_time` trong lúc cổng đang mở (thêm 1 `get-browser-list` mỗi profile, như profile dò), và quyết làm gì khi đọc không được.
 
 | Mã thoát | Nghĩa |
 |---|---|
@@ -361,13 +378,16 @@ await ads.withProfile(id, async ({ ws }) => { /* ... */ });
 | `listProfiles(filters?)` | `get-browser-list` | mảng profile, gom đủ mọi trang (200 mỗi trang) |
 | `listGroups(filters?)` | `get-group-list` | mảng nhóm, gom đủ mọi trang (100 mỗi trang) |
 | `getProfile(id)` | `get-browser-list` | 1 profile hoặc `null` |
+| `proxyCountry(id)` / `proxyCountries()` / `measureProfileCountry(profileId)` | `get-proxy-list` + `get-browser-list`; `measure` thêm `open-browser`/`close-browser` | nước của IP thoát proxy, xem mục "Nước của proxy" |
+| `getNewProfileSettings()` / `await setNewProfileSettings(patch, { os? })` / `await resetNewProfileSettings(keys?, { os? })` | — (file) | cấu hình profile mới do người dùng chọn, xem mục "Cấu hình profile mới chỉnh được" |
 | `createProfile(params, options?)` | (`get-kernel-list`) + `create-browser` | `{ profile_id, profile_no, chrome_version, kernel_pick, hardware_preset, host_os, screen_resolution, launch_args, languages, fingerprint_config }`; `kernel_pick` là `named`, `quota` hoặc `quota-test`; sáu trường cuối là `null` ở đường tạo lại từ gói. Mặc định `group_id: "0"`; **bắt buộc** `proxyid` hoặc `user_proxy_config`; profile `TEST*` không có proxy bị từ chối; bản Chrome theo luật 7. Profile mới: `options = { country \| languages (bắt buộc một trong hai), preset?, fresh? }`, xem mục "Profile mới" |
 | `newProfileVersions()` | — (đọc file) | các bản Chrome luật 7 cho profile mới (tỉ lệ > 0) |
-| `deleteFreshProfiles(ids)` / `isFresh(id)` | list + `delete-browser` | xóa thẳng profile tiến trình này vừa tạo rỗng mà trượt cổng; thiếu điều kiện thì `DELETE_REFUSED` |
+| `deleteFreshProfiles(ids)` / `isFresh(id)` | list + `get-browser-active` + `delete-browser` | xóa thẳng profile tiến trình này vừa tạo rỗng mà trượt cổng; thiếu điều kiện thì `DELETE_REFUSED` (bảng điều kiện ở mục «Tạo cả lô») |
 | `ensureGroup(tên)` | `get-group-list` (+ `create-group`) | `{ group_id, created }` |
 | `readBrowserProcess(id)` | đọc tiến trình | `{ seeds, switches: { scaleFactor, windowSize } }` của profile đang mở (Windows) |
 | `testProxy(i?)` | — | `{ proxyid }` lấy từ `ADS_TEST_PROXY_IDS`; ném lỗi khi trống |
 | `updateProfile(id, fields)` | `update-browser` | dữ liệu API; có `fingerprint_config` thì ném lỗi `UPDATE_FINGERPRINT_UNSUPPORTED` |
+| `moveProfile(id, groupId, { account? })` | `move-browser` + list | `{ profileId, groupId, groupName }` **đọc lại từ AdsPower**; xem mục "Đổi nhóm của profile" |
 | `readNoiseSeeds(id, { open? })` | `get-browser-active` + đọc tiến trình | `{ canvas_id, webgl_image_id, audio_id, client_rects_id }`, mỗi trường là số hoặc `null`; profile phải đang mở trên máy này, trừ khi truyền `open: true` (khi đó mở ẩn, đọc, rồi đóng). Chỉ chạy trên Windows |
 | `writeNoiseSeeds(id, seeds)` | **gọi thẳng** `POST /api/v2/browser-profile/update` | dữ liệu API; chỉ gửi bốn số nhiễu (trường `null` thì bỏ qua), không gửi gì khác; có hiệu lực từ lần mở sau |
 | `writeClientHints(id, hints)` | **gọi thẳng** `POST /api/v2/browser-profile/update` | dữ liệu API; chỉ gửi `client_hints`. Bắt buộc `platform`, `platform_version`, `architecture`, `model`, `mobile`; `wow64`, `bitness` được bỏ. Ghi là thay cả bộ. Có hiệu lực từ lần mở sau |
@@ -387,9 +407,10 @@ await ads.withProfile(id, async ({ ws }) => { /* ... */ });
 | `withProfile(id, fn, opts?)` | open → fn → `closeAndConfirm` | kết quả của `fn`. `fn` lỗi thì ném lại đúng lỗi đó; nếu lúc đó đóng cũng lỗi thì in `console.warn` và gắn vào `err.closeError`. `fn` chạy xong mà không đóng được thì ném lỗi đóng |
 | `getCookies(id)` | `get-profile-cookies` | mảng cookie AdsPower đang lưu (không cần mở trình duyệt) |
 | `getUA(ids)` / `getUAString(id)` | `get-profile-ua` | dữ liệu thô / chuỗi UA |
-| `getProfileConfig(id)` | list + UA | `{ profile, fingerprint_config, user_proxy_config, ua }`; trường nào API không trả thì là `null` |
+| `getProfileConfig(id, { includeProxyPassword? })` | list + UA | `{ profile, fingerprint_config, user_proxy_config, ua }`; trường nào API không trả thì là `null`. **Mặc định giữ lại `proxy_password` và `proxy_url`**, xem mục dưới bảng |
 | `deleteProfiles(ids, { retire? })` | list + `delete-browser` | profile vào thùng rác 30 ngày. **Luật 1**: không có `retire` thì chỉ xóa profile tên bắt đầu bằng `TEST-` (gặp id khác hoặc không tìm thấy thì từ chối cả lô). `retire: { bundleFile }` chỉ dành cho luồng retire (`src/browser/session/lifecycle.js`): đúng một id, và lớp bọc tự kiểm file gói nằm trong `data/bundles/`, là gói của chính profile đó, chưa từng dùng để xóa (chưa có `deleted_at`), và có thư mục sao lưu dữ liệu trên đĩa. Từ chối thì ném lỗi `err.code = 'DELETE_REFUSED'` trước khi xóa |
 | `deleteTestProfiles(ids)` | list + `delete-browser` | chỉ xóa profile có tên bắt đầu bằng `TEST-auto-xoa-duoc`, gặp profile khác thì từ chối cả lô (`DELETE_REFUSED`) |
+| `trashProfiles(ids, { account? })` | list + `get-browser-active` + `get-opened-browser` + `delete-browser` | vào thùng rác **không qua `retire`**, kết quả theo từng id; **chỉ hộp Xóa của dashboard được gọi trên profile thật**, xem mục "Xóa thẳng từ hộp Xóa" |
 | `call(command, params, { account? })` | bất kỳ | gọi thẳng một lệnh `ads` qua hàng đợi, với key của `account` (mặc định tài khoản của instance) |
 
 Lỗi API ném ra `AdsCliError`, với `err.apiMessage` là thông điệp gốc của AdsPower.
@@ -402,6 +423,77 @@ Lỗi API ném ra `AdsCliError`, với `err.apiMessage` là thông điệp gốc
 - `new AdsPower()` nay mặc định dùng tài khoản của `ADS_DEFAULT_ACCOUNT` (hiện là `test`). Phiên giao diện (`src/ui`) tạo `new AdsPower()` nên **sẽ chạy trên tài khoản TEST** tới khi đổi `ADS_DEFAULT_ACCOUNT=real` và điền `ADS_API_KEY` thật. Muốn ép rõ thì `new AdsPower({ account: 'test' | 'real' })`.
 - `createProfile`, `deleteProfiles`, `deleteTestProfiles` nay tự gọi `assertAccount` trước khi đổi gì: nếu tài khoản cần (TEST cho `TEST`, thật cho còn lại) **không** phải tài khoản đang đăng nhập, hoặc key của nó rỗng, thì **ném lỗi rõ** trước khi tạo/xóa. Mỗi create/delete tốn thêm một lệnh keyed `get-opened-browser`.
 - Script `TEST-` (ads:noise/hints/kernels/smoke/e2e/lang) nên tạo instance `{ account: 'test' }` (ads:lang đã làm vậy) hoặc dựa vào `ADS_DEFAULT_ACCOUNT=test`.
+
+## Bí mật proxy trong `getProfileConfig`
+
+Mặc định, `user_proxy_config` và `profile.user_proxy_config` trả về **không có** `proxy_password` và `proxy_url` (địa chỉ làm mới mang token): giá trị không qua `Object.keys`, `JSON.stringify`, `inspect`, `console.log`. Config dạng **chuỗi JSON** được phân tích rồi mới rút (còn host, port); chuỗi hỏng thì cả config là `null`. Proxy không có hai trường đó thì đọc như cũ. Chỉ `includeProxyPassword: true` (đúng `true`) trả đủ (chuỗi JSON cũng trả thành object). Các hàm khác (`listProfiles`, `getProfile`) vẫn trả bản ghi thô.
+
+Config đã bị rút mang trường thường **`proxy_secrets_withheld: true`** (`PROXY_WITHHELD_MARK`):
+
+| Đường | Bí mật | Dấu `proxy_secrets_withheld` | Đọc `proxy_password` / `proxy_url` |
+|---|---|---|---|
+| object trả về | không có | có | **ném** `PROXY_SECRET_WITHHELD` |
+| `{...c}`, `Object.assign` | rơi | còn | `undefined`, không ném |
+| `JSON.stringify` rồi đọc lại, `structuredClone` | rơi | còn | `undefined`, không ném |
+| dựng lại từng trường (chỉ chép trường mình biết) | rơi | **mất** | `undefined` |
+
+- Nơi lưu hoặc ghi lại proxy gọi `assertProxyComplete(config)` (xuất từ `index.js`; nhận object, chuỗi JSON, `null`): config mang dấu thì ném `PROXY_SECRET_WITHHELD`.
+- `ads.call('create-browser' | 'update-browser')` (nên cả `createProfile`, `updateProfile`) tự từ chối `user_proxy_config` mang dấu, trước khi gửi.
+- Đường cuối bảng không bắt được sau khi đã dựng lại: phải kiểm **trước** khi chép.
+
+Người gọi `getProfileConfig` trong `src/` (2026-12-04): **một**, `src/browser/session/export.js` (`exportProfile`, dùng bởi export / `retire`), đã truyền `{ includeProxyPassword: true }`. `pickProxyConfig` ở đó chép từng trường: muốn chặn một config đã rút đi qua nó thì gọi `assertProxyComplete(config)` ở đầu hàm (vùng phiên cookie, chưa làm).
+
+## Xóa thẳng từ hộp Xóa (`trashProfiles`, luật 1 ngoại lệ ba)
+
+Chủ dự án duyệt 2026-12-04. Đưa profile vào thùng rác AdsPower **không lưu gói, không chép thư mục dữ liệu**: thư mục dữ liệu mất hẳn, kể cả khi khôi phục từ thùng rác. Không xóa vĩnh viễn, không dọn thùng rác.
+
+**Ai được gọi trên profile thật:** chỉ đường hộp Xóa của dashboard. Máy chủ giao diện phải tự giữ đủ: chính chủ dự án bấm xóa trong hộp cho đúng các profile đó; ô "Lưu dữ liệu trước khi xóa" không tích (mặc định tắt; tích thì đi `retire`); không có việc đang chạy trên profile; hộp nói rõ dữ liệu đăng nhập sẽ mất. Hàm không thấy được các điều đó. Script, việc tự động và phiên Claude không gọi hàm này lên profile thật (thử: chỉ profile `TEST-`). `deleteProfiles`, `deleteTestProfiles`, `deleteFreshProfiles` và đường xóa profile dò không đổi.
+
+`await ads.trashProfiles(profileIds, { account } = {})`: 1–50 id (`TRASH_MAX`; chữ và số, tối đa 64; trùng tính một). Trả mảng theo thứ tự đưa vào: `{ profileId, name, outcome, reason }` (`name` là tên thô của AdsPower, `null` khi không thấy: giao diện tự che như mọi nơi khác).
+
+| `outcome` | `reason` |
+|---|---|
+| `trashed` | `null`: sau lệnh, danh sách đang có không còn id đó |
+| `refused` (không gửi lệnh xóa) | `NOT_FOUND`; `PROFILE_OPEN`; `OPEN_STATE_UNKNOWN` (không đọc được trạng thái mở) |
+| `failed` (vẫn còn trong danh sách) | `STILL_LISTED` (lệnh báo thành công); `COMMAND_FAILED` |
+| `unknown` (đã gửi, chưa biết kết cục) | `READBACK_FAILED`: không đọc lại được; `COMMAND_TIMEOUT`: lệnh quá giờ và profile còn trong danh sách, AdsPower có thể vẫn xóa xong sau đó |
+
+Không gửi gì thì ném `ProfileTrashError` (export) có `.code`:
+
+- `NO_PROFILE_ID`, `INVALID_PROFILE_ID`, `TOO_MANY_PROFILES` (gợi ý HTTP 400): tham số sai.
+- `ACCOUNT_UNCONFIRMED`, `READ_FAILED` (502): chưa xác nhận được tài khoản, hoặc chưa đọc được danh sách.
+
+Thứ tự: xác nhận tài khoản → đọc danh sách theo id → `get-browser-active` từng id (chỉ `Inactive` mới đi tiếp) → một lần `get-opened-browser` ngay trước lệnh → một `delete-browser` cho các id còn lại → đọc lại. Câu trả lời đọc danh sách mà không phải một danh sách thì coi là đọc hỏng, không bao giờ coi là "đã mất". Lỗi không chép đầu ra của CLI. Mỗi id tốn một lệnh `get-browser-active` (mỗi lệnh là một tiến trình CLI), nên 50 id lâu hơn 1 id nhiều; thời gian cho 50 id chưa đo.
+
+Đo 2026-12-04 15:25 (macOS, một profile `TEST-` mới, Chrome 155 UA = nhân, proxy thử 16, không mở):
+
+- `trashProfiles([id, id-không-tồn-tại])`: profile `trashed`, id lạ `refused NOT_FOUND`; 2,3 s (`delete-browser` 0,47 s, trả `{}`). Gọi lại với id đã xóa: `NOT_FOUND`, 1,1 s, không gửi lệnh xóa.
+- Số profile đang có 16 → 17 (tạo) → 16; thùng rác 1024 → 1025, profile thử nằm trong đó (có `delete_time`); không mục nào khác mất hay thêm; `TEST`/`PROBE` đang có 0.
+- `get-opened-browser` trả `{ list: [{ user_id, ws, … }] }` (lúc đo có một profile khác đang mở).
+- Chưa đo trên AdsPower thật: profile đang mở bị từ chối (chỉ trên CLI giả), lô nhiều profile, 50 id, lệnh xóa hỏng / quá giờ, đọc lại hỏng, khôi phục profile đã xóa bằng đường này, profile đang mở trên máy khác của nhóm (`get-browser-active` chỉ nói về máy này), Windows, profile thật.
+
+## Đổi nhóm của profile (`moveProfile`)
+
+`await ads.moveProfile(profileId, groupId, { account } = {})` → `{ profileId, groupId, groupName }`. `profileId`: chữ và số, tối đa 64; `groupId`: **chuỗi** số không có số 0 đứng đầu, `"0"` = không nhóm (`groupName` là `""`). Không đổi nhóm bằng `updateProfile`: `update-browser` trả thành công nhưng AdsPower bỏ qua `group_id` (phiên giao diện đo 2026-12-04 trên profile `TEST-`; đổi tên qua `update-browser` thì được).
+
+Gửi `move-browser` `{ user_ids: [profileId], group_id }`, rồi đọc lại đúng id đó; chỉ trả thành công khi nhóm đọc lại bằng nhóm yêu cầu. Gọi `moveProfile` là một lần ghi: profile rời sổ "fresh" trước khi gửi lệnh (kể cả khi lệnh hỏng), `deleteFreshProfiles` không xóa thẳng nó nữa. Đầu vào sai thì không gửi gì và sổ giữ nguyên.
+
+Lỗi ném ra `ProfileMoveError` (export từ `index.js`) có `.code`; câu lỗi không chép đầu ra hay câu báo của CLI, chỉ nêu quá giờ / sai API key / gọi quá nhanh.
+
+- `INVALID_PROFILE_ID`, `INVALID_GROUP_ID` (gợi ý HTTP 400): tham số sai, chưa gửi gì.
+- `PROFILE_MOVE_FAILED` (502): lệnh hỏng, gồm nhóm không tồn tại; `.timedOut: true` thì AdsPower có thể đã làm xong.
+- `PROFILE_MOVE_UNVERIFIED` (502): lệnh báo thành công nhưng không đọc lại được (`.maybeMoved: true`): tải lại danh sách.
+- `PROFILE_NOT_FOUND` (404): lệnh báo thành công nhưng danh sách không có profile đó.
+- `PROFILE_MOVE_IGNORED` (502): lệnh báo thành công nhưng nhóm không đổi; `.groupId` (đang có), `.wantedGroupId`.
+
+Đo 2026-12-04 (macOS, một profile `TEST-` mới, Chrome 155 UA = nhân, proxy thử 17, không mở trình duyệt, xóa sau đo):
+
+- Sang nhóm có sẵn `TEST-batch-e2e`: đọc lại đúng mã và tên nhóm; trong 20 trường của `get-browser-list` chỉ `group_id`, `group_name` đổi; UA (`get-profile-ua`) y nguyên.
+- Về `"0"`: đọc lại `group_id "0"`, `group_name ""`; 20 trường và UA bằng lúc mới tạo.
+- Chuyển sang đúng nhóm đang ở (cả `"0"`): thành công. Nhóm không tồn tại (`999999999`): lệnh hỏng (`PROFILE_MOVE_FAILED`), profile giữ nguyên nhóm.
+- `move-browser` thành công in ra `{}`. Một bước đo (`moveProfile` rồi đọc lại profile và UA) mất 2,1–2,3 s.
+- Trong lúc đo có một phiên khác cũng gọi AdsPower (tạo và xóa một profile `TEST-` riêng); profile đo đã xóa, sau đó đếm lại 16 profile, `TEST`/`PROBE` 0.
+- Chưa đo: profile đang mở, profile thật, Windows, `fingerprint_config` sau khi chuyển (không đọc được qua API), `PROFILE_MOVE_IGNORED` trên AdsPower thật (chỉ trên CLI giả trong test).
 
 ## Những điều cần biết (đọc từ mã nguồn CLI và đo trên máy)
 
@@ -474,3 +566,204 @@ Luồng: tạo nguồn S (300 cookie giả, thêm 6 cookie chọn sẵn thuộc 
   - WebGL renderer: đổi sang một model GPU khác (tên GPU ngẫu nhiên mới).
   - Hash của canvas, webgl image, voices: nhiễu mới.
 - Với profile thật, `platformVersion` và WebGL renderer của nguồn **không đọc được qua API**. Chỉ biết được bằng cách mở profile nguồn và đo trong trang. Việc này chưa thử.
+
+## Nước của proxy (`proxy-country.js`)
+
+- Đo 2026-12-03 (macOS, profile TEST trên ba proxy thử 16, 17, 18, chế độ ẩn): tạo profile và mở với `proxy_detection: '0'` (một lần đo) để `ip_country` trống; mở với `proxy_detection: '1'` thì `ip` và `ip_country` được điền trong khoảng 1,5 giây sau khi lệnh mở trả về (3/3, cả ba ra `vn`), còn lại sau khi đóng. `get-proxy-list` và thùng rác không có trường nước.
+- `proxyCountry(id)` chỉ đọc: lấy số đo tool đã nhớ (`data/proxy-country.json`, hạn 30 ngày, hủy khi host/port/user của proxy đổi), không có thì lấy `ip_country` của các profile đang dùng đúng proxy đó nếu chúng giống nhau (`measuredAt: null` vì AdsPower không cho biết đo lúc nào). Không có thì ném `ProxyCountryError` (`PROXY_COUNTRY_UNMEASURED`, `PROXY_COUNTRY_CONFLICT`, `PROXY_NOT_FOUND`). Không đoán, không mặc định.
+- `measureProfileCountry(profileId)` mở ẩn một profile **chưa có** `ip_country` với kiểm tra proxy của AdsPower, đọc, đóng, nhớ theo proxy. Lần mở này tải trang khởi động của AdsPower nên profile không còn được `deleteFreshProfiles` xóa thẳng. Hàm không tạo, không xóa profile: proxy chưa profile nào dùng thì chưa tự đo được.
+- Gọi trên **profile thật** cũng vậy: hàm mở ẩn chính profile đó (trình duyệt chạy thật qua proxy của nó, `ip` / `ip_country` được AdsPower điền), rồi đóng; không xóa, tool không ghi gì vào profile. Người gọi (giao diện) phải biết là có một lần mở.
+- Tool không gọi dịch vụ tra IP nào của riêng nó; trang khởi động của AdsPower gửi gì ra ngoài thì chưa đo.
+- Đổi proxy của profile: AdsPower **giữ nguyên** `ip` và `ip_country` của proxy cũ cho tới khi profile được mở lại với kiểm tra proxy (đo 2026-12-03, một profile `TEST-`). `changeProfileProxy` ghi chú việc đổi vào `data/proxy-country.json` (`moved`: mã profile → digest của `ip` lúc đổi), và `ip_country` của profile đó không được tính cho proxy nào tới khi profile có `ip` khác. Đổi proxy trong cửa sổ AdsPower thì tool không biết.
+
+
+### Proxy chưa có số đo: profile dò (`proxy-probe.js`)
+
+Luật 1, ngoại lệ thứ hai (chủ dự án 2026-12-03, "Chọn A").
+
+- `await ads.probeProxyCountry(proxyId)` → `{ proxyId, country, source, measuredAt, probed, profileId? }`. Proxy đã có số đo còn hạn: trả luôn (`probed: false`), không tạo gì.
+- `await ads.probeUnmeasuredProxies({ proxyIds?, onProgress? })` → `{ results, stopped, notRun }`, lần lượt từng proxy. `results[i]`: `{ proxyId, status: 'measured'|'known'|'skipped'|'failed', country?, code?, message?, profileId?, probeDeleted?, ms }`; `onProgress({ index, total, result })`. Proxy nào lỗi mà không để lại gì thì đi tiếp. Cả lượt dừng ngay ở profile dò ĐẦU TIÊN phải giữ lại (`stopped: 'PROBE_KEPT'`, `kept: [{ proxyId, profileId, code, message }]`, xóa qua `retire`) và khi hết chỗ (`PROBE_NO_SLOT`); `notRun` là các proxy chưa dò.
+- `await ads.listProbeOrphans()` → `[{ profileId, name, createdHere }]`: profile `PROBE-` còn trong danh sách. Chỉ đọc, không tự xóa.
+- Trình tự: tạo rỗng `PROBE-p<proxy>-<6 hex>` trên proxy đó (nêu bản Chrome, nhân khớp UA; không ghi gì sau khi tạo; không tính vào sổ nhân) → mở ẩn một lần với kiểm tra proxy → đọc `ip_country` → đóng → kiểm đủ điều kiện → xóa → nhớ kết quả 30 ngày. Cần một chỗ trống trong hạn mức.
+- Mã lỗi `ProbeError`: `PROXY_IN_USE` (profile cùng proxy đang mở; chưa tạo gì), `PROBE_NO_SLOT`, `PROBE_CREATE_FAILED`; không xóa thẳng, profile được giữ, cất bằng `retire`: `PROBE_NOT_OURS`, `PROBE_NAME`, `PROBE_NOT_EMPTY`, `PROBE_WRITTEN`, `PROBE_OPEN_COUNT`, `PROBE_OPEN_OPTIONS`, `PROBE_OPEN_FAILED`, `PROBE_OPENED_ELSEWHERE`, `PROBE_STILL_OPEN`, `PROBE_NOT_FOUND`, `PROBE_DELETE_FAILED`. Proxy không có / các profile ghi nước khác nhau: `ProxyCountryError`, không dò. Proxy ở địa chỉ nội bộ: `PROXY_ADDRESS_LOCAL`, không dò.
+- Lần mở từ ngoài tiến trình (cửa sổ AdsPower, chương trình khác): so `last_open_time` của `get-browser-list` với giá trị đọc ngay sau khi lệnh mở của mình trả về. Đo 2026-12-03 (một profile TEST, ẩn): sau khi tạo là `"0"`; mỗi lần mở đổi thành giây của lần mở (2/2); đóng thì không đổi. Đo thêm cùng ngày (profile TEST, proxy thử): giá trị đã có ngay khi lệnh mở trả về, đọc ngay, sau 1 s và 5 s giống nhau (3/3); của profile đang mở không đổi khi gọi get-browser-list / get-opened-browser / get-browser-active, hay tạo, mở, đóng, xóa profile khác, và sau 60 s; qua proxy chết (127.0.0.1:1) lệnh mở vẫn THÀNH CÔNG, nên chưa tạo được lệnh mở lỗi để đo. Lệch, thiếu trường, hoặc không đọc được giá trị của lần mở mình: `PROBE_OPENED_ELSEWHERE`, không xóa. Lệnh mở LỖI thì không bao giờ xóa thẳng (`PROBE_OPEN_FAILED`), kể cả khi trường vẫn `"0"`: luật 1 đòi mở đúng một lần, và chưa đo AdsPower có báo lỗi sau khi đã bật trình duyệt không. Chưa đo: Windows.
+- Mọi lệnh có tham số nhắc tới profile dò (id ở bất kỳ khóa nào: `profile_id`, `user_ids`, ...; hoặc số thứ tự ở khóa kiểu `profile_no` / `serialNumber`; tham số là chuỗi thì đọc JSON, không phải JSON thì coi là mã hoặc số thứ tự) được tính là mở hoặc ghi.
+- Thân lệnh tạo của mọi profile tên `PROBE-` được kiểm rỗng ngay trước khi gửi.
+- **Bản cuối của đường dò chưa chạy trên AdsPower thật**; lần chạy thật đầu tiên sẽ là khi có proxy mới chưa đo. Lần chạy thật duy nhất (10 profile dò, 2026-12-03) là bản đầu.
+- Giới hạn: tiến trình chết giữa chừng thì profile dò còn lại (xem bằng `listProbeOrphans`). Đo hỏng trước khi mở được trình duyệt thì profile dò cũng được giữ (chưa "mở đúng một lần").
+
+## Proxy: nhập thô, tên và tag, tự gán, đổi, nhóm (`proxy-input.js`, `proxy-detect.js`, `proxy-book.js`)
+
+Thiết kế duyệt 2026-12-03. **Không hàm nào trả mật khẩu proxy, trừ đúng một: `proxyLines`** (xem dưới). **Chỉ `listProxies` trả `user`** (ngoài `proxyLines`) (ngoại lệ chủ dự án 2026-12-03, nguyên văn «Hiện cả user proxy»); các hàm khác, `applied`, câu lỗi, log và file trong `data/` không có user. Ngoại lệ còn lại là `parseProxyLines` (trả lại đúng chữ người dùng vừa dán, để đưa cho `addProxies`): giữ kết quả đó trong tiến trình máy chủ, không gửi xuống trang, không ghi log, không ghi file.
+
+| Hàm | Trả về |
+|---|---|
+| `parseProxyLines(text)` (thuần) | `[{ line, proxy: { type\|null, host, port, user?, pass? } } \| { line, error: { code, message } }]`. Dạng: `host:port`, `host:port:user:pass`, `user:pass@host:port`, `http://` hoặc `socks5://` (cũng nhận `socks5h://` là SOCKS5) + một trong ba dạng đó. **Chỉ nhận HTTP và SOCKS5** (chủ dự án 2026-12-03): `https://`, `socks://`, `socks4://`, `ssh://`… báo `PROXY_LINE_SCHEME`; IPv6 trong `[ ]` (trả về không ngoặc). Dòng trống bỏ qua. Câu lỗi chỉ nêu số dòng. Không giải mã `%xx`. |
+| `detectProxyType(host, port, { timeoutMs = 5000, apiPort?, allowLocal? })` | `{ type: 'http'\|'socks5', error: null }` hoặc `{ type: null, error }` |
+| `await ads.addProxies(list, { account? })` | mỗi dòng `{ line, proxyId, type, host, port, existed }` hoặc `{ line, error }`. Dòng không có giao thức thì tự nhận diện. Trùng host + port + user với proxy đã lưu hoặc dòng trước: trả cái cũ, `existed: true`, không sửa. Tối đa 200 dòng một lần (`PROXY_LIST_TOO_LONG`). Việc kiểm địa chỉ và nhận giao thức chạy trước, 10 máy một lúc, tối đa 60 s cả lượt (dòng không kịp: `PROXY_NOT_CHECKED`); chỉ phần đọc danh sách và `create-proxy` xếp hàng lần lượt trong một tiến trình. |
+| `await ads.proxyLines(proxyIds, { account? })` | **TRẢ MẬT KHẨU.** Hàm duy nhất của lớp này làm vậy, cho nút «sao chép tài khoản» của dashboard, đúng lúc chủ dự án bấm (quyết định 2026-12-04; hỏi mỗi dòng chép gồm gì, đáp «Đủ cả mật khẩu»; yêu cầu gốc: «khi chọn proxy cho phép sao chép các tài khoản.»). Không script, job tự động hay log nào được gọi hàm này hoặc ghi lại kết quả; nơi gọi chỉ đưa dòng vào phản hồi của lần bấm rồi bỏ. Nhận 1–200 mã (chuỗi chữ số, trùng tính một lần). Trả theo thứ tự hỏi `{ proxyId, line }` hoặc `{ proxyId, error: 'not-found' \| 'unrepresentable' }` (user chứa `:`, hoặc chỉ có một trong user / mật khẩu, thì không dạng nào đọc lại đúng: không đoán). Danh sách đã lưu được đọc một lần mỗi lần gọi (theo trang khi có hơn 200 proxy đã lưu), qua hàng đợi. Chỉ loại đã lưu http và socks5 (không phân hoa thường) có dòng; socks4, https, ssh và loại rỗng là `unrepresentable`; host không bao giờ bị sửa (chứa `@`, khoảng trắng, `/` hay không phải tên máy / IPv4 / IPv6 trần thì `unrepresentable`). Dạng dòng: http `host:port`, `host:port:user:pass`, và `user:pass@host:port` khi dạng đầu không đọc lại đúng (mật khẩu có khoảng trắng cuối); socks5 `socks5://host:port`, `socks5://user:pass@host:port`; IPv6 trong `[ ]`. Mật khẩu không bao giờ mã hóa (`parseProxyLines` không giải mã); mỗi dòng được kiểm đọc lại bằng `parseProxyLines` ra đúng host, port, user, mật khẩu, loại. Lỗi ném: `PROXY_LIST_INVALID`, `PROXY_LIST_TOO_LONG`, `PROXY_READ_FAILED`; không chứa host, user, mật khẩu. |
+| `await ads.listProxies({ account? })` | `[{ proxyId, name, type, host, port, country\|null, tags, appTags, usedBy, test, profiles, exitIp\|null, user\|null }]` (`user`: user đăng nhập của proxy; `null` khi không có, hoặc khi chữ đó chứa một mật khẩu proxy; tên và tag chỉ bị ẩn khi chứa **mật khẩu** (hoặc địa chỉ làm mới proxy), chứa user thì giữ nguyên; `pickFreeProxies` trả cùng dạng nhưng không có `user`) (`tags`: tag của người dùng gộp với tag AdsPower; `appTags`: riêng tag do AdsPower gắn, chỉ đọc), theo số. `name` là remark của AdsPower, `''` khi nó chứa mật khẩu của một proxy. `profiles`: `[{ profileId, no, name }]` các profile trong danh sách trùng host + port + user (theo số; `name` chứa mật khẩu thì `''`); `usedBy` có thể lớn hơn. `exitIp`: `ip` AdsPower đang ghi trên các profile đó khi mọi giá trị không rỗng giống nhau (bỏ profile vừa được tool đổi proxy mà chưa có `ip` mới), khác nhau hoặc không có thì `null`; không đo lại lúc gọi, đổi proxy trong cửa sổ AdsPower thì có thể còn IP cũ. |
+| `await ads.renameProxy(proxyId, name)` | `{ proxyId, name }`; tối đa 100 ký tự, `''` để xóa tên. Chỉ gửi remark. |
+| `await ads.setProxyTags(proxyId, tags)` | `{ proxyId, tags }`; thay cả bộ tag của người dùng (≤ 10, mỗi tag ≤ 30). Lưu `data/proxy-meta.json` (mã proxy + digest endpoint; proxy đổi host / port / user thì tag cũ không còn tính; đổi về đúng như cũ thì tag đó hiện lại). Tag AdsPower sẵn có được gộp vào, chỉ đọc: CLI 2.1.6 không ghi được. |
+| `await ads.proxyTags()` | mọi tag đang gắn, đã sắp |
+| `await ads.pickFreeProxies(n, { tag?, test = false, exclude = [], account? })` | `n` mục như `listProxies`: loại HTTP hoặc SOCKS5, chưa profile nào dùng, đã đo nước và nước có bảng ngôn ngữ, số nhỏ trước, không hai cái cùng endpoint. Giữ chỗ tới `ads.releaseProxies(ids)`, tới khi `createProfile` với `proxyid` đó kết thúc (được hay không), hoặc 15 phút. Thiếu: `PROXY_FREE_SHORT` `{ need, free, short, unmeasured, noLanguage, otherType }` (`unmeasured`: chưa đo nước; `noLanguage`: nước chưa có bảng ngôn ngữ; `otherType`: loại khác HTTP / SOCKS5), không giữ cái nào. |
+| `await ads.changeProfileProxy(profileId, proxyId, { acceptCountryChange?, account? })` | `{ changed, warning?: { from, to } }`. Nước khác, hoặc không so được (`from: null`): `changed: false` + `warning`, không ghi, tới khi `acceptCountryChange: true`. Đang ở proxy đó rồi: `{ changed: false }`. Proxy đang được `pickFreeProxies` giữ cũng là `PROXY_IN_USE` (chọn từ `listProxies`, đừng lấy bằng `pickFreeProxies`). Chỉ ghi `proxyid`; ngôn ngữ và fingerprint giữ nguyên. Ghi quá thời gian chờ: vẫn `PROFILE_PROXY_FAILED` (người gọi cũ đọc là "xem lại") nhưng thêm `maybeChanged: true`; lệnh từ chối thì `maybeChanged: false`. |
+| `await ads.setProxyTagsMany(ids, { add?, remove?, account? })` | `[{ proxyId, ok: true, tags } \| { proxyId, ok: false, code }]` theo thứ tự hỏi (mã lặp tính một lần). `ids`: 1-200 số nguyên dương, không ô trống; `add` / `remove`: luật tag như `setProxyTags`, ít nhất một tag, không tag nào ở cả hai. Mã từng dòng: `not-found`, `too-many-tags` (proxy đó sẽ quá 10 tag, giữ nguyên). Sai đầu vào: `PROXY_LIST_INVALID`, `PROXY_LIST_TOO_LONG`, `PROXY_TAG_INVALID` (0 lệnh gọi ads); tag chứa mật khẩu một proxy: `PROXY_SECRET_IN_TEXT` sau lần đọc, chưa ghi gì. **Đọc: 1 `get-proxy-list` cho cả lệnh gọi (N=1 hay N=10 đều 1; không đọc danh sách profile), ghi `data/proxy-meta.json` một lần dưới khóa tệp.** Chạy trong `inTurn` cùng `setProxyTags` / `setProxyNote` / `addProxies` / `deleteProxies`, nên hai lệnh cùng lúc không làm mất cập nhật của nhau. |
+| `await ads.changeProfileProxies(rows, { account? })` | `rows`: `[{ profileId, proxyId, acceptCountryChange? }]`, 1-50 dòng (`CHANGE_MAX`); `acceptCountryChange` chỉ `true` / `false` / vắng, giá trị khác (`"true"`, `1`…) từ chối cả lệnh (`PROXY_LIST_INVALID`, 0 lệnh gọi). Trả theo thứ tự hỏi: `{ profileId, proxyId, ok: true, changed, warning? }` (như `changeProfileProxy`) hoặc `{ profileId, proxyId, ok: false, code, message?, maybeChanged? }`. `code`: mã `changeProfileProxy` ném (`PROFILE_NOT_FOUND`, `PROXY_NOT_FOUND`, `PROFILE_OPEN`, `PROXY_IN_USE`, `PROXY_COUNTRY_UNMEASURED`, `PROFILE_PROXY_FAILED` = chắc chắn chưa đổi), cộng: **`PROFILE_PROXY_UNVERIFIED` + `maybeChanged: true`** (`update-browser` quá thời gian chờ, profile có thể đã sang proxy mới: xem lại rồi mới làm tiếp; không bao giờ tự thử lại), **`PROFILE_STATE_UNREADABLE`** (không kiểm được profile đang mở hay đóng; chưa ghi gì, thử lại được), `DUPLICATE_PROFILE` / `DUPLICATE_PROXY` (dòng sau trùng dòng trước, không gửi gì), `UNEXPECTED` (lỗi khác, không giữ chữ). Một dòng lỗi không dừng các dòng sau. Mọi chốt của `changeProfileProxy` áp cho từng dòng. Các dòng thấy nhau: lô giữ một bản ghi các lần chuyển của chính nó (đã xong và `UNVERIFIED`) và áp lại lên mọi bản đọc, kể cả bản đọc lại mà danh sách AdsPower chưa hiện lần ghi đó. Với mỗi lần chuyển: profile nằm trên proxy mới, `profile_count` / `related_profile_no` của proxy cũ giảm, của proxy mới tăng (theo endpoint, nên cả bản lưu trùng endpoint), nên proxy dòng trước vừa giải phóng dùng được cho dòng sau và proxy nó lấy là đang dùng. Sau `UNVERIFIED` cả chỗ cũ lẫn chỗ mới đều bị tính là đang dùng tới hết lô. Giới hạn còn lại: tiến trình khác lấy hoặc xóa proxy trong cửa sổ 10 s giữa hai lần đọc thì lô không thấy (chỉ `get-browser-active` ngay trước khi ghi là đọc mới); tuổi bản đọc tính bằng đồng hồ đơn điệu (`performance.now`), tuổi âm coi như hết hạn; `changeProfileProxy` đơn lẻ không có bản ghi này nên vẫn đọc danh sách như AdsPower đang hiện. **Đọc: 1 `get-proxy-list` + 1 `get-browser-list` lúc đầu, và thêm đúng cặp đó trước dòng nào mà bản đọc trước đã quá `SNAPSHOT_MAX_AGE_MS` (10 s; để tiến trình khác lấy hay xóa proxy thì dòng sau thấy; đọc lại hỏng thì dòng đó `PROXY_READ_FAILED`, chưa gửi gì). Lô xong trong 10 s: 1 + 1 (N=10 đo: 1 + 1); lô kéo dài: thêm một cặp mỗi cửa sổ 10 s (N=50, mỗi lần ghi 1 s trên đồng hồ giả: 5 + 5). Mỗi dòng thêm `get-browser-active` (2 lần nếu được ghi, 1 nếu dừng sớm, 0 nếu trùng hoặc bị từ chối từ bản đọc) và 1 `update-browser` khi ghi.** Chưa chạy trên AdsPower thật. |
+| `await ads.createGroup(name)` | `{ group_id, created }`; trùng tên (cắt trắng, đúng chữ) trả nhóm cũ. Không chọn nhóm thì dùng `"0"`. |
+| `await ads.deleteProxies(ids, { account?, allowTest?, ignoreTrash? })` | mảng `{ proxyId, outcome, profiles?, reason?, cleanup? }`; xem mục "Xóa proxy đã lưu" |
+| `await ads.setProxyNote(proxyId, text)` | `{ proxyId, note }`; `''` xóa. Một dòng, tối đa 200 ký tự (`NOTE_MAX`) |
+
+Mã lỗi, nghĩa và gợi ý mã HTTP cho giao diện. Lỗi theo dòng nằm trong kết quả (`error.code`), không ném.
+
+| Mã | Ở đâu | Nghĩa | HTTP gợi ý |
+|---|---|---|---|
+| `PROXY_LINE_FORMAT`, `PROXY_LINE_SCHEME`, `PROXY_LINE_HOST`, `PROXY_LINE_PORT`, `PROXY_LINE_AUTH`, `PROXY_LINE_AMBIGUOUS` | theo dòng | dòng dán sai dạng, địa chỉ, cổng, đăng nhập, hoặc đọc được hai cách; `PROXY_LINE_SCHEME`: chỉ nhận HTTP và SOCKS5 (cũng trả cho mục `addProxies` có `type` khác) | 400 |
+| `PROXY_ITEM_INVALID` | theo dòng | mục đưa vào `addProxies` sai | 400 |
+| `PROXY_NOT_CHECKED` | theo dòng | chưa kiểm kịp (hết giờ, hoặc danh sách vừa đổi): dán lại dòng đó | 503 |
+| `PROXY_LIST_TOO_LONG` | ném | quá 200 dòng một lần | 413 |
+| `PROXY_ADDRESS_INVALID` | nhận diện | địa chỉ / cổng không hợp lệ | 400 |
+| `PROXY_ADDRESS_LOCAL` | theo dòng, nhận diện, dò nước | địa chỉ nội bộ của máy hoặc cổng Local API | 400 |
+| `PROXY_UNREACHABLE` | theo dòng, nhận diện | không kết nối được | 422 |
+| `PROXY_TYPE_UNKNOWN` | theo dòng, nhận diện | không nhận ra giao thức: chọn tay (đặt `item.proxy.type`) rồi gọi lại | 422 |
+| `PROXY_CREATE_FAILED` | theo dòng | AdsPower chưa lưu được | 502 |
+| `PROXY_LIST_INVALID`, `PROXY_NAME_INVALID`, `PROXY_TAG_INVALID`, `PROXY_COUNT_INVALID`, `GROUP_NAME_INVALID` | ném | tham số sai | 400 |
+| `PROXY_SECRET_IN_TEXT` | ném | tên / tag chứa mật khẩu | 400 |
+| `PROXY_NOT_FOUND`, `PROFILE_NOT_FOUND` | ném | không có proxy / profile đó | 404 |
+| `PROFILE_OPEN`, `PROXY_IN_USE`, `PROXY_COUNTRY_UNMEASURED` | ném | profile đang mở; proxy đang dùng hoặc đang giữ chỗ; proxy chưa đo nước | 409 |
+| `PROXY_FREE_SHORT` | ném | không đủ proxy trống `{ need, free, short, unmeasured, noLanguage, otherType }` | 409 |
+| `PROXY_UPDATE_FAILED`, `PROFILE_PROXY_FAILED` | ném | AdsPower chưa ghi được (hoặc chưa ghi được ghi chú đổi proxy) | 502 |
+| `PROXY_READ_FAILED` | ném | đọc danh sách proxy / profile hỏng; chỉ nêu quá giờ / sai API key / gọi quá nhanh | 502 |
+| `PROXY_META_BROKEN`, `PROXY_META_UNWRITABLE` | ném | `data/proxy-meta.json` hỏng, hoặc chưa ghi được | 500 (`BROKEN`), 502 (`UNWRITABLE`) |
+| `PROXY_COUNTRY_CONFLICT` | `ProxyCountryError`; kết quả dò (`skipped`) | các profile cùng proxy ghi nước khác nhau: cần đo lại | 409 |
+| `PROFILE_NO_PROXY`, `PROFILE_HAS_COUNTRY` | `ProxyCountryError` (`measureProfileCountry`) | profile không có proxy; profile đã có `ip_country` nên không đo | 409 |
+| `PROXY_NOT_FOUND`, `PROFILE_NOT_FOUND`, `PROFILE_OPEN`, `PROXY_COUNTRY_UNMEASURED` | cả `ProxyCountryError` | như trên | 404 / 404 / 409 / 409 |
+| `PROXY_IN_USE`, `PROXY_ADDRESS_LOCAL` | `ProbeError`; kết quả dò (`skipped`) | proxy đang được profile mở; proxy ở địa chỉ nội bộ | 409 / 400 |
+| `PROBE_NO_SLOT` | `ProbeError`; dừng lượt | hết chỗ trong hạn mức AdsPower, chưa tạo gì | 409 |
+| `PROBE_CREATE_FAILED` | `ProbeError` | không tạo được profile dò. Có `profileId` và `probeDeleted: false` nếu profile đã lỡ tồn tại (giữ, dừng lượt `PROBE_KEPT`) | 502 |
+| `PROBE_DELETE_FAILED`, `PROBE_STILL_OPEN` | `ProbeError`; profile giữ lại | AdsPower không xóa được; trình duyệt chưa đóng | 502 |
+| `PROBE_NOT_OURS`, `PROBE_NAME`, `PROBE_NOT_EMPTY`, `PROBE_WRITTEN`, `PROBE_OPEN_COUNT`, `PROBE_OPEN_OPTIONS`, `PROBE_OPEN_FAILED`, `PROBE_OPENED_ELSEWHERE`, `PROBE_NOT_FOUND` | `ProbeError`; profile giữ lại, cất bằng `retire` | một điều kiện xóa thẳng không còn đủ | 409 |
+| `PROBE_KEPT` | `stopped` của lượt dò (không ném) | còn profile dò phải giữ, lượt dừng; xem `kept` | 409 |
+
+- Câu lỗi nêu tệp dữ liệu dạng `data/…`, không đường dẫn đầy đủ. `AdsCliError` của lệnh hỏng không còn giữ đầu ra (`stdout`) của CLI.
+- Lỗi của `create-proxy` / `update-proxy` / đổi proxy được viết lại: không kèm đối tượng lỗi hay đầu ra của CLI (CLI in lại tham số); câu của AdsPower chỉ được chép khi không chứa mẩu nào của user / mật khẩu.
+
+Nhận diện giao thức (quyết định (a) của phiên điều phối): mở TCP thẳng tới chính proxy vừa dán, không đích thứ ba, không gửi user / mật khẩu, không ghi log. `OPTIONS *` đáp `HTTP/1.` → `http`; lời chào SOCKS5 đáp một lựa chọn phương thức → `socks5`. Hai câu hỏi chạy song song; cả hai đáp thì lấy `http`. Không thử TLS. Đúng user / mật khẩu hay không do lượt đo nước kết luận. Một cổng TLS mà đáp chữ thường bằng `HTTP/1.1 400` sẽ bị nhận là `http`.
+
+Proxy đã lưu trong AdsPower thuộc loại khác (`https`, `ssh`, `socks4`…): `listProxies` vẫn liệt kê với `type` nguyên gốc, `addProxies` gặp trùng thì trả `existed: true` với loại đó, `changeProfileProxy` vẫn gán được bằng tay, `pickFreeProxies` **không** tự gán (đếm ở `otherType`). Đo 2026-12-03: 16/16 proxy đã lưu là `http`.
+
+Địa chỉ bị từ chối dò (`PROXY_ADDRESS_LOCAL`): `127.0.0.0/8`, `::1`, `0.0.0.0/8`, `::`, link-local `169.254.0.0/16` và `fe80::/10`, tên phân giải ra một trong số đó, và cổng Local API đang dùng (`apiPort`, mặc định `ADS_PORT`; `addProxies` truyền cổng của nó) trên mọi máy. Mạng nội bộ (`10/8`, `192.168/16`…) vẫn dò: proxy nội bộ là hợp lệ, nên hàm này vẫn cho biết một cổng trong mạng nội bộ có mở hay không. Cũng từ chối các dải trên viết trong IPv6 kiểu `::a.b.c.d`, `::ffff:0:a.b.c.d`, `64:ff9b::a.b.c.d`. `addProxies` kiểm **mọi** dòng sắp lưu, kể cả dòng ghi sẵn giao thức; đường dò nước (`probeProxyCountry`) bỏ qua proxy đã lưu ở địa chỉ nội bộ (`PROXY_ADDRESS_LOCAL`, `skipped`). Tên không phân giải được thì không coi là nội bộ. `allowLocal: true` chỉ dành cho test và phép đo. `changeProfileProxy` và `pickFreeProxies` **không** kiểm địa chỉ: proxy nội bộ đã lưu sẵn (lưu từ cửa sổ AdsPower) vẫn gán được bằng `changeProfileProxy`, và được `pickFreeProxies` lấy nếu có số đo nước; chỉ đường dò nước bỏ qua nó.
+
+Giới hạn đã biết của việc chặn: tên miền đổi DNS sau lúc kiểm (profile phân giải lại khi chạy) không chặn được; `0177.0.0.1`: dòng dán dạng đó bị `parseProxyLines` từ chối (`PROXY_LINE_HOST`), nhưng một proxy đã lưu sẵn ghi vậy thì phần kiểm địa chỉ chỉ thấy điều hệ phân giải trả về (trên macOS này là `177.0.0.1`), nên máy khác đọc theo bát phân thì không bị chặn; 6to4 `2002:7f00:…` chưa chặn.
+
+Sau khi thêm: `ads.probeUnmeasuredProxies({ proxyIds: <mã mới>, onProgress })` đo nước (cần 1 chỗ trống; `PROBE_KEPT` vẫn dừng cả lượt).
+
+`usedBy` = số lớn nhất trong: profile trong danh sách trùng host + port + user, `profile_count`, `related_profile_no` của AdsPower. Nếu danh sách có proxy mang các trường đó mà một proxy thiếu cả hai và không profile nào được liệt kê trên nó thì tính 1. Nếu không proxy nào mang (bản AdsPower không trả): chỉ dựa vào profile trong danh sách và giữ chỗ, ghi một dòng cảnh báo.
+
+Đo 2026-12-03 (một lệnh chỉ đọc `get-proxy-list`, macOS): trả `list, total, page, page_size`; mỗi proxy có `proxy_id, type, host, port, user, password, proxy_url, remark, ipchecker, proxy_partner, profile_count, related_profile_no, proxy_tags, proxy_status, proxy_expired_time`. `profile_count` (chuỗi) có trên 16/16; `related_profile_no` (mảng chuỗi) có trên 16/16, 11 cái rỗng, độ dài bằng `profile_count` ở 16/16; `proxy_tags` (mảng) 16/16, đều rỗng. Giữ chỗ chỉ có tác dụng trong **một tiến trình**.
+
+### Hàm nào thay hàm nào (giao diện)
+
+| Đang dùng trong `src/ui/` | Thay bằng | Khác nhau cần nối |
+|---|---|---|
+| `pickProxy(...)` + `settings.proxyLimit` trên đường **tạo profile mới** | `ads.pickFreeProxies(n, { test, exclude, tag? })` | Chỉ proxy 0 profile. UI truyền `exclude` = proxy đã gán cho email chưa có profile + proxy `needsChange`. Xong việc mà có proxy lấy ra không dùng: `ads.releaseProxies(ids)`. Hạn mức dùng chung giữ cho dữ liệu đang có, không dùng khi tạo mới. |
+| `savedProxies(ads)` (`accounts.js`) cho danh sách proxy | `ads.listProxies()` | Có `name`, `tags`, `country`, `usedBy`; `remark` thô không còn. `proxyUsage` / `proxyHistory` (email) vẫn của UI. |
+| `proxyUsage` để chặn đổi proxy | `ads.changeProfileProxy(...)` | Tự kiểm đóng, đang dùng, nước. |
+| chọn nhóm bắt buộc | `ads.createGroup(name)`, không chọn thì `"0"` | |
+
+### Xóa proxy đã lưu (`deleteProxies`) và ghi chú (`setProxyNote`)
+
+`await ads.deleteProxies(proxyIds, { account, allowTest = false, ignoreTrash = false } = {})`: 1–50 mã (`DELETE_MAX`; trùng tính một), trả mảng theo thứ tự đưa vào.
+
+| `outcome` | Nghĩa |
+|---|---|
+| `deleted` | đã gửi `delete-proxy` và danh sách đọc lại không còn mã đó. `cleanup: false`: chưa dọn được tag / ghi chú / số đo nước trong `data/` |
+| `in-use` | không gửi: có profile trên host + port + user đó (kể cả proxy ghi thẳng trong profile), có profile ghi đúng `proxyid` của proxy, hoặc AdsPower đếm là đang dùng. `profiles`: `{ profileId, no, name }` liệt kê được (rỗng khi chỉ AdsPower đếm) |
+| `in-use-trash` | không gửi: không profile nào đang có dùng, nhưng profile trong **thùng rác** thì có (khớp `proxyid`, hoặc host + port + user trong `user_proxy_config`, cùng cách khớp với profile thường). Xóa proxy thì khôi phục profile đó sẽ trỏ vào proxy đã mất. `profiles`: `{ profileId, no, name }` của các profile trong thùng rác (`no` là `''` nếu bản ghi không có `profile_no`) |
+| `refused` | không gửi. `reason: TEST_PROXY`: mã nằm trong `ADS_TEST_PROXY_IDS` (kể cả khi AdsPower không còn proxy đó), chỉ xóa được với `allowTest: true` (đúng `true`, mặc định `false`). `reason: TRASH_UNREADABLE_PROXY`: có bản ghi thùng rác không cho biết proxy của nó (xem dưới); **mọi** mã được hỏi đều bị từ chối và không xóa gì, trừ khi `ignoreTrash: true` |
+| `held` | không gửi: đang được giữ chỗ (`pickFreeProxies`, đổi proxy) trong tiến trình này |
+| `not-found` | AdsPower không có mã đó |
+| `failed` | vẫn còn sau lệnh. `reason`: `STILL_LISTED`, `COMMAND_FAILED` |
+| `unknown` | đã gửi, chưa biết kết cục; không dọn gì. Không có `reason`: không đọc lại được. `reason: COMMAND_TIMEOUT`: lệnh quá giờ và proxy còn trong danh sách, AdsPower có thể vẫn xóa xong sau đó |
+
+- Không gỡ proxy khỏi profile nào, không sửa profile. Thứ tự xét mỗi mã: `TEST_PROXY` → `not-found` → `in-use` → `in-use-trash` → `held` → gửi.
+- Ném `ProxyBookError` khi chưa gửi gì: `PROXY_LIST_INVALID` (rỗng, mã sai dạng), `PROXY_LIST_TOO_LONG` (quá 50), `PROXY_READ_FAILED` (đọc danh sách proxy, profile hoặc **thùng rác** hỏng, trả không phải danh sách, thiếu so với `total`, lặp trang, hoặc quá 300 trang).
+- Chạy nối tiếp với `addProxies` trong cùng tiến trình; proxy đang xóa được giữ chỗ nên `pickFreeProxies` / `changeProfileProxy` không lấy được. Hai điều này không có tác dụng giữa hai tiến trình, và không chặn `createProfile` được truyền thẳng một `proxyid` chưa giữ chỗ.
+- **Đọc thùng rác (`recycle-bin.js`).** `get-recycle-bin-list` thuộc hàng đợi chậm (1 request/giây), `limit` 100, đọc tới trang rỗng vì kết quả không có `total`; thùng rác 1025 mục = **12 request** (11 trang có mục và 1 trang rỗng; đếm bằng API giả), các lần đo thật trước đó khoảng 12–15 giây. Một lần đọc **trọn** được giữ `TRASH_CACHE_MS` = 60 giây (tính từ lúc bắt đầu đọc) trong tiến trình, theo cổng + tài khoản + key; các lần xóa trong hạn đó gửi 0 request thùng rác. Người gọi cùng lúc dùng chung một lần đọc.
+  - Bỏ bản đã giữ: mọi `delete-browser`, `restore-recycle-bin`, `update-proxy` đi qua `ads.call` (nên gồm `trashProfiles`, `retire`, xóa `TEST-`, `deleteFreshProfiles`, xóa profile dò, `restore` của phiên cookie), cả lúc gửi lẫn lúc lệnh kết thúc, hỏng cũng vậy. Một profile có trong danh sách đi cùng bản đã giữ mà nay không còn (xóa từ ngoài tiến trình) cũng buộc đọc lại.
+  - Đọc hỏng, thiếu, hoặc thùng rác đổi trong lúc đọc: không giữ, không dùng (đọc lại tối đa 3 lần rồi `PROXY_READ_FAILED`).
+  - **Còn hở, tối đa 60 giây (`TRASH_CACHE_MS` = 60 000 ms, tính từ lúc bắt đầu đọc thùng rác):** profile bị xóa **ngoài tiến trình này** sau lần đọc đó mà chưa lần nào có trong danh sách profile đọc cùng bản giữ (được tạo sau lần đọc) thì bản giữ không thấy, và **proxy của nó có thể bị xóa** trong phần còn lại của 60 giây. Profile đã từng có trong danh sách thì việc nó biến mất buộc đọc lại ngay.
+- **Bản ghi thùng rác cho biết proxy khi nào (`showsProxy`).** Đo trên AdsPower thật 2026-12-04 (macOS, tài khoản thật, một lệnh `get-recycle-bin-list {page:1,limit:1}`, **một bản ghi**, chỉ ghi tên khóa và kiểu): kết quả `{ list, page, limit }`; bản ghi có đúng `profile_id`, `profile_no`, `name`, `remark`, `delete_time` (đều là chuỗi), `group_name` (chuỗi, rỗng ở bản ghi đó). **Không có trường proxy nào**, nên `showsProxy` trả `false`. Chưa đo bản ghi khác (profile gắn proxy theo cách khác có thể khác; tài liệu CLI cũng không liệt kê trường proxy cho thùng rác).
+
+  **Hệ quả:** khi thùng rác có bản ghi như vậy, `deleteProxies` từ chối **mọi** mã (`TRASH_UNREADABLE_PROXY`) trừ khi người gọi truyền `ignoreTrash: true`; với `ignoreTrash: true` thì thùng rác không bảo vệ được proxy nào qua các bản ghi đó. Theo phiên điều phối (2026-12-04), máy chủ giao diện sẽ truyền `ignoreTrash: true` cho các proxy mà sổ «Đã xóa» của dashboard không ghi là còn profile trong thùng rác dùng; lớp này không kiểm sổ đó.
+
+  **`ignoreTrash: true` chỉ bỏ một chốt:** việc từ chối cả lệnh vì có bản ghi không đọc được. Vẫn giữ: phải đọc trọn thùng rác (`PROXY_READ_FAILED`), bản ghi đọc được vẫn cho `in-use-trash`, `in-use`, `held`, `not-found`, `TEST_PROXY`. Nó áp cho **mọi mã trong lệnh**: người gọi chỉ đưa vào các mã đã tự kiểm.
+
+  Các biến thể được nhận lấy từ tài liệu lệnh tạo / sửa:
+
+  | Bản ghi có | Đọc là |
+  |---|---|
+  | `proxyid` hoặc `proxy_id` (chữ hoặc số; không rỗng, `0`, `random`) | khớp theo mã |
+  | `user_proxy_config` (object hoặc chuỗi JSON) có `proxy_host` **và** `proxy_port` là số | khớp host (không phân biệt hoa thường) + port + user; user vắng, rỗng hoặc có `*` thì khớp mọi user |
+  | `user_proxy_config.proxy_soft: 'no_proxy'`, không host, không port | không proxy |
+  | còn lại (config rỗng, chỉ có loại, thiếu host hoặc port, chỉ `proxy_url`, tên trường khác) | **không đọc được**: `TRASH_UNREADABLE_PROXY` cho mọi mã |
+
+  `ignoreTrash: true` bỏ qua bản ghi không đọc được; các bản ghi đọc được vẫn tính.
+- Khớp theo `proxyid` của profile (thường và thùng rác): `get-browser-list` đã đo trước đó **không** trả `proxyid`, nên so sánh này chưa từng được thấy ra kết quả trên AdsPower thật; test dùng dữ liệu giả. Nó cũng áp cho `listProxies` (`usedBy`, `profiles`), `pickFreeProxies` và `changeProfileProxy`: proxy mà một profile ghi `proxyid` thì không còn được coi là trống.
+- Proxy giao diện đã dành cho email chưa có profile: giao diện tự chặn.
+
+`await ads.setProxyNote(proxyId, text)`: ghi chú riêng của người dùng, khác tên (tên là `remark` của AdsPower). Lưu trong `data/proxy-meta.json` cùng tag, `listProxies` trả ở `note` (`''` khi không có); không ghi gì lên AdsPower. Gắn với host + port + user: proxy cùng mã mà đổi địa chỉ thì không mang theo. Lỗi: `PROXY_NOTE_INVALID` (gợi ý HTTP 400: không phải chuỗi, nhiều dòng, quá 200), `PROXY_SECRET_IN_TEXT`, `PROXY_NOT_FOUND` (cả khi proxy vừa bị `deleteProxies` xóa ngay trước: hàm chạy trong cùng hàng đợi với `addProxies` / `deleteProxies`, nên đọc danh sách sau khi lượt xóa xong), `PROXY_META_BROKEN` / `PROXY_META_UNWRITABLE`. Ghi chú chứa mật khẩu của một proxy thì bị từ chối; mật khẩu đổi sau làm nó trùng thì đọc ra `''`.
+
+Đo 2026-12-04 15:32 (macOS; một proxy giả `192.0.2.123:1`, không user; tag, ghi chú, số đo ghi vào tệp tạm):
+
+- `addProxies` → mã 20; đặt tên, ghi chú, tag; `listProxies` trả đủ, `usedBy 0`.
+- `deleteProxies([20, mã-không-có])`: `deleted` + `not-found`, 3,3 s (`delete-proxy` 0,33 s, trả `{}`); ghi chú và tag trong tệp tạm được dọn. Gọi lại: `not-found`, không gửi `delete-proxy`.
+- Proxy 16 → 17 → 16; không proxy nào khác mất hay đổi (type, host, port, user, remark, `profile_count`); 16 / 17 / 18 còn.
+- Chưa đo trên AdsPower thật: `in-use`, `in-use-trash`, `refused`, `held`, nhiều proxy một lệnh, lệnh hỏng / quá giờ, đọc lại hỏng, bản ghi thùng rác ngoài một bản đã đo (xem trên), trường `proxyid` của `get-browser-list`, Windows. Các kết cục này mới được thử với API giả (test).
+
+### Đã đo trên AdsPower thật (2026-12-03, macOS, CLI 2.1.6)
+
+- Một proxy giả `127.0.0.1:1` (remark `TEST-…`), tạo rồi xóa đúng mã đó; proxy 16 → 16. `create-proxy` trả `{ "proxy_id": ["19"] }`. `addProxies` hai dòng trùng: một lần tạo, dòng sau `existed: true`. `renameProxy` (có và rỗng) giữ nguyên type, host, port, user, mật khẩu. CLI từ chối tại chỗ một `type` sai: câu lỗi không chứa user / mật khẩu. Câu lỗi do **AdsPower** trả khi create/update-proxy hỏng: chưa đo (vẫn được lọc).
+- Nhận diện (bản trước khi chặn địa chỉ nội bộ): proxy thử 16 → `http` (54 ms); `127.0.0.1:1` → `PROXY_UNREACHABLE`. Bản có chặn chưa chạy lại trên proxy thật. SOCKS5 **chưa đo trên proxy thật**, chỉ trên máy chủ giả trong test.
+- Một profile `TEST-` (ẩn): `pickFreeProxies` → `createProfile` → `changeProfileProxy` 16 → 18 → 16. Đang mở: `PROFILE_OPEN`; sang proxy đang dùng: `PROXY_IN_USE`; sau khi đổi, danh sách trả đúng host / port / user mới, `usedBy` chuyển ngay; mở lại có kiểm tra proxy thì `ip` đổi. Chưa đo: đổi sang proxy **khác nước** (cả 16 proxy đã lưu đều VN), thử trên profile thật, Windows. `createGroup` chỉ chạy thật với tên nhóm đã có (`created: false`); tạo nhóm mới chưa đo qua hàm này.
+- Chạy lại cùng ngày với bản cuối (thêm ghi chú `moved`), một profile `TEST-`, tệp nước tạm, coi như số đo của proxy đích đã hết hạn: đổi xong chưa mở lại thì proxy đích `PROXY_COUNTRY_UNMEASURED` (số cũ không bị tính); mở lại có kiểm tra proxy thì ra `VN` từ profile.
+
+## Thông số đã áp cho một profile mới (`applied`)
+
+`await ads.createProfile(...)` trả thêm `applied`: `[{ key, group, label, tech?, value, state }] | null`, cùng `key` / `group` / `label` với `describeNewProfile` (một khóa một nhãn, mỗi nhãn tối đa 5 từ), nhưng `value` là **thứ đã gửi cho profile này** (riêng `launch_args` là phần được liệt kê dưới đây).
+
+- `value` luôn là **một chuỗi** bằng chữ người đọc (`'Bật'` / `'Tắt'`, `'Chuyển tiếp qua proxy'`, `'#7'`, `'Theo IP proxy (VN)'`), so được bằng `===` để gộp phần chung của một lượt. Thứ tự mảng giống nhau giữa các profile trên cùng hệ điều hành. `state`: `'on'` / `'off'` cho công tắc, còn lại `'fixed'`. `tech` chỉ để hiện phụ, không bắt buộc.
+- Có: bản Chrome, máy đã rút (`hardware_preset`: chỉ tên máy, `tech` là `mã; nhãn đầy đủ` gồm số nhân / card); trường gửi rỗng đọc là `'—'`, không có value rỗng, hệ điều hành, các trường fingerprint trong thân `create-browser`, ngôn ngữ và client hints ghi sau khi tạo, `screen` (Mac, đọc từ `--screen-info`; trên Windows là mục `screen_resolution`) và `dpr`, `launch_args`, `proxy`, `group_id` (`'0'` → `'Chưa phân nhóm'`). `timezone` không gửi giá trị nào: `'Theo IP proxy (XX)'`, chưa đọc lại.
+- `launch_args`: mọi tham số profile mới nhận, mỗi cái đúng dạng chặt, nối bằng dấu cách: `--screen-info` (tên màn hình có ký tự lạ thì bỏ tên), `--window-size` và `--window-position` (số,số), `--force-device-scale-factor` (số), `--force-color-profile` (chữ thường, số, gạch), `--disable-blink-features` (chỉ các tên tính năng tool thật sự gửi, tên lạ bị bỏ), `--blink-settings=hideScrollbars=false` (đúng chuỗi đó; chỉ gửi trên Mac đang luôn hiện thanh cuộn), cặp `-AppleLanguages (…)`. Tham số khác hoặc sai dạng bị bỏ.
+- Chỉ lấy các trường có trong danh sách của `create-preview.js`: bốn số nhiễu, cookie, mật khẩu, 2FA, đăng nhập proxy, ghi chú, API key và trường lạ không lọt vào được.
+- `null`: profile dựng lại / tạo với bản Chrome nêu rõ (cả profile dò); profile **tạo lỗi giữa chừng** (`err.profile.applied`) — giao diện hiện "không có thông số". Không suy từ cấu hình hiện tại.
+- **Không lưu xuống đĩa**: chỉ xem được trong kết quả của lượt vừa tạo; profile tạo trước đó không có dữ liệu. Đây là điều đã gửi, không phải điều đo được trong trình duyệt.
+
+## Cấu hình profile mới chỉnh được
+
+- **File:** `setting-options.js` (mục chỉnh được, mục khóa và lý do, đánh giá từng giá trị kèm nguồn), `new-profile-settings.js` (kiểm, lưu, áp), `param-catalog.js` (`parameterCatalog`), `score-forecast.js` (`forecastScore`).
+- **Đánh giá:** mỗi giá trị có `rating`, `basis` (`do` = dự án đã thấy trên loại máy này; `luat` = suy từ luật cổng, luật chủ dự án, ghi chú trong code hay máy khác; `null` = chưa đo) và `source` `{ file, quote, measured?, and? }`, `quote` là đúng câu chứng minh; `and` là câu thứ hai khi cần hai câu (giá trị làm gì, và vì sao điều đó quan trọng).
+- **Lưu:** `setNewProfileSettings(patch, { os? })` và `resetNewProfileSettings(keys?, { os? })` là hàm async (người gọi phải `await`), đọc-sửa-ghi dưới khóa file; `os` mặc định là máy đang chạy. `getNewProfileSettings()` là hàm thường. `data/new-profile-settings.json`, chỉ phần khác mặc định. Khóa bận quá 15 giây: `SETTINGS_BUSY`. Giá trị `bi-cong-loai` không lưu được; `rui-ro` và `chua-do` lưu được (giao diện cảnh báo). Mã lỗi: `SETTING_UNKNOWN`, `SETTING_LOCKED`, `SETTING_VALUE`, `SETTING_REJECTED`, `SETTINGS_BROKEN`, `SETTINGS_BUSY`.
+- **Áp:** `createProfile` đường tạo MỚI đọc file và kiểm lại trước khi tạo; file hỏng hoặc giá trị máy này không nhận thì ném, không tạo, không về mặc định âm thầm. Người gọi truyền `fingerprint_config`, `preset`, `languages` vẫn thắng (`ads:batch` tự chọn máy và ngôn ngữ nên hai mục đó của file không áp cho nó). `options.settings: null` bỏ qua file (đo đạc, profile đối chứng). Dựng lại từ gói không đọc file.
+- **Cổng kiểm** không đọc file này; cài đặt chỉ đổi thứ được gửi lúc tạo.
+- **Luật 7:** không mục nào chạm Chrome / nhân / User-Agent / client hints (có test trên `applySettings` và trên thứ được gửi).
+- **Xem trước:** `describeNewProfile({ ..., settings: ads.getNewProfileSettings().overrides })`, mục đã đổi có `overridden: true`.
+- **Máy và cỡ màn đi theo nhau:** máy được rút = máy đã chọn (mặc định: cả pool của máy này) còn ít nhất một cỡ màn được chọn. Chọn lại máy (không nêu cỡ trong cùng lần lưu, hoặc `resetNewProfileSettings(['hardware_preset'])`): cỡ không còn máy nào có bị bỏ, máy không còn cỡ nào được lấy lại mọi cỡ của nó. Chỉ chọn cỡ: máy không có cỡ đó không được rút (xem trước và danh mục ghi `note` "Thu theo cỡ màn hình đã chọn"). Cỡ không thuộc máy đang chọn: `SETTING_VALUE`. Người gọi ép một máy không có cỡ đã chọn (`ads:batch`): từ chối, không tạo.
+- **Dạng máy chủ:** `parameterCatalog`, `describeNewProfile`, `forecastScore` nhận `hostForm` (`'desktop'|'laptop'|null`; bỏ trống: đo máy này). Mac cùng chip nhưng khác dạng không được rút, không nằm trong lựa chọn; lưu nó: `SETTING_REJECTED`.
+- **Máy để bàn khai bố cục nhiều màn** (Vòng 9, `macHostLayoutPreset`): xem trước, danh mục, điểm dự kiến và `createProfile` dùng cùng bố cục (`layoutFor` trong `setting-options.js`: máy đang chạy, trừ khi tham số mô tả máy khác; `hostLayout` để truyền vào). Cỡ màn được chọn là cỡ của màn chứa cửa sổ; cỡ máy này không có thì màn chính được khai theo cỡ đó. Mac Studio có sáu cỡ: hai cỡ đo trên màn thật (3840x2160, 2560x1440), bốn cỡ suy ra là `chua-do`. Chưa có dòng nào trong `docs/` đo cách khai nhiều màn: trên máy này mọi cỡ là `chua-do`; điểm dự kiến mặc định null (có cỡ chưa đo); chỉ chọn hai cỡ đã đo: 92,7, phủ 41/53 (đo 2026-12-03).
+- **Điểm dự kiến** (`forecastScore`): chỉ dựa trên số đo cấu hình mặc định (Mac M4 Max, Chrome 155, proxy VN; `docs/bang-cham-thong-so.md` vòng 2, 7, 8). Máy để bàn (Mac Studio): 93,3, phủ 45/53 (WebRTC và trang chấm ngoài chưa đo trên Mac Studio). MacBook Pro: 93,8, phủ 48/53 (trang chấm ngoài chưa đo với macOS 27). Mục bị lựa chọn khác bản đã đo chạm tới thì mất điểm đạt (thành chưa đo); mục đã trượt giữ nguyên là trượt, nên đổi cài đặt không làm điểm tăng. Máy, chip, bản Chrome khác: `score` là null, `reason` nói vì sao, kể cả khi đã chọn giá trị bị loại.
+- Chưa đo trên AdsPower thật: chưa tạo profile nào bằng các lựa chọn này.
+
+### Căn cứ đánh giá: chép từ số đo vòng 2 (2026-12-03, Apple M4 Max, Chrome 155, ẩn)
+
+Số thô (git bỏ qua): `out/score/round-02/profiles.json` (6 profile `TEST-`, mỗi profile 26/26, cùng `webrtc` `forward`, `speech_switch` `0`, `webgpu_switch` `1`, nhiễu bật) và `external.json` (3 profile đo WebRTC). Test đọc lại hai file đó khi chúng còn trên máy.
+
+- `languages` `vi-VN,vi`: cổng `languages` đạt 2/2 profile.
+- `languages` `vi-VN,vi,en-US,en`: cổng `languages` đạt 2/2 profile.
+- `languages` `en-US,en,vi-VN,vi`: cổng `languages` đạt 2/2 profile.
+- `speech_switch` `0`: cổng `voices` đạt 6/6 profile (199 giọng, 180 giọng local).
+- `webgpu_switch` `1`: cổng `webgpu` đạt 6/6 profile (`apple` / `metal-3`).
+- `webgl_image` `1`: cổng `noise:webgl_image_id` đạt 6/6 profile.
+- `audio` `1`: cổng `audioStable` và `dedupAudio` đạt 6/6 profile.
+- `webrtc` `forward`: ba profile đo WebRTC chạy chế độ này (số IP thật 0 ở 3/3 nằm ở bảng "Vòng 2: WebRTC" trong `docs/bang-cham-thong-so.md`).
+

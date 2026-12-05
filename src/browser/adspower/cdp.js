@@ -10,7 +10,7 @@ export async function connectCdp(wsUrl, { timeoutMs = 30_000 } = {}) {
   const ws = new WebSocket(wsUrl);
   await new Promise((resolve, reject) => {
     ws.addEventListener('open', resolve, { once: true });
-    ws.addEventListener('error', () => reject(new Error(`CDP websocket failed: ${wsUrl}`)), { once: true });
+    ws.addEventListener('error', () => reject(new Error('CDP websocket failed')), { once: true });
   });
 
   let nextId = 0;

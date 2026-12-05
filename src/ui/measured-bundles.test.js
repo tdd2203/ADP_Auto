@@ -42,7 +42,7 @@ function setup({ needsMeasured, open = false } = {}) {
     getCookies: stop('cookies'),
     call: async (cmd) => { t.calls.push(cmd); return { list: [] }; },
   };
-  t.actions = createActions({
+  t.actions = createActions({ reachOf: async () => ({ ok: true, ms: 1 }) /* never a real proxy */,
     ads: t.ads, needsMeasured, state: { gate: {} }, persist: () => {},
     monitor: { profiles: [PROFILE], openIds: new Set(open ? [ID] : []), profile: (id) => (id === ID ? PROFILE : null), tick: () => {} },
     jobs: { create: (job) => { t.jobs.push(job); return { id: 1 }; }, claims: new Map() },
@@ -66,7 +66,7 @@ test('export measures on a host that needs it, whatever the request says', async
     t.actions.export({ profileIds: [ID], ...body });
     await t.run();
     assert.ok(t.calls.includes('measure'), JSON.stringify(body));
-    assert.match(t.last()[2], /STOP:measure/);
+    assert.equal(t.last()[2], 'Lỗi. Xem log máy chủ');
   }
 });
 
@@ -109,8 +109,8 @@ test('the refusal is told in Vietnamese with what to do', () => {
   const err = Object.assign(new Error('Not creating a profile…'), { code: 'UNMEASURED_BUNDLE' });
   const text = unmeasuredRefusalText(err);
   assert.match(text, /Chưa tạo gì/);
-  assert.match(text, /không đo fingerprint/);
-  assert.match(text, /đóng.*Xuất/);
+  assert.match(text, /chưa đo fingerprint/);
+  assert.match(text, /Đóng.*Xuất/);
   assert.match(text, /thùng rác/);
   assert.doesNotMatch(text, /node src\/cli/);
   assert.match(unmeasuredRefusalText(err, { measuredFile: 'a.json' }), /a\.json/);
@@ -125,7 +125,7 @@ for (const kind of ['import', 'restore']) {
     const result = await t.run();
     assert.equal(result.failed, 1);
     assert.equal(t.last()[1], 'error');
-    assert.match(t.last()[2], /Chưa tạo gì.*không đo fingerprint/s);
+    assert.match(t.last()[2], /Chưa tạo gì.*chưa đo fingerprint/s);
     assert.deepEqual(t.calls.filter((c) => /create|measure/.test(c)), []);
   });
 }
@@ -189,7 +189,7 @@ test('restore of an unmeasured bundle gone from the recycle bin does not send th
   t.actions.restore({ files: [file] });
   await t.run();
   assert.equal(t.last()[1], 'error');
-  assert.match(t.last()[2], /không còn trong thùng rác nên không đo lại được/);
+  assert.match(t.last()[2], /Không còn trong thùng rác\. Cookie còn/);
   assert.doesNotMatch(t.last()[2], /Kho tài khoản|sẽ tạo profile mới/);
 });
 
@@ -220,7 +220,7 @@ test('deferred save of an open profile: promises the automatic save only when no
   withBundle(tc, null);
   t.actions.saveFirst({ profileId: ID });
   await t.run();
-  assert.match(t.last()[2], /không đo.*bấm "Xuất"/);
+  assert.match(t.last()[2], /CHƯA lưu bản mới.*bấm "Xuất"/);
   assert.doesNotMatch(t.last()[2], /tự lưu/);
   assert.deepEqual(cleared, [ID]);
 });

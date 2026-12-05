@@ -23,7 +23,7 @@ test('UI_PROFILE_LIMIT wins over the owner and AdsPower, and the owner cannot ed
   setOwnerLimit(40, { file, env: {}, now: 1 });
   learnLimitFrom(REFUSAL, { file, now: 2 });
   assert.deepEqual(planLimitInfo({ env: { UI_PROFILE_LIMIT: '60' }, file, used: 25 }), { limit: 60, stated: 60, source: 'env', at: null, disproved: false });
-  assert.throws(() => setOwnerLimit(70, { file, env: { UI_PROFILE_LIMIT: '60' } }), (e) => e.status === 409 && /UI_PROFILE_LIMIT=60/.test(e.message));
+  assert.throws(() => setOwnerLimit(70, { file, env: { UI_PROFILE_LIMIT: '60' } }), (e) => e.status === 409 && /khóa bởi cấu hình máy chủ \(60 profile\)/.test(e.message) && !/UI_PROFILE_LIMIT|\.env/.test(e.message));
   assert.equal(ownerLimit(file).limit, 40, 'refused edit wrote nothing');
   for (const bad of ['', '0', '-3', 'abc', '2.5']) assert.equal(envLimit({ UI_PROFILE_LIMIT: bad }), null, bad);
   assert.equal(planLimit({ env: { UI_PROFILE_LIMIT: 'abc' }, file, used: 25 }), 52, 'invalid env falls through');
@@ -87,16 +87,16 @@ test('quota refusals are reworded and learned; a restore refusal without a numbe
   assert.match(quotaRefusal(REFUSAL, { file }), /chỉ cho 52 profile/);
   assert.equal(learnedLimit(file).limit, 52);
   const file2 = tmpFile();
-  assert.match(quotaRefusal('after restoration the number of profiles exceeds the package limit', { file: file2 }), /không nêu số/);
+  assert.match(quotaRefusal('after restoration the number of profiles exceeds the package limit', { file: file2 }), /gói đã đầy/);
   assert.equal(learnedLimit(file2), null);
   assert.equal(quotaRefusal('boom', { file: file2 }), null);
 });
 
 function actionsWith({ file, used, createProfile }) {
   const made = [];
-  const actions = createActions({
-    ads: {
-      call: async () => ({ list: [{ proxy_id: '7' }] }),
+  const actions = createActions({ reachOf: async () => ({ ok: true, ms: 1 }) /* never a real proxy */, listMailboxes: async () => null, /* never the real email system */ proxyBook: false, ads: {
+      call: async () => ({ list: [{ proxy_id: '7', type: 'http' }] }),
+      proxyCountries: async () => new Map([['7', { country: 'VN', source: 'profiles', measuredAt: null }]]),
       listProfiles: async () => [],
       createProfile: createProfile ?? (async () => { throw new Error('not reached'); }),
       cfg: { testProxyIds: [] },
@@ -136,7 +136,7 @@ test('known limit: the pre-check still refuses when full; a disproved limit does
   learnLimitFrom('exceeds the limit of 26', { file });
   const { actions, made } = actionsWith({ file, used: 25 });
   actions.createFor({ emails: ['a@x.com'] });
-  assert.throws(() => actions.createFor({ emails: ['a@x.com', 'b@x.com'] }), (e) => e.status === 409 && /còn 1\/26 chỗ trống, cần 2/.test(e.message));
+  assert.throws(() => actions.createFor({ emails: ['a@x.com', 'b@x.com'] }), (e) => e.status === 409 && /còn 1\/26$/.test(e.message));
   assert.equal(made.length, 1);
   const stale = tmpFile();
   learnLimitFrom('exceeds the limit of 22', { file: stale });
@@ -154,7 +154,6 @@ test('a create refused by AdsPower is reported plainly and its number is learned
   await made[0].run(ctx);
   const err = seen.find((a) => a[1] === 'error');
   assert.ok(err, JSON.stringify(seen));
-  assert.match(err[2], /AdsPower từ chối: tài khoản AdsPower chỉ cho 52 profile/);
-  assert.match(err[2], /exceeds the limit of 52/);
+  assert.equal(err[2], 'AdsPower chỉ cho 52 profile');
   assert.equal(planLimit({ env: {}, file, used: 25 }), 52);
 }));

@@ -2,7 +2,7 @@
 // AdsPower dashboard front end. Plain JS, no build step. All data comes from the local server
 // (src/ui/server.js) over /api with the per-run token written into the page.
 
-const TOKEN = document.querySelector('meta[name="ui-token"]').content;
+let TOKEN = document.querySelector('meta[name="ui-token"]').content; // new after every server start (freshToken)
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -14,20 +14,30 @@ const S = {
   sites: [],
   config: {},
   selected: new Set(),
+  moveErr: new Map(), // row key -> why the last "Đổi nhóm…" or "Đổi proxy…" left it as it was
+  batches: new Map(), // job id -> Map(profile id -> row key) of an "Đổi proxy…" still running
   q: '',
   group: '',
   filter: 'all',
-  tab: 'profiles',
+  sort: null, // { key: one of SORT_KEYS, dir: 'asc' | 'desc' }
+  tab: ['accounts', 'quality', 'bundles', 'history'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'accounts',
   bundles: null,
   bundlesStale: true,
   vault: null,
-  vaultStale: true,
-  vaultShowTest: false,
-  vaultSel: new Set(),
+  vaultError: null,
+  vaultKey: '',
+  showTest: false,
+  quality: null,
+  preview: null,
+  progressJob: null,
   follow: true,
   viewJob: null,
   connected: false,
   lastTableKey: '',
+  trayOpen: false,
+  trayHiddenAt: 0,
+  trayPickedAt: 0,
+  captcha: 0,
 };
 
 // ---- labels ------------------------------------------------------------------
@@ -56,7 +66,7 @@ const ITEM_STATUS = {
   'known-diff': ['Khác phần đã biết', 'warn'],
   partial: ['Khớp, thiếu bản gốc', 'warn'],
   mismatch: ['Lệch', 'bad'],
-  'gate-failed': ['Trượt cổng kiểm', 'bad'],
+  'gate-failed': ['Không đạt kiểm tra', 'bad'],
 };
 const RUNNING_ITEM = new Set(['opening', 'checking', 'logging-in', 'waiting-email', 'waiting-captcha', 'closing', 'working']);
 const JOB_STATUS = {
@@ -74,6 +84,67 @@ function pill(status, map = ITEM_STATUS, extra = '') {
   const [text, tone] = map[status] ?? [status, 'neutral'];
   const icon = RUNNING_ITEM.has(status) || status === 'running' ? '<span class="spin" aria-hidden="true"></span>' : '<span class="dot" aria-hidden="true"></span>';
   return `<span class="pill ${tone}">${icon}${esc(text)}${extra}</span>`;
+}
+
+/** Text kept out of sight until asked for: native details, so it opens by click, Enter or Space. head, body: HTML. */
+const more = (key, head, body, cls = '') => `<details class="more ${cls}" data-k="${esc(key)}"><summary>${head}</summary><div class="more-body">${body}</div></details>`;
+/** A long one-line text: its start, the rest on demand. text: plain. */
+const clipped = (key, text, max = 40) => (String(text).length > max ? more(key, `${esc(String(text).slice(0, max).trimEnd())}…`, esc(text)) : esc(text));
+/** Inline SVG icons (strict CSP: no icon font, no image file). Stroke paths on a 24 grid, styled by .ico. */
+const ICONS = {
+  plus: 'M12 5v14M5 12h14',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
+  close: 'M6 6l12 12M18 6L6 18',
+  info: 'M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18zM12 11v5M12 8h.01',
+  alert: 'M12 4l9 16H3zM12 10v4M12 17h.01',
+  open: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
+  'open-hidden': 'M3 3l18 18M10.6 6.1A9.6 9.6 0 0 1 12 6c5 0 9 6 9 6a16 16 0 0 1-2.6 3.3M6.6 6.6C4.3 8.1 3 12 3 12s4 6 9 6a9 9 0 0 0 4.4-1.1M9.9 9.9a3 3 0 0 0 4.2 4.2',
+  close_p: 'M7 7h10v10H7z',
+  login: 'M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l4-4-4-4M14 12H4',
+  verify: 'M12 3l7 3v6c0 4.4-3 7.6-7 9-4-1.4-7-4.6-7-9V6zM9 12l2 2 4-4',
+  export: 'M12 4v11M7 10l5 5 5-5M5 20h14',
+  upload: 'M12 15V4M8 8l4-4 4 4M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3',
+  check: 'M7 4L3 8l4 4M3 8h13M17 12l4 4-4 4M21 16H8',
+  report: 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h4',
+  score: 'M4 18a8 8 0 1 1 16 0M12 18l4-6',
+  link: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1',
+  unlink: 'M9 15l-1.5 1.5a3.5 3.5 0 0 1-5-5L4 10M15 9l1.5-1.5a3.5 3.5 0 0 1 5 5L20 14M8 3v3M3 8h3M16 21v-3M21 16h-3',
+  rename: 'M4 20h4L19 9l-4-4L4 16zM14 6l4 4',
+  copy: 'M9 9h10v11H9zM5 15V4h10',
+  trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
+  restore: 'M3 12a9 9 0 1 0 3-6.7M3 4v5h5',
+  renew: 'M12 7v5l3 2M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18z',
+  saved: 'M12 3c4.4 0 8 1.3 8 3s-3.6 3-8 3-8-1.3-8-3 3.6-3 8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3',
+  empty: 'M4 13l2.5-7h11l2.5 7M4 13v5h16v-5M4 13h5l1 2h4l1-2h5',
+  history: 'M3 12a9 9 0 1 0 3-6.7M3 4v5h5M12 7v5l3 2',
+  tick: 'M5 12.5l4.5 4.5L19 7',
+  tools: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',
+  mail: 'M4 6h16v12H4zM4 7l8 6 8-6',
+  chip: 'M8 8h8v8H8zM10 3v3M14 3v3M10 18v3M14 18v3M3 10h3M3 14h3M18 10h3M18 14h3',
+  refresh: 'M20 11a8 8 0 0 0-14.3-4.9L4 8M4 4v4h4M4 13a8 8 0 0 0 14.3 4.9L20 16M20 20v-4h-4',
+  chev: 'M6 9l6 6 6-6',
+  updown: 'M8 9.5l4-4 4 4M8 14.5l4 4 4-4',
+  back: 'M15 5l-7 7 7 7',
+  minus: 'M5 12h14',
+  swap: 'M4 8h13M14 5l3 3-3 3M20 16H7M10 13l-3 3 3 3',
+};
+const ACT_ICON = { 'change-proxy': 'swap', open: 'open', 'open-hidden': 'open-hidden', close: 'close_p', login: 'login', verify: 'verify', export: 'export', check: 'check', report: 'report', score: 'score', 'link-email': 'link', link: 'link', unlink: 'unlink', rename: 'rename', delete: 'trash', remove: 'trash', create: 'plus', restore: 'restore', recreate: 'restore', renew: 'renew' };
+const icon = (name, cls = '') => (ICONS[name] ? `<svg class="ico ${cls}" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${ICONS[name]}"/></svg>` : '');
+/** Loading placeholder: grey lines, the words only for screen readers. */
+const skeleton = (label, lines = 3, cls = '') => `<div class="skeleton ${cls}" role="status"><span class="sr-only">${esc(label)}</span>${'<span class="sk-line"></span>'.repeat(lines)}</div>`;
+
+/** A small (i) that opens its explanation: for what a tooltip alone would keep from a keyboard. text: HTML. */
+const info = (key, text, label = 'Giải thích') => `<details class="more info" data-k="${esc(key)}"><summary aria-label="${esc(label)}" title="${esc(label)}">${icon('info')}</summary><div class="more-body">${text}</div></details>`;
+
+/** Redraw a box without closing what the reader had opened in it. */
+function setHtml(box, html) {
+  const open = new Set($$('details[data-k][open]', box).map((d) => d.dataset.k));
+  const focused = box.contains(document.activeElement) ? document.activeElement.closest('details[data-k]')?.dataset.k : null;
+  box.innerHTML = html;
+  for (const d of $$('details[data-k]', box)) {
+    if (open.has(d.dataset.k)) d.open = true;
+    if (focused === d.dataset.k) $('summary', d).focus({ preventScroll: true });
+  }
 }
 
 // ---- time ----------------------------------------------------------------------
@@ -102,16 +173,59 @@ function duration(a, b) {
 
 // ---- server --------------------------------------------------------------------
 
-async function api(path, body) {
+// The server was restarted: it holds a new token. The page reads it from its own page again and goes on; the person
+// is never told about it (owner 2026-12-04, «Còn xấu · Lỗi»). Only when that fails: one short sentence and a button.
+const LOST = 'Mất kết nối: tải lại trang';
+let tokenRead = null;
+function freshToken() {
+  tokenRead ??= (async () => {
+    try {
+      const page = await (await fetch('/', { cache: 'no-store', signal: AbortSignal.timeout(10_000) })).text();
+      const found = /<meta name="ui-token" content="([0-9a-f]+)"/.exec(page)?.[1];
+      if (!found) return false;
+      TOKEN = found;
+      return true;
+    } catch {
+      return false;
+    }
+  })().finally(() => (tokenRead = null));
+  return tokenRead;
+}
+function lostConnection() {
+  const host = $('dialog[open]') ?? document.body; // an open dialog covers the page
+  if ($('.lost', host)) return;
+  const bar = document.createElement('div');
+  bar.className = 'lost';
+  bar.setAttribute('role', 'alert');
+  bar.innerHTML = `<span>${LOST}</span><button class="btn btn-sm" type="button">Tải lại</button>`;
+  $('button', bar).addEventListener('click', () => location.reload());
+  host.append(bar);
+}
+
+/** timeout (ms): give up and throw, so a read that never answers cannot leave a cell "loading" for good. */
+async function api(path, body, { timeout = 0, again = true } = {}) {
   const opts = { headers: { 'X-UI-Token': TOKEN } };
   if (body !== undefined) {
     opts.method = 'POST';
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
   }
-  const res = await fetch(path, opts);
+  if (timeout) opts.signal = AbortSignal.timeout(timeout);
+  let res;
+  try {
+    res = await fetch(path, opts);
+  } catch (err) {
+    if (err?.name === 'TimeoutError') throw new Error('Máy chủ không trả lời');
+    throw err;
+  }
+  // Refused for the token before anything was done: safe to ask once more with the new one.
+  if (res.status === 401) {
+    if (again && (await freshToken())) return api(path, body, { timeout, again: false });
+    lostConnection();
+    throw Object.assign(new Error(LOST), { status: 401, data: {} });
+  }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status, data });
   return data;
 }
 
@@ -122,6 +236,8 @@ async function act(name, body) {
     if (job.lane === 'long') {
       S.follow = false;
       S.viewJob = job.id;
+      S.trayOpen = true;
+      S.trayPickedAt = Date.now();
     }
     renderActivity();
     renderLog(true);
@@ -133,33 +249,56 @@ async function act(name, body) {
   }
 }
 
+// A job that is over, whatever way it ended ("interrupted": the server went away under it).
+const ENDED = ['done', 'failed', 'cancelled', 'interrupted'];
+/** After a (re)connect the page holds a new job list: every job it was following is over, or gone from the list (the
+ *  server died before it wrote it down). Over: end it once. Gone: stop following and read the lists again. */
+function settleFollowed() {
+  const gone = (id) => !S.jobs.has(id);
+  const ids = [SET.delJob, ...S.batches.keys(), ...TRASHES.keys()].filter(Boolean);
+  for (const id of new Set(ids)) {
+    const job = S.jobs.get(id);
+    if (job && ENDED.includes(job.status)) onJobEnded(job);
+    else if (gone(id)) {
+      if (SET.delJob === id) { SET.delJob = null; PXB.at = 0; loadProxyBook().then(redrawProxies); }
+      if (S.batches.delete(id)) { loadProxyBook(); renderRows(); }
+      if (TRASHES.delete(id)) { renderRows(); scheduleVault(300); }
+    }
+  }
+}
 function connect() {
   const es = new EventSource(`/api/events?token=${encodeURIComponent(TOKEN)}`);
   es.addEventListener('hello', (e) => {
     const d = JSON.parse(e.data);
     S.snap = d.snapshot;
-    S.jobs = new Map(d.jobs.map((j) => [j.id, j]));
+    S.jobs = new Map(d.jobs.map((j) => [j.id, { ...j, title: jobTitle(j.title) }]));
     S.sites = d.sites;
     S.config = d.config;
     S.connected = true;
     S.lastTableKey = '';
     renderAll();
+    loadVault();
+    settleFollowed();
   });
   es.addEventListener('snapshot', (e) => {
     S.snap = JSON.parse(e.data);
     S.connected = true;
-    for (const id of [...S.selected]) if (!S.snap.profiles.some((p) => p.id === id)) S.selected.delete(id);
     renderHeader();
     renderStats();
-    renderProfiles();
+    renderRows();
+    refreshProxyBook();
+    // A profile appeared, went away or changed its email: the vault (recycle bin, saved data) is behind.
+    if (vaultKey() !== S.vaultKey) scheduleVault(1200);
   });
   es.addEventListener('job', (e) => {
     const job = JSON.parse(e.data);
     const prev = S.jobs.get(job.id);
     upsertJob(job);
-    if (prev?.status !== job.status && ['done', 'failed', 'cancelled'].includes(job.status)) onJobEnded(job);
+    if (prev?.status !== job.status && ENDED.includes(job.status)) onJobEnded(job);
     renderActivity();
     renderStats();
+    if (S.progressJob) renderProgress(); // the run shown, or a "Thử lại" of one of its rows
+    if (job.kind === 'probe') onAddJob(job);
     if (S.tab === 'history') renderHistory();
   });
   es.addEventListener('log', (e) => {
@@ -172,33 +311,137 @@ function connect() {
   });
   // Server-side changes to saved data (cookie refresh, purge of a removed email).
   es.addEventListener('vault-changed', () => {
-    S.vaultStale = true;
     S.bundlesStale = true;
-    if (S.tab === 'vault') loadVault();
+    scheduleVault(500);
     if (S.tab === 'bundles') loadBundles();
   });
   es.onerror = () => {
     S.connected = false;
     renderHeader();
+    // A refused stream (the old token) is closed for good by the browser: open a new one with a fresh token. A server
+    // that is down keeps the stream retrying by itself.
+    if (es.readyState === EventSource.CLOSED) setTimeout(() => freshToken().then(connect), 1500);
   };
 }
 
 function upsertJob(job) {
-  S.jobs.set(job.id, { ...(S.jobs.get(job.id) ?? {}), ...job });
+  const next = { ...(S.jobs.get(job.id) ?? {}), ...job };
+  next.title = jobTitle(next.title);
+  S.jobs.set(job.id, next);
 }
+
+/** Watch an "Đổi proxy…" of many rows: they stay ticked until the job says what became of each. */
+function followBatch(job, rows) {
+  S.batches.set(job.id, new Map(rows.map((r) => [r.p.id, r.key])));
+  for (const r of rows) S.moveErr.delete(r.key);
+  upsertJob(job);
+  renderActivity();
+  renderRows();
+  toast(`Bắt đầu: ${job.title}`);
+  const now = S.jobs.get(job.id);
+  if (now && !['queued', 'running'].includes(now.status)) endBatch(now);
+}
+/** Done rows are unticked; the others stay ticked with their reason; an unknown one waits for a read. */
+function endBatch(job) {
+  const keys = S.batches.get(job.id);
+  S.batches.delete(job.id);
+  let bad = 0;
+  for (const it of job.items ?? []) {
+    const key = keys.get(it.key);
+    if (!key) continue;
+    if (it.status === 'done') {
+      S.selected.delete(key);
+      continue;
+    }
+    bad++;
+    if (it.status === 'unknown') markUnsure(it.key, 'proxy');
+    S.moveErr.set(key, it.status === 'unknown' ? UNSURE : it.detail || (it.info?.retry ? 'Chưa đổi · thử lại' : 'Chưa đổi proxy'));
+  }
+  if (job.lane !== 'long' && job.status !== 'failed') toast(bad ? `${bad} profile chưa đổi` : 'Đã đổi proxy', bad ? 'bad' : '');
+  loadProxyBook();
+  renderRows();
+}
+
+/** The Delete box (new server): rows stay ticked until the job says what became of each. Job id -> Map(profile id -> row key). */
+const TRASHES = new Map();
+function followTrash(job, ps) {
+  TRASHES.set(job.id, new Map(ps.map((p) => [p.id, `p:${p.id}`])));
+  for (const p of ps) S.moveErr.delete(`p:${p.id}`);
+  renderRows();
+  const now = S.jobs.get(job.id);
+  if (now && !['queued', 'running'].includes(now.status)) endTrash(now);
+}
+/** Deleted rows are unticked (the server already took them off the list); the others stay ticked with their reason. */
+function endTrash(job) {
+  const keys = TRASHES.get(job.id);
+  TRASHES.delete(job.id);
+  if (!keys) return;
+  for (const it of job.items ?? []) {
+    const key = keys.get(it.key);
+    if (!key) continue;
+    if (it.status === 'done') {
+      S.selected.delete(key);
+      S.moveErr.delete(key);
+    } else S.moveErr.set(key, it.status === 'unknown' ? UNSURE : it.detail || 'Chưa xóa được');
+  }
+  renderRows();
+}
+
+// titles start (pure: src/ui/dashboard-sort.test.js runs this block on its own)
+/** Job titles stored before 2026-12-03 named the profile raw ("Mở #886 TEST-auto-…") and used old words:
+ *  shown in today's wording ("Mở profile #886"). New titles pass through unchanged. */
+const OLD_TITLES = [
+  [/^Mở #(\d+) .*$/, 'Mở profile #$1'],
+  [/^Đóng #(\d+) .*$/, 'Đóng profile #$1'],
+  [/^Chạy login (\S+) · #(\d+) .*$/, 'Đăng nhập lại profile #$2 · $1'],
+  [/^Chạy login (\S+) · (\d+ profile)$/, 'Đăng nhập lại $2 · $1'],
+  [/^Kiểm đăng nhập (\S+) · #(\d+) .*$/, 'Kiểm tra đăng nhập profile #$2 · $1'],
+  [/^Kiểm đăng nhập (\S+) · (\d+ profile)$/, 'Kiểm tra đăng nhập $2 · $1'],
+  [/^Xuất dữ liệu · #(\d+) .*$/, 'Xuất dữ liệu profile #$1'],
+  [/^Xuất dữ liệu · (\d+ profile)$/, 'Xuất dữ liệu $1'],
+  [/^Đối chiếu · #(\d+) .*$/, 'So với bản gốc profile #$1'],
+  [/^Đối chiếu · (\d+ profile)$/, 'So với bản gốc $1'],
+  [/^Lưu dữ liệu rồi xóa · #(\d+) .*$/, 'Xóa profile #$1 (lưu dữ liệu trước)'],
+  [/^Lưu dữ liệu rồi xóa · (\d+ profile)$/, 'Xóa $1 (lưu dữ liệu trước)'],
+  [/^Xóa · #(\d+) .*$/, 'Xóa profile #$1'],
+  [/^Xóa · (\d+ profile)$/, 'Xóa $1'],
+  [/^Lưu dữ liệu lần đầu · #(\d+) .*$/, 'Lưu dữ liệu lần đầu profile #$1'],
+  [/^Gắn (\S+) ↔ #(\d+) .*$/, 'Gắn $1 với profile #$2'],
+  [/^Khôi phục( \(tạo mới\))? #(\d+) .*$/, 'Khôi phục$1 profile #$2'],
+  [/^Nạp (\d+ bản dữ liệu) thành profile mới(.*)$/, 'Tạo profile từ $1$2'],
+];
+function jobTitle(title) {
+  const t = String(title ?? '');
+  for (const [re, to] of OLD_TITLES) if (re.test(t)) return t.replace(re, to);
+  return t;
+}
+// titles end
 
 function onJobEnded(job) {
   if (['export', 'retire', 'import', 'restore', 'delete', 'link', 'create', 'remove-email'].includes(job.kind)) {
     S.bundlesStale = true;
     if (S.tab === 'bundles') loadBundles();
   }
-  if (['retire', 'restore', 'delete', 'fidelity', 'renew', 'import', 'export', 'link', 'create', 'remove-email'].includes(job.kind)) {
-    S.vaultStale = true;
-    // the profile list refresh that follows these jobs takes a few seconds
-    if (S.tab === 'vault') setTimeout(loadVault, 4000);
+  // Countries just measured: the create dialog and Cấu hình read them again.
+  if (job.kind === 'probe') {
+    PXC.at = 0;
+    PXB.at = 0;
+    if (isScreen('settings') && SET.section === 'config') loadConfig();
+    if (isScreen('settings') && SET.section === 'proxy') loadProxyBook().then(() => isScreen('settings') && SET.section === 'proxy' && keepFocus(document.activeElement?.id ? `#${document.activeElement.id}` : null));
   }
+  if (['create', 'import', 'restore', 'change-proxy'].includes(job.kind)) PXB.at = 0; // a profile is on another proxy now
+  if (job.kind === 'delete-proxy') endProxyDelete(job);
+  if (S.batches.has(job.id)) endBatch(job);
+  if (TRASHES.has(job.id)) endTrash(job);
+  // the profile list refresh that follows these jobs takes a few seconds
+  // A delete took each profile off the list as it went (monitor.forget): nothing to wait for.
+  if (['delete', 'retire'].includes(job.kind)) scheduleVault(300);
+  else if (!['open', 'close'].includes(job.kind)) scheduleVault(3500);
+  if (['create', 'import', 'restore', 'delete', 'retire', 'fidelity'].includes(job.kind) && S.tab === 'quality') loadQuality();
   const bad = (job.items ?? []).filter((it) => ['error', 'logged-out', 'login-failed', 'mismatch', 'gate-failed'].includes(it.status)).length;
-  if (job.status === 'failed') toast(`${job.title}: ${job.error ?? 'lỗi'}`, 'bad');
+  if (job.kind === 'delete-proxy') return; // its one message is said by endProxyDelete
+  if (job.status === 'interrupted') toast(`${job.title}: bị ngắt`, 'bad');
+  else if (job.status === 'failed') toast(`${job.title}: ${job.error ?? 'lỗi'}`, 'bad');
   else if (job.lane === 'long') toast(`${job.title}: xong${bad ? ` · ${bad} cần chú ý` : ''}`, bad ? 'bad' : '');
 }
 
@@ -225,35 +468,25 @@ function viewedJob() {
   );
 }
 
-function filtered() {
-  if (!S.snap) return [];
-  const q = S.q.trim().toLowerCase();
-  return S.snap.profiles.filter((p) => {
-    if (S.group && p.groupId !== S.group) return false;
-    if (q && ![p.name, p.no, p.id, p.remark, p.groupName, p.email, p.ip, p.country].some((v) => String(v ?? '').toLowerCase().includes(q))) return false;
-    if (S.filter === 'open' && !isOpen(p.id)) return false;
-    if (S.filter === 'attention' && !Object.values(p.login ?? {}).some((r) => ATTENTION.has(r.status))) return false;
-    if (S.filter === 'unchecked' && Object.keys(p.login ?? {}).length) return false;
-    return true;
-  });
-}
-
 // ---- render: header, stats -------------------------------------------------------
 
 function renderHeader() {
   const el = $('#api-status');
-  if (!S.connected) {
-    el.innerHTML = '<span class="dot bad"></span><span class="err">Mất kết nối với dashboard: chạy lại server rồi tải lại trang.</span>';
-    return;
-  }
+  const draw = (html) => {
+    if (el.dataset.html === html) return;
+    el.dataset.html = html;
+    setHtml(el, html);
+  };
+  // A top-bar status: dot, name, port; an error opens below it (details), never widens the bar.
+  if (!S.connected) return draw(`<span class="dot bad" aria-hidden="true"></span>${more('conn', '<span class="err">Mất kết nối</span>', 'Chạy lại server rồi tải lại trang.', 'pop')}`);
   const a = S.snap?.api;
-  if (!a || a.up === null) {
-    el.innerHTML = '<span class="dot"></span><span>Đang kết nối AdsPower…</span>';
-    return;
-  }
+  if (!a || a.up === null) return draw('<span class="dot" aria-hidden="true"></span><span class="lbl">Đang kết nối…</span>');
   const tone = a.up && !a.error ? 'good' : a.up ? 'warn' : 'bad';
-  const label = a.up ? `AdsPower API · cổng ${esc(a.port)}` : `AdsPower API không trả lời · cổng ${esc(a.port)}`;
-  el.innerHTML = `<span class="dot ${tone}"></span><span>${label}</span><span class="muted">· cập nhật ${timeTag(a.checkedAt)}</span>${a.error ? `<span class="err">· ${esc(a.error)}</span>` : ''}`;
+  const name = `<span class="lbl">AdsPower</span><span class="num port">${esc(a.port)}</span>`;
+  const state = `<span class="sr-only">${a.up ? 'đang trả lời' : 'không trả lời'}</span>`;
+  draw(`<span class="dot ${tone}" aria-hidden="true" title="AdsPower Local API, cổng ${esc(a.port)}${a.up ? '' : ': không trả lời'}"></span>${a.error || !a.up
+    ? more('api', `${name}${a.up ? '' : '<span class="err"> không trả lời</span>'}`, esc(a.error || 'Mở AdsPower rồi bấm Làm mới.'), 'pop')
+    : `<span class="api-name" title="AdsPower Local API, cổng ${esc(a.port)}">${name}</span>`}${state}`);
 }
 
 // Plan limit, mirrors planLimitInfo / slotText in vault.js: UI_PROFILE_LIMIT (.env) wins, else the newer
@@ -261,7 +494,7 @@ function renderHeader() {
 // null = the live count is above the number, which proves it wrong: nothing is disabled for slots
 // (AdsPower decides, the job reports its refusal) and the owner is asked to fix the number.
 const WRONG_LIMIT_TEXT = 'hạn mức đang đặt nhỏ hơn số profile đang có: sửa lại số';
-const LIMIT_SOURCE = { env: 'từ UI_PROFILE_LIMIT trong .env', owner: 'bạn đặt', learned: 'AdsPower báo khi từ chối', default: 'mặc định' };
+const LIMIT_SOURCE = { env: 'khóa bởi cấu hình máy chủ', owner: 'bạn đặt', learned: 'AdsPower báo khi từ chối', default: 'mặc định' };
 function knownLimit(limit, used) {
   return limit == null || used > limit ? null : limit;
 }
@@ -270,43 +503,898 @@ function freeSlots(limit, used) {
   return l == null ? Infinity : l - used;
 }
 
+/** Plan usage in the side bar, the count next to the page title, the attention badge on "Profile". */
 function renderStats() {
   if (!S.snap) return;
   const ps = S.snap.profiles;
-  const open = ps.filter((p) => isOpen(p.id)).length;
-  let good = 0;
-  let attention = 0;
-  let unchecked = 0;
-  for (const p of ps) {
-    const l = latestLogin(p);
-    if (!l) unchecked++;
-    else if (GOOD_LOGIN.has(l.status)) good++;
-    if (Object.values(p.login ?? {}).some((r) => ATTENTION.has(r.status))) attention++;
-  }
-  const jobs = [...S.jobs.values()];
-  const running = jobs.filter((j) => j.status === 'running').length;
-  const queued = jobs.filter((j) => j.status === 'queued').length;
-  const tile = (label, value, sub, tone = '', filter = '') => `
-    <div class="stat ${tone ? `is-${tone}` : ''}">
-      <div class="stat-label">${esc(label)}</div>
-      <div class="stat-value">${esc(value)}</div>
-      <div class="stat-sub">${filter ? `<button class="link-btn" type="button" data-filter-jump="${filter}">${esc(sub)}</button>` : esc(sub)}</div>
-    </div>`;
+  const attention = allRows().filter((r) => shownRow(r) && needsAttention(r)).length;
   const lim = knownLimit(S.config.planLimit, ps.length);
-  const tests = `${ps.filter((p) => p.isTest).length} TEST`;
-  $('#stats').innerHTML = [
-    lim == null
-      ? tile('Profile', `${ps.length}`, `${WRONG_LIMIT_TEXT}${S.config.planLimitStated ? ` (${S.config.planLimitStated})` : ''} · ${tests}`, 'warn')
-      : tile('Profile', `${ps.length}/${lim}`, `${Math.max(0, lim - ps.length)} chỗ trống · ${tests}`, lim - ps.length <= 0 ? 'bad' : ''),
-    tile('Đang mở', open, open ? 'Xem các profile đang mở' : 'Không có profile nào mở', open ? 'good' : '', open ? 'open' : ''),
-    tile('Còn đăng nhập', good, 'theo lần kiểm gần nhất', good ? 'good' : ''),
-    tile('Cần chú ý', attention, attention ? 'Mất đăng nhập hoặc lỗi' : 'Không có', attention ? 'bad' : '', attention ? 'attention' : ''),
-    tile('Chưa kiểm', unchecked, unchecked ? 'Chưa chạy kiểm lần nào' : 'Đã kiểm hết', unchecked ? 'warn' : '', unchecked ? 'unchecked' : ''),
-    tile('Việc', running + queued, running ? `${running} đang chạy, ${queued} đang chờ` : queued ? `${queued} đang chờ` : 'Không có việc nào'),
-  ].join('');
+  const free = lim == null ? null : Math.max(0, lim - ps.length);
+  const tone = lim == null ? 'warn' : free <= 0 ? 'bad' : free <= 3 ? 'warn' : '';
+  // Top bar: "Gói 15/52" and a thin bar, read only (owner 2026-12-03: the limit is edited in Cài đặt).
+  const said = lim == null ? `${ps.length} profile · ${WRONG_LIMIT_TEXT} trong Cài đặt${S.config.planLimitStated ? ` (${S.config.planLimitStated})` : ''}` : `${ps.length}/${lim} profile · ${free} chỗ trống`;
+  const html = `<span class="pl">Gói</span><b class="num plan-value ${tone}">${lim == null ? `${esc(ps.length)}<span class="plan-wrong">/?</span>` : `${esc(ps.length)}/${esc(lim)}`}</b><span class="plan-bar ${tone}"><span></span></span>`;
+  const box = $('#plan');
+  if (box.dataset.html !== html) {
+    box.dataset.html = html;
+    box.innerHTML = html;
+  }
+  box.title = said;
+  box.setAttribute('aria-label', `Hạn mức: ${said}`);
+  const bar = $('.plan-bar span', box);
+  if (bar) bar.style.width = `${lim ? Math.min(100, Math.round((ps.length / lim) * 100)) : 100}%`;
+  const badge = $('#nav-attn');
+  badge.hidden = !attention;
+  badge.textContent = attention || '';
+  badge.title = attention ? `${attention} cần chú ý` : '';
 }
 
-// ---- render: profiles -------------------------------------------------------------
+// ---- rows: one line per account or profile ------------------------------------------
+//
+// The live profile list (S.snap, pushed by the server) and the account vault (S.vault: emails, recycle
+// bin, saved data, proxies; read on demand) are joined here, so one table answers "what is this account,
+// does it work, what can I do with it". Keys: "p:<profile id>" for a listed profile, "acc:<email>" or
+// "unl:<profile id>" for one that is not listed (no profile yet, recycle bin, expired, lost).
+
+const gateBlocked = (x) => Boolean(x?.gate && x.gate.status !== 'pass');
+// Vault row that "Gia hạn" can handle (the same rule the server applies): an account, or a test profile.
+const canRenew = (x) => Boolean(x.email || String(x.profile?.name ?? '').startsWith(S.config.testPrefix));
+
+function allRows() {
+  if (!S.snap) return [];
+  const v = S.vault;
+  const listed = new Set(S.snap.profiles.map((p) => p.id));
+  const rows = S.snap.profiles.map((p) => {
+    const acc = v?.accounts.find((a) => a.status === 'active' && a.profile?.id === p.id) ?? null;
+    const unl = v?.unlinked.find((u) => u.profile.id === p.id) ?? null;
+    const email = p.linked ? p.email : '';
+    // The vault may be a few seconds behind the list: only a row that agrees with it is used.
+    const x = email ? (acc?.email === email ? acc : null) : unl;
+    return { key: `p:${p.id}`, kind: 'active', p, x, email, isTest: p.isTest || Boolean(x?.isTest), score: p.score };
+  });
+  if (!v) return rows;
+  const linkedNow = new Set(rows.map((r) => r.email).filter(Boolean));
+  for (const a of v.accounts) {
+    if (a.status === 'active' || linkedNow.has(a.email) || (a.profile && listed.has(a.profile.id))) continue;
+    rows.push({ key: `acc:${a.email}`, kind: a.status, p: null, x: a, email: a.email, isTest: a.isTest, score: a.score });
+  }
+  for (const u of v.unlinked) {
+    if (u.status === 'active' || listed.has(u.profile.id)) continue;
+    rows.push({ key: `unl:${u.profile.id}`, kind: u.status, p: null, x: u, email: '', isTest: u.isTest, score: u.score });
+  }
+  return rows;
+}
+
+// filter start (pure: src/ui/deleted-filter.test.js runs this block on its own)
+/** In the AdsPower bin, expired or lost: no live profile. Listed only under "Đã xóa" (owner 2026-12-04, «đừng có show
+ *  ở phía dưới như này»); no other filter, count or badge includes them. */
+const isDeleted = (r) => ['stored', 'expired', 'lost'].includes(r.kind);
+const FILTERS = [
+  ['all', 'Tất cả', (r) => !isDeleted(r)],
+  ['open', 'Đang mở', (r) => r.p && isOpen(r.p.id)],
+  ['attention', 'Cần chú ý', (r) => needsAttention(r)],
+  ['unchecked', 'Chưa kiểm tra', (r) => r.p && !Object.keys(r.p.login ?? {}).length],
+  ['noemail', 'Chưa gắn email', (r) => r.p && !r.email],
+  ['noprofile', 'Chưa có profile', (r) => r.kind === 'none'],
+  ['stored', 'Đã xóa', isDeleted],
+];
+/** A live profile that needs a look. Deleted ones that run out are said by the warnings chip. */
+function needsAttention(r) {
+  return Boolean(r.p) && (gateBlocked(r.p) || Object.values(r.p.login ?? {}).some((x) => ATTENTION.has(x.status)));
+}
+/** "Hiện profile TEST-" unticked: no TEST- row at all, live or not (grader 2026-12-04: a running one still showed). */
+const isTestRow = (r) => Boolean(r.isTest) || /^TEST-/i.test(r.p?.name ?? r.x?.profile?.name ?? '');
+const shownRow = (r) => S.showTest || !isTestRow(r);
+// filter end
+
+function filteredRows(filter = S.filter) {
+  const q = S.q.trim().toLowerCase();
+  const test = (FILTERS.find(([id]) => id === filter) ?? FILTERS[0])[2];
+  return allRows().filter((r) => {
+    if (!shownRow(r) || !test(r)) return false;
+    if (S.group && r.p?.groupId !== S.group) return false;
+    if (!q) return true;
+    const p = r.p ?? r.x?.profile ?? {};
+    return [r.email, p.name, p.no, p.id, p.remark, p.groupName, p.ip, p.country || rowProxy(r).country].some((v) => String(v ?? '').toLowerCase().includes(q));
+  });
+}
+
+// ---- sorting the list by a column (headers are buttons; sections and the selection stay) -------------
+// sort start (pure: src/ui/dashboard-sort.test.js runs this block on its own)
+const SORT_KEYS = ['no', 'account', 'proxy', 'score', 'login', 'saved', 'opened'];
+/** Compares two rows by their facts ({ account, proxy, score, login, saved, opened }). A missing value (null) goes last in
+ *  either direction; equal values keep the order they came in (Array.prototype.sort is stable). */
+function compareFacts(a, b, key, dir) {
+  const x = a[key];
+  const y = b[key];
+  if (x == null || y == null) return x == null && y == null ? 0 : x == null ? 1 : -1;
+  const d = typeof x === 'string' ? x.localeCompare(y, 'vi', { sensitivity: 'base', numeric: true }) : x - y;
+  return dir === 'desc' ? -d : d;
+}
+/** Login fact: problems first, then warnings, then fine; inside each, the most recent check first. */
+const LOGIN_RANK = (status) => (['logged-out', 'login-failed', 'error', 'gate-failed'].includes(status) ? 0 : ['ok', 'logged-in'].includes(status) ? 2 : 1);
+const loginFact = (status, at) => (status == null ? null : LOGIN_RANK(status) * 1e13 + (1e13 - (at ?? 0)));
+/** Proxy fact: a proxy problem first, then by country, then by proxy number (#2 before #10); none: null. */
+function proxyFact(country, id, problem = false) {
+  if (!country && id == null) return problem ? '0' : null;
+  return `${problem ? 0 : 1} ${String(country ?? '').toUpperCase() || '~'} ${id ?? ''}`;
+}
+// sort end
+
+// proxy start (pure: src/ui/profile-proxy.test.js runs this block on its own)
+/** Does AdsPower route this profile through a proxy at all? */
+const onProxy = (p) => Boolean(p?.proxy?.host) && p.proxy.soft !== 'no_proxy';
+/** The saved proxy a profile is on: the one whose list names the profile (host, port and user matched by the back
+ *  end), else the only saved one at that host and port. book: the proxy book; vault: used while the book is not read. */
+function savedProxyOf(p, book, vault) {
+  if (!onProxy(p)) return null;
+  const list = book ?? (vault ?? []).map((x) => ({ proxyId: String(x.id), name: '', country: null, host: x.host, port: x.port }));
+  const same = list.filter((x) => String(x.host).toLowerCase() === String(p.proxy.host).toLowerCase() && String(x.port) === String(p.proxy.port));
+  const named = same.find((x) => (x.profiles ?? []).some((u) => u.id === p.id));
+  return named ?? (same.length === 1 ? same[0] : null);
+}
+/** What one table row says about its proxy. A profile with a proxy in AdsPower always has one here, with or without
+ *  an email or a country of its own (owner 2026-12-03: «nó có proxy nhưng lại k thê rhienej»).
+ *  countryOf(id): the saved proxy's country when neither the profile nor the book entry has one. */
+function proxyOfRow(p, kept, book, vault, countryOf = () => null) {
+  const saved = savedProxyOf(p, book, vault);
+  const own = kept && !kept.missing ? kept : null;
+  const id = saved ? String(saved.proxyId) : onProxy(p) ? null : own ? String(own.id) : null;
+  const country = String(p?.country || saved?.country || (id ? countryOf(id) : '') || '').toUpperCase();
+  const name = String(saved?.name ?? '').trim();
+  const proto = (t) => String(t ?? '').trim().toUpperCase();
+  const host = (h) => String(h ?? '').split('@').pop(); // never a login typed into the host field
+  const address = onProxy(p) ? `${proto(p.proxy.type)} ${host(p.proxy.host)}${p.proxy.port ? `:${p.proxy.port}` : ''}`.trim()
+    : own?.host ? `${proto(own.type)} ${host(own.host)}`.trim() : '';
+  // The cell: the protocol in front, then the host, never a saved number (owner 2026-12-04, «pw186.datte.org : thể
+  // hiện như này là được bỏ #», «giao thức thì để ở đằng trước nằm ở giữa 2 dòng ip và host»). A short name the owner
+  // gave a saved proxy stands for the host; a long one stays in the tooltip.
+  const way = proto(onProxy(p) ? p.proxy.type : own?.type ?? saved?.type);
+  const server = host(onProxy(p) ? p.proxy.host : own?.host ?? saved?.host);
+  const short = name && name.length <= 14 && name.split(/\s+/).length <= 2 ? name : '';
+  const label = id ? short || server || `#${id}` : server;
+  // the way out: the IP AdsPower recorded for the profile, else the saved proxy's; none without a proxy
+  const ip = onProxy(p) ? String(p.ip || saved?.exitIp || '') : '';
+  return { has: onProxy(p) || Boolean(own) || Boolean(country), country, ip, id, name, label, address, way };
+}
+// proxy end
+const rowProxy = (r) => proxyOfRow(r.p, r.x?.proxy, typeof PXB === 'undefined' ? null : PXB.proxies, S.vault?.proxies, (id) => (typeof PXC === 'undefined' ? null : PXC.map?.get(id)?.country));
+
+/** What a row is sorted by. */
+function sortFacts(r) {
+  const p = r.p ?? r.x?.profile ?? null;
+  const login = latestLogin(r.p ?? r.x ?? {});
+  const b = r.x?.bundle;
+  const px = rowProxy(r);
+  return {
+    no: Number(rowProfile(r)?.no) || null,
+    account: r.email || p?.name || '',
+    proxy: proxyFact(px.country, px.id ?? (px.label || null), Boolean(proxyProblem(r))),
+    score: r.score ? Number(r.score.score) : null,
+    login: login ? loginFact(login.status, login.at) : null,
+    saved: b ? Date.parse(b.exportedAt) : null,
+    opened: r.p?.lastOpen ?? null,
+  };
+}
+function sortList(list) {
+  if (!S.sort) return list;
+  const facts = new Map(list.map((r) => [r, sortFacts(r)]));
+  return [...list].sort((a, b) => compareFacts(facts.get(a), facts.get(b), S.sort.key, S.sort.dir));
+}
+/** Header state: arrow and aria-sort on the sorted column. */
+function renderSortHeads() {
+  for (const th of $$('.grid.accounts thead th[data-sort-col]')) {
+    const on = S.sort?.key === th.dataset.sortCol;
+    if (on) th.setAttribute('aria-sort', S.sort.dir === 'asc' ? 'ascending' : 'descending');
+    else th.removeAttribute('aria-sort');
+    th.classList.toggle('is-sorted', on);
+    th.classList.toggle('is-desc', on && S.sort.dir === 'desc');
+  }
+}
+
+const SECTIONS = [
+  ['active', 'Đang có profile'],
+  ['none', 'Email chưa có profile'],
+  ['stored', 'Trong thùng rác AdsPower'],
+  ['gone', 'Hết hạn thùng rác hoặc mất profile'],
+];
+const sectionOf = (r) => (['expired', 'lost'].includes(r.kind) ? 'gone' : r.kind);
+
+// ---- cells ---------------------------------------------------------------------------
+// A row shows what is needed to decide or click, at most two lines per cell. Everything else is in a
+// tooltip and in the row's "details" dialog (the name is its button).
+
+
+/** A coloured word with a small icon: a warning that belongs to one cell. tone: bad | warn. text, tip: plain. */
+const flag = (tone, text, tip = '') => `<span class="flag ${tone}"${tip ? ` title="${esc(tip)}"` : ''}>${icon('alert')}${esc(text)}</span>`;
+
+/** What is wrong with an account's mailbox, in a few words, or ''. */
+function mailboxWarning(a) {
+  const m = a?.mailbox;
+  if (!m) return '';
+  if (!m.found) return 'Không có hộp thư';
+  if (m.suspended) return 'Hộp thư bị khóa';
+  const days = m.expiresAt ? Math.floor((m.expiresAt - Date.now()) / 86_400_000) : null;
+  return days != null && days <= 7 ? `Hộp thư còn ${days} ngày` : '';
+}
+
+/** A proxy's protocol as stored, in capitals: a saved "https" or "ssh" proxy is never shown as HTTP. */
+function protoName(type) {
+  const t = String(type ?? '').trim().toLowerCase();
+  return /^[a-z0-9]{1,12}$/.test(t) ? t.toUpperCase() : '';
+}
+
+/** The kind of a saved proxy as a person reads it: one never given out is not named as if it were a choice. */
+const savedKind = (type) => (protoName(type) && isOtherType(type) ? 'Loại không dùng' : protoName(type));
+
+/** The proxy problem of a row, or null: [tone, short text, tip]. */
+function proxyProblem(r) {
+  const vp = r.x?.proxy;
+  if (!S.vault || !vp) return null;
+  if (vp.missing) return ['bad', 'Proxy mất', 'Proxy không còn trong AdsPower'];
+  const where = `${savedKind(vp.type)} ${vp.host}`.trim();
+  if (vp.used > S.vault.proxyLimit) return ['bad', 'Proxy quá giới hạn', `Vượt giới hạn ${vp.used}/${S.vault.proxyLimit} · ${where}`];
+  if (vp.needsChange) return ['warn', 'Proxy cần đổi', `Proxy cần đổi · ${where}`];
+  return null;
+}
+
+// One fact a column, as in AdsPower's own list (owner 2026-12-04, «các cột thể hiện đẹp như này cơ mà»). A profile
+// with no name has an empty Tên: its number says which row it is («k có tên thì k điền»).
+const rowProfile = (r) => r.p ?? r.x?.profile ?? null;
+const rowTitle = (r) => r.email || rowProfile(r)?.name || '';
+/** What a screen reader is told the row is: its name, else "profile 1036". */
+const rowSpoken = (r) => rowTitle(r) || (rowProfile(r)?.no ? `profile ${rowProfile(r).no}` : 'dòng này');
+const nameMark = (tone, text, tip = text) => `<span class="nmark ${tone}" role="img" aria-label="${esc(text)}" title="${esc(tip)}">${icon('alert')}</span>`;
+/** What is not normal about a row, as a small mark next to the name; a row without a live profile says it in words. */
+function stateMarks(r) {
+  const out = [];
+  if (!r.p) out.push(stateNote(r));
+  else if (gateBlocked(r.p)) {
+    const g = r.p.gate;
+    const text = g.status === 'pending' ? 'Chưa kiểm tra xong' : 'Không đạt kiểm tra';
+    const tip = g.status === 'pending' ? 'Kiểm tra sau khi tạo chưa xong: đừng dùng' : `Không đạt kiểm tra sau khi tạo: ${g.fails.join('; ')}`;
+    out.push(`<button type="button" class="nmark bad as-btn" data-row-act="details" data-key="${esc(r.key)}" aria-label="${esc(text)}" title="${esc(tip)}">${icon('alert')}</button>`);
+  } else if (busyOf(r.p.id)) {
+    const busy = busyOf(r.p.id);
+    const text = busy.status === 'queued' ? 'Đang chờ' : 'Đang chạy';
+    out.push(`<span class="nmark info" role="img" aria-label="${text}" title="${esc(busy.title ?? text)}"><span class="spin" aria-hidden="true"></span></span>`);
+  }
+  const mail = mailboxWarning(r.x);
+  if (mail) out.push(nameMark('bad', mail));
+  if (r.x?.nameMismatch) out.push(nameMark('warn', 'Tên khác email'));
+  if (S.moveErr.has(r.key)) out.push(nameMark('bad', S.moveErr.get(r.key)));
+  return out.join('');
+}
+function numberCell(r) {
+  const no = rowProfile(r)?.no;
+  return no ? `<button type="button" class="no" data-row-act="details" data-key="${esc(r.key)}" aria-label="Chi tiết profile ${esc(no)}" title="Xem chi tiết">${esc(no)}</button>` : NIL;
+}
+function groupCell(r) {
+  if (r.p) return groupSlot(r.p);
+  const g = rowProfile(r)?.groupName;
+  return g ? `<span class="cut" title="${esc(g)}">${esc(g)}</span>` : NIL;
+}
+/** Tên: edited in place on a live profile with no email; else it opens the details (Số does too). Narrow screens
+ *  have no Số column: their compact second line carries the number, and a press on the name opens the details. */
+function accountCell(r) {
+  const p = rowProfile(r);
+  const title = rowTitle(r);
+  const edits = canRename(r);
+  const tip = [title, edits ? 'Bấm để sửa tên' : 'Bấm để xem chi tiết', r.email && p?.name && p.name.toLowerCase() !== r.email ? `Tên: ${p.name}` : '', noLinks(r.p?.remark)].filter(Boolean).join('\n');
+  const named = edits ? nameSlot(r.p, tip, r.key) : title ? `<button type="button" class="name" data-row-act="details" data-key="${esc(r.key)}" title="${esc(tip)}">${esc(title)}</button>` : '';
+  const name = title ? named : `${named}<button type="button" class="name name-m" data-row-act="details" data-key="${esc(r.key)}" aria-label="Chi tiết ${esc(rowSpoken(r))}">#${esc(p?.no ?? '')}</button>`;
+  return `<div class="who">
+    <div class="name-line">${name}${r.isTest ? '<span class="tag">TEST</span>' : ''}${stateMarks(r)}</div>
+    <div class="sub m" title="${esc(plainOf(mobileSub(r)))}">${mobileSub(r)}</div>
+  </div>`;
+}
+
+/** What the row's open / close button cannot tell: a failed or unfinished gate (wins), a job, the recycle bin, a lost
+ *  profile. '' for a profile that is simply open or closed (and for an email with none: its button says "Tạo profile").
+ *  asText: no button (the compact line). */
+function stateNote(r, asText = false) {
+  if (!r.p) {
+    const x = r.x;
+    if (r.kind === 'stored') {
+      const d = x.daysLeft ?? 0;
+      const tone = d <= S.vault.warnDays ? 'bad' : d <= 10 ? 'warn' : '';
+      return `<span class="state ${tone}" title="Trong thùng rác AdsPower, khôi phục giữ nguyên fingerprint${x.deletedAt ? `. Xóa ${esc(fullTime(x.deletedAt))}` : ''}">${icon('trash')}<span class="sr-only">Thùng rác, </span>còn ${esc(d.toFixed(d < 1 ? 1 : 0))} ngày</span>${x.bundle ? '' : flag('warn', 'Mất đăng nhập', 'Xóa không lưu dữ liệu: khôi phục mất đăng nhập')}`;
+    }
+    if (r.kind === 'expired') return flag('bad', 'Hết hạn', 'Hết hạn thùng rác');
+    if (r.kind === 'lost') return flag('bad', 'Mất profile', 'Đã xóa, hết hạn thùng rác, không có bản gốc');
+    return '';
+  }
+  const p = r.p;
+  const g = p.gate;
+  if (gateBlocked(p)) {
+    const text = g.status === 'pending' ? 'Chưa kiểm tra xong' : 'Không đạt kiểm tra';
+    const tip = g.status === 'pending' ? 'Kiểm tra sau khi tạo chưa xong: đừng dùng' : `Không đạt kiểm tra sau khi tạo: ${g.fails.join('; ')}`;
+    return asText ? flag('bad', text, tip) : `<button type="button" class="flag bad as-btn" data-row-act="details" data-key="${esc(r.key)}" title="${esc(tip)}">${icon('alert')}${text}</button>`;
+  }
+  const busy = busyOf(p.id);
+  if (busy) return `<span class="state info" title="${esc(busy.title ?? '')}"><span class="spin" aria-hidden="true"></span>${busy.status === 'queued' ? 'Đang chờ' : 'Đang chạy'}</span>`;
+  return '';
+}
+
+/** "Mở lần cuối": day/month hour:minute (with the year when it is another one). */
+function shortDateTime(ms, now = Date.now()) {
+  const d = new Date(ms);
+  const two = (n) => String(n).padStart(2, '0');
+  const year = d.getFullYear() === new Date(now).getFullYear() ? '' : `/${two(d.getFullYear() % 100)}`;
+  return `${two(d.getDate())}/${two(d.getMonth() + 1)}${year} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+function openedCell(r) {
+  const at = r.p?.lastOpen ? r.p.lastOpen * 1000 : null;
+  // Made here and opened only by the tool itself (tool-opens.js): say so instead of the tool's time.
+  if (r.p?.unopened) return '<span class="cell-s muted">Chưa mở</span>';
+  if (!at) return r.p ? nilText('Chưa mở lần nào') : NIL;
+  return `<time class="cell-s num" datetime="${new Date(at).toISOString()}" title="${esc(fullTime(at))}">${esc(shortDateTime(at))}</time>`;
+}
+
+/** Proxy: the protocol in front, centred beside two lines: the exit IP with its country's flag (countryFlag, views.js:
+ *  the one Cài đặt › Proxy uses), then the host (or the saved proxy's short name); without an IP one line, protocol,
+ *  flag and host. A proxy problem colours the host. inline: the copy shown in the sub line. */
+function proxyCell(r, inline = false) {
+  if (r.p?.unsure?.proxy) return unsureMark;
+  const px = rowProxy(r);
+  const vp = r.x?.proxy;
+  const bad = proxyProblem(r);
+  if (!bad && !px.country && !px.label) return inline ? '' : NIL;
+  const title = [px.name && px.name !== px.label ? px.name : '', px.ip, px.address, vp?.test ? 'proxy thử' : ''].filter(Boolean).join(' · ');
+  const label = esc(px.label);
+  const name = bad ? `<span class="flag ${bad[0]}" title="${esc(bad[2])}">${icon('alert')}${inline || !px.label ? esc(bad[1]) : label}</span>${inline || !px.label ? '' : `<span class="sr-only">${esc(bad[1])}</span>`}`
+    : px.label ? `<span class="px-name" title="${esc(title || px.label)}">${label}</span>` : '';
+  const flagged = countryFlag(px.country);
+  const t = title ? ` title="${esc(title)}"` : '';
+  const way = px.way ? `<span class="px-way">${esc(px.way)}</span>` : '';
+  if (inline || !px.ip) return `<span class="cell-s px-one"${t}>${way}${flagged}${name}</span>`;
+  return `<div class="px"${t}>${way}<div class="two px-two"><div class="two-a"><span class="px-ip mono">${esc(px.ip)}</span>${flagged}</div><div class="two-b">${name}</div></div></div>`;
+}
+
+/** A faint dash or a short muted word where a row has no value: never a silent empty cell. */
+const NIL = '<span class="nil"><span aria-hidden="true">—</span><span class="sr-only">không có</span></span>';
+/** Not there yet (not scored, not checked, not saved): the same faint dash, the reason in its tooltip and for a
+ *  screen reader. Repeating the words on every row was noise (review 2026-12-03). */
+const nilText = (text) => `<span class="nil" title="${esc(text)}"><span aria-hidden="true">—</span><span class="sr-only">${esc(text)}</span></span>`;
+/** Two lines in a cell: the value, then a small muted line (usually "2 giờ trước"). */
+const twoLines = (top, bottom, tip = '') => `<div class="two"${tip ? ` title="${esc(tip)}"` : ''}><div class="two-a">${top}</div>${bottom ? `<div class="two-b">${bottom}</div>` : ''}</div>`;
+
+/** Đăng nhập: icon and word of the latest check, its time under it. */
+function loginBrief(login, r) {
+  const entries = Object.entries(login ?? {}).sort((a, b) => b[1].at - a[1].at);
+  if (!entries.length) return r && r.kind === 'none' ? NIL : nilText('Chưa kiểm tra đăng nhập');
+  const [site, x] = entries[0];
+  const [text, tone] = ITEM_STATUS[x.status] ?? [x.status, 'neutral'];
+  const tip = entries.map(([s, y]) => `${s}: ${(ITEM_STATUS[y.status] ?? [y.status])[0]}, ${fullTime(y.at)}${y.detail ? `. ${y.detail}` : ''}`).join('\n');
+  const ic = tone === 'good' ? icon('tick') : tone === 'bad' || tone === 'warn' ? icon('alert') : '<span class="dot" aria-hidden="true"></span>';
+  return twoLines(`<span class="sig ${tone}" aria-label="${esc(`${site}: ${text}`)}">${ic}${esc(text)}</span>`, timeTag(x.at), tip);
+}
+
+/** Đã lưu: icon and time of the saved copy, the fidelity verdict as a small button. */
+function dataBrief(r) {
+  // Saved data comes from the vault, read a few seconds after the list: a placeholder line meanwhile, never a blank.
+  if (!S.vault) return S.vaultError ? NIL : '<span class="sk-line sk-cell" aria-hidden="true"></span><span class="sr-only">Đang đọc</span>';
+  const b = r.x?.bundle;
+  const f = r.x?.fidelity;
+  const [text, tone] = f ? VERDICT[f.verdict] ?? [f.verdict, 'neutral'] : [];
+  const check = f ? `<button type="button" class="verdict ${tone}" data-row-act="report" data-key="${esc(r.key)}" title="Đối chiếu với bản gốc: ${esc(text)}" aria-label="Đối chiếu với bản gốc: ${esc(text)}">${icon(tone === 'good' ? 'tick' : 'report')}</button>` : '';
+  if (!b) {
+    if (r.kind === 'lost') return `${flag('bad', 'Không bản gốc')}${check}`;
+    return `${r.kind === 'none' ? NIL : nilText('Chưa lưu dữ liệu')}${check}`;
+  }
+  const tip = `Dữ liệu đã lưu ${fullTime(Date.parse(b.exportedAt))}: ${b.cookieCount} cookie; ${b.measured ? 'có' : 'thiếu'} fingerprint, ${b.seeds ? 'có' : 'thiếu'} số nhiễu, ${b.cache ? 'có' : 'thiếu'} dữ liệu trình duyệt`;
+  if (unbuildable(b)) return `<div class="saved-line">${twoLines(flag('bad', 'Chưa đo'), timeTag(Date.parse(b.exportedAt)), `${UNBUILDABLE_NOTE} ${tip}`)}${check}</div>`;
+  return `<div class="saved-line">${twoLines(`<span class="sig">${icon('saved')}<span class="num">${esc(b.cookieCount)} cookie</span></span>`, timeTag(Date.parse(b.exportedAt)), tip)}${check}</div>`;
+}
+
+/** Text of a bit of markup, for a title. */
+const plainOf = (html) => String(html).replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+
+/** Phone: one line under the name: an abnormal state, else the most urgent thing about the row, #no, score. */
+function mobileSub(r) {
+  const p = r.p ?? r.x?.profile ?? null;
+  const login = latestLogin(r.p ?? r.x ?? {});
+  const [ltext, ltone] = login ? ITEM_STATUS[login.status] ?? [login.status, 'neutral'] : [];
+  const px = proxyProblem(r);
+  const mail = mailboxWarning(r.x);
+  let urgent = '';
+  if (r.p && gateBlocked(r.p)) urgent = ''; // the state says it
+  else if (login && ATTENTION.has(login.status)) urgent = flag(ltone === 'warn' ? 'warn' : 'bad', ltext);
+  else if (mail) urgent = flag('bad', mail);
+  else if (px) urgent = flag(px[0], px[1]);
+  else if (r.kind === 'expired' && unbuildable(r.x?.bundle)) urgent = flag('bad', 'Chưa đo');
+  return [stateNote(r, true), urgent, p?.no ? `<span class="mono">#${esc(p.no)}</span>` : '', r.score ? `<span class="num">${esc(r.score.score)} điểm</span>` : '']
+    .filter(Boolean).join('<span class="sep" aria-hidden="true">·</span>');
+}
+
+// ---- Ghi chú, edited in place (owner 2026-12-03, «Có thể sửa remark ở đây») ------------------------------------
+// Enter saves into AdsPower, Esc drops. The page only ever holds the masked text; the server (remark.js) puts the
+// hidden values back, and refuses the check's own mark. One editor at a time; it survives a rebuild of the rows.
+const REMARK_MAX = 500; // as src/ui/remark.js
+let RMK = { id: null, base: '', box: null, saving: false };
+
+/** A link is shown as its site only: a share link carries its key in the path. The editor holds the whole text. */
+const noLinks = (text) => String(text ?? '').replace(/(?:https?:\/\/|www\.)([^\s/?#]+)(?:[/?#]\S*)?/gi, (m, host) => (m.replace(/^https?:\/\//i, '').replace(/\/$/, '').toLowerCase() === host.toLowerCase() ? m : `${host}…`));
+function remarkButton(p) {
+  if (p.unsure?.remark) return unsureMark;
+  const text = noLinks(p.remark).trim();
+  if (p.remarkLocked) return `<span class="rmk locked" title="${esc(`Ghi chú đang khóa\n${text}`)}">${esc(text)}</span>`;
+  if (!text) return `<button type="button" class="rmk rmk-none" data-rmk="${esc(p.id)}" title="Thêm ghi chú"><span aria-hidden="true">—</span><span class="sr-only">Thêm ghi chú #${esc(p.no)}</span></button>`;
+  return `<button type="button" class="rmk" data-rmk="${esc(p.id)}" title="${esc(`${text}\nBấm để sửa`)}" aria-label="${esc(`Sửa ghi chú #${p.no}: ${text}`)}"><span class="rmk-text">${esc(text)}</span></button>`;
+}
+const remarkSlot = (p) => `<div class="rmk-slot" data-rmk-slot="${esc(p.id)}">${remarkButton(p)}</div>`;
+const remarkScope = () => ($('#dlg').open ? $('#dlg') : $('#rows'));
+const remarkInput = () => RMK.box?.querySelector('textarea') ?? null;
+const remarkChanged = () => Boolean(RMK.id) && remarkInput().value !== RMK.base;
+
+function sizeRemark(input) {
+  input.rows = Math.min(8, Math.max(2, input.value.split('\n').length));
+}
+
+/** Put the open editor into its place again (after the rows were rebuilt). */
+function mountRemark(focus) {
+  if (!RMK.id) return;
+  const slot = $(`[data-rmk-slot="${CSS.escape(RMK.id)}"]`, remarkScope());
+  if (!slot) return; // filtered away: the text stays until the row is back
+  if (RMK.box.parentElement !== slot) slot.append(RMK.box);
+  slot.classList.add('editing');
+  if (focus) remarkInput().focus({ preventScroll: true });
+}
+
+function closeRemark({ focus = false } = {}) {
+  const { id, box } = RMK;
+  if (!id) return;
+  RMK = { id: null, base: '', box: null, saving: false };
+  box.parentElement?.classList.remove('editing');
+  box.remove();
+  if (focus) $(`[data-rmk="${CSS.escape(id)}"]`, remarkScope())?.focus({ preventScroll: true });
+}
+
+function openRemark(id) {
+  const p = byId(id);
+  if (!p || p.remarkLocked) return;
+  if (RMK.id === id) return mountRemark(true);
+  // Never drop typed text silently: the editor on screen asks for Enter or Esc first.
+  if (remarkChanged() && RMK.box.isConnected) return mountRemark(true);
+  if (cellChanged() && CELL.box.isConnected) return mountCell(true);
+  closeCell();
+  closeRemark();
+  const box = document.createElement('div');
+  box.className = 'rmk-ed';
+  box.innerHTML = `<textarea class="input textarea rmk-in" maxlength="${REMARK_MAX}" spellcheck="false" aria-label="Ghi chú #${esc(p.no)}"></textarea><div class="rmk-foot"><span class="rmk-msg" role="alert"></span><span class="rmk-hint">Enter lưu · Esc bỏ</span></div>`;
+  RMK = { id, base: p.remark ?? '', box, saving: false };
+  const input = remarkInput();
+  input.value = RMK.base;
+  sizeRemark(input);
+  input.oninput = () => {
+    sizeRemark(input);
+    $('.rmk-msg', box).textContent = '';
+  };
+  input.onkeydown = (e) => {
+    if (e.isComposing) return; // a Vietnamese input method ends its word with Enter / Esc
+    if (e.key === 'Escape') {
+      e.preventDefault(); // also keeps a dialog around the editor open
+      e.stopPropagation();
+      closeRemark({ focus: true });
+    } else if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      saveRemark();
+    }
+  };
+  // Leaving an untouched editor closes it; changed text waits for Enter or Esc.
+  input.onblur = () => setTimeout(() => {
+    if (RMK.box === box && box.isConnected && !box.contains(document.activeElement) && !RMK.saving && !remarkChanged()) closeRemark();
+  }, 0);
+  mountRemark(true);
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+
+async function saveRemark() {
+  const { id, base, box, saving } = RMK;
+  if (!id || saving) return;
+  const input = remarkInput();
+  const msg = $('.rmk-msg', box);
+  if (input.value === base) return closeRemark({ focus: true });
+  RMK.saving = true;
+  input.readOnly = true;
+  msg.textContent = 'Đang lưu…';
+  try {
+    const { remark } = await api('/api/profiles/remark', { profileId: id, remark: input.value, base }, { timeout: 60_000 });
+    const p = byId(id);
+    if (p) p.remark = remark;
+    const here = RMK.box === box;
+    if (here) closeRemark();
+    renderRows();
+    if (p) $$(`[data-rmk-slot="${CSS.escape(id)}"]`).filter((s) => !s.querySelector('.rmk-ed')).forEach((s) => (s.innerHTML = remarkButton(p)));
+    if (here) $(`[data-rmk="${CSS.escape(id)}"]`, remarkScope())?.focus({ preventScroll: true });
+  } catch (err) {
+    if (unknownResult(err)) {
+      markUnsure(id, 'remark');
+      if (RMK.box === box) closeRemark();
+      toast(UNSURE, 'bad');
+      renderRows();
+      const p = byId(id);
+      if (p) $$(`[data-rmk-slot="${CSS.escape(id)}"]`).forEach((s) => (s.innerHTML = remarkButton(p)));
+      return;
+    }
+    if (RMK.box !== box) return toast(err.message, 'bad');
+    RMK.saving = false;
+    input.readOnly = false;
+    msg.textContent = err.message;
+    mountRemark(true);
+  }
+}
+
+// Closing a dialog drops what was typed in it.
+$('#dlg').addEventListener('close', () => {
+  if (RMK.box && $('#dlg').contains(RMK.box)) closeRemark();
+  if (CELL.box && $('#dlg').contains(CELL.box)) closeCell();
+});
+
+// ---- Tên and Nhóm, edited in place (owner 2026-12-04, «cho phép đổi tên, sửa lại nhóm») -------------------------
+// Same manners as Ghi chú: the editor floats over its cell (no column moves), Enter saves into AdsPower, Esc drops,
+// and the server (profile-edit.js) checks again. Nhóm also moves every ticked profile from the bar at the bottom.
+const NAME_MAX = 100; // as src/ui/profile-edit.js
+const GROUP_MAX = 50; // as src/ui/group-name.js
+const noCell = () => ({ key: '', kind: '', id: '', base: '', box: null, saving: false, at: -1 });
+let CELL = noCell();
+
+/** A linked profile is named after its email, which is what the row shows: its name is not edited here. */
+const canRename = (r) => Boolean(r.p) && !r.email;
+// A write whose result nobody knows (profile-access.js): a waiting mark stands where the value was, until a read.
+const UNSURE = 'Chưa rõ: Làm mới';
+const unsureMark = `<span class="unsure" role="img" aria-label="${UNSURE}" title="${UNSURE}"><span class="spin" aria-hidden="true"></span></span>`;
+/** No answer (the server down or too slow) or the server saying it cannot tell. */
+const unknownResult = (err) => !err.status || err.status === 504;
+function markUnsure(id, field) {
+  const p = byId(id);
+  if (p) p.unsure = { ...p.unsure, [field]: true };
+}
+function nameSlot(p, tip = `${p.name}\nBấm để sửa tên`, key = '') {
+  if (p.unsure?.name) return `<div class="ed-slot nm-slot" data-ed-slot="name:${esc(p.id)}">${unsureMark}</div>`;
+  const data = `data-cell="name:${esc(p.id)}" data-key="${esc(key)}"`;
+  const button = p.name ? `<button type="button" class="name" ${data} title="${esc(tip)}" aria-label="Sửa tên #${esc(p.no)}: ${esc(p.name)}">${esc(p.name)}</button>`
+    : `<button type="button" class="name-blank" ${data} title="Đặt tên" aria-label="Đặt tên #${esc(p.no)}"></button>`;
+  return `<div class="ed-slot nm-slot${p.name ? '' : ' nm-none'}" data-ed-slot="name:${esc(p.id)}">${button}</div>`;
+}
+function groupSlot(p) {
+  if (p.unsure?.group) return `<div class="ed-slot" data-ed-slot="group:${esc(p.id)}">${unsureMark}</div>`;
+  const g = p.groupName;
+  const button = g ? `<button type="button" class="rmk gcell" data-cell="group:${esc(p.id)}" title="${esc(`${g}\nBấm để đổi nhóm`)}" aria-label="${esc(`Đổi nhóm #${p.no}: ${g}`)}"><span class="cut">${esc(g)}</span></button>`
+    : `<button type="button" class="rmk rmk-none" data-cell="group:${esc(p.id)}" title="Chọn nhóm"><span aria-hidden="true">—</span><span class="sr-only">Chọn nhóm #${esc(p.no)}</span></button>`;
+  return `<div class="ed-slot" data-ed-slot="group:${esc(p.id)}">${button}</div>`;
+}
+
+const cellInput = () => CELL.box?.querySelector('input') ?? null;
+const cellChanged = () => Boolean(CELL.key) && (CELL.kind === 'name' ? cellInput().value !== CELL.base : cellInput().value.trim() !== '');
+
+/** Put the open editor into its place again (after the rows or the bar were rebuilt). */
+function mountCell(focus) {
+  if (!CELL.key) return;
+  const slot = $(`[data-ed-slot="${CSS.escape(CELL.key)}"]`, CELL.kind === 'bulk' ? $('#bulk') : remarkScope());
+  if (!slot) return; // filtered away: the text stays until the row is back
+  if (CELL.box.parentElement !== slot) slot.append(CELL.box);
+  slot.classList.add('editing');
+  if (focus) cellInput().focus({ preventScroll: true });
+}
+
+function closeCell({ focus = false } = {}) {
+  const { key, box } = CELL;
+  if (!key) return;
+  CELL = noCell();
+  box.parentElement?.classList.remove('editing');
+  box.remove();
+  if (focus) $(`[data-cell="${CSS.escape(key)}"], [data-ed-slot="${CSS.escape(key)}"] button`)?.focus({ preventScroll: true });
+}
+
+/** @param {string} key "name:<id>", "group:<id>" or "bulk:" (every ticked profile) */
+function openCell(key) {
+  const [kind, id] = key.split(':');
+  const p = id ? byId(id) : null;
+  if (id && !p) return;
+  if (CELL.key === key) return kind === 'bulk' ? closeCell() : mountCell(true);
+  // Never drop typed text silently: the editor on screen asks for Enter or Esc first.
+  if (remarkChanged() && RMK.box.isConnected) return mountRemark(true);
+  if (cellChanged() && CELL.box.isConnected) return mountCell(true);
+  closeRemark();
+  closeCell();
+  const box = document.createElement('div');
+  box.className = `rmk-ed cell-ed ${kind === 'name' ? 'nm-ed' : 'gp-ed'}`;
+  const field = kind === 'name'
+    ? `<input class="input" maxlength="${NAME_MAX}" spellcheck="false" autocomplete="off" aria-label="Tên #${esc(p.no)}">`
+    : `<input class="input" maxlength="${GROUP_MAX}" spellcheck="false" autocomplete="off" placeholder="Chọn hoặc gõ tên mới" aria-label="Nhóm"><div class="gp-list" role="listbox" aria-label="Nhóm"></div>`;
+  box.innerHTML = `${field}<div class="rmk-foot"><span class="rmk-msg" role="alert"></span><span class="rmk-hint">${kind === 'name' ? 'Enter lưu · Esc bỏ' : 'Esc bỏ'}</span></div>`;
+  CELL = { key, kind, id: id ?? '', base: kind === 'name' ? p.name : p?.groupId ?? '', box, saving: false, at: -1 };
+  const input = cellInput();
+  if (kind === 'name') input.value = CELL.base;
+  input.oninput = () => {
+    $('.rmk-msg', box).textContent = '';
+    if (kind !== 'name') drawGroups();
+  };
+  input.onkeydown = (e) => {
+    if (e.isComposing) return; // a Vietnamese input method ends its word with Enter / Esc
+    if (e.key === 'Escape') {
+      e.preventDefault(); // also keeps a dialog around the editor open
+      e.stopPropagation();
+      closeCell({ focus: true });
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (kind === 'name') saveName();
+      else if (CELL.at < 0) closeCell({ focus: true });
+      else pickGroup(groupOptionsNow()[CELL.at]);
+    } else if (kind !== 'name' && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault();
+      const n = groupOptionsNow().length;
+      CELL.at = CELL.at < 0 ? (e.key === 'ArrowDown' ? 0 : n - 1) : (CELL.at + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
+      drawGroups(true);
+    }
+  };
+  // Leaving an untouched editor closes it; typed text waits for Enter or Esc.
+  box.addEventListener('focusout', () => setTimeout(() => {
+    if (CELL.box === box && box.isConnected && !box.contains(document.activeElement) && !CELL.saving && !cellChanged()) closeCell();
+  }, 0));
+  const list = $('.gp-list', box);
+  if (list) {
+    list.onmousedown = (e) => e.preventDefault(); // the focus stays in the field
+    list.onclick = (e) => {
+      const hit = e.target.closest('[data-gp]');
+      e.stopPropagation();
+      if (hit) pickGroup(groupOptionsNow()[Number(hit.dataset.gp)]);
+    };
+  }
+  mountCell(true);
+  if (kind === 'name') input.select();
+  else drawGroups();
+  box.scrollIntoView({ block: 'nearest' });
+}
+
+/** The options of the create dialog's Nhóm list (views.js), for the text typed here. */
+const groupOptionsNow = () => groupMatches(cellInput().value, S.snap?.groups);
+
+function drawGroups(moved = false) {
+  const text = cellInput().value.trim().toLowerCase();
+  const options = groupOptionsNow();
+  // Enter takes the group typed in full, else the new one; with nothing typed it takes nothing.
+  if (!moved) CELL.at = !text ? -1 : Math.max(options.findIndex((g) => g.name.toLowerCase() === text), options.findIndex((g) => g.isNew));
+  const list = $('.gp-list', CELL.box);
+  list.innerHTML = options.map((g, i) => `<button type="button" class="gp-item${i === CELL.at ? ' at' : ''}${groupOptionClass(g)}" role="option" aria-selected="${i === CELL.at}" ${g.id && g.id === CELL.base ? 'aria-current="true"' : ''} data-gp="${i}" title="${esc(g.name)}">${groupOptionHtml(g)}</button>`).join('');
+  $('.at', list)?.scrollIntoView({ block: 'nearest' });
+}
+
+const groupBody = (g) => (g.isNew ? { groupName: g.name } : { groupId: g.id });
+function applyGroup(p, { groupId, groupName }) {
+  if (!p) return;
+  p.groupId = groupId;
+  p.groupName = groupName;
+  if (groupId !== '0' && S.snap && !S.snap.groups.some((g) => g.id === groupId)) S.snap.groups.push({ id: groupId, name: groupName });
+}
+
+/** One saved edit: the field waits, an error stays in the editor, a success redraws the row (and the dialog). */
+async function saveCell(path, body, apply, slotHtml) {
+  const { key, id, box } = CELL;
+  const input = cellInput();
+  const msg = $('.rmk-msg', box);
+  CELL.saving = true;
+  input.readOnly = true;
+  msg.textContent = 'Đang lưu…';
+  try {
+    const answer = await api(path, { profileId: id, ...body }, { timeout: 60_000 });
+    const p = byId(id);
+    if (p) apply(p, answer);
+    if (CELL.kind === 'group') S.moveErr.delete(`p:${id}`);
+    const here = CELL.box === box;
+    if (here) closeCell();
+    renderRows();
+    if (p) $$(`#dlg [data-ed-slot="${CSS.escape(key)}"]`).forEach((s) => (s.outerHTML = slotHtml(p)));
+    if (here) $(`[data-cell="${CSS.escape(key)}"]`, remarkScope())?.focus({ preventScroll: true });
+  } catch (err) {
+    if (unknownResult(err)) {
+      // Neither the typed value nor the old one can be shown as true: a waiting mark until AdsPower is read.
+      const field = key.split(':')[0];
+      markUnsure(id, field);
+      if (CELL.box === box) closeCell();
+      toast(UNSURE, 'bad');
+      renderRows();
+      const p = byId(id);
+      if (p) $$(`#dlg [data-ed-slot="${CSS.escape(key)}"]`).forEach((s) => (s.outerHTML = slotHtml(p)));
+      return;
+    }
+    const text = err.message;
+    if (CELL.box !== box) return toast(text, 'bad');
+    CELL.saving = false;
+    input.readOnly = false;
+    // A refused input stays to be corrected. A write that did not happen puts the field back to what AdsPower holds.
+    if (err.status !== 400) {
+      const p = byId(id);
+      if (CELL.kind === 'name') input.value = CELL.base = p?.name ?? CELL.base;
+      else {
+        input.value = '';
+        CELL.base = p?.groupId ?? CELL.base;
+        drawGroups();
+      }
+    }
+    msg.textContent = text;
+    renderRows();
+    mountCell(true);
+  }
+}
+
+function saveName() {
+  if (CELL.saving) return;
+  const name = cellInput().value;
+  if (name === CELL.base) return closeCell({ focus: true });
+  saveCell('/api/profiles/name', { name, base: CELL.base }, (p, r) => (p.name = r.name), (p) => nameSlot(p));
+}
+
+function pickGroup(g) {
+  if (!g || CELL.saving) return;
+  if (CELL.kind === 'bulk') return moveSelected(g);
+  if (g.id === CELL.base) return closeCell({ focus: true });
+  saveCell('/api/profiles/group', { ...groupBody(g), base: CELL.base }, applyGroup, groupSlot);
+}
+
+/** Every ticked profile into one group, one at a time through the same route; what fails stays ticked. */
+async function moveSelected(g) {
+  const { box } = CELL;
+  const list = selectedRows().filter((r) => r.p && !(g.id && r.p.groupId === g.id));
+  if (!list.length) return closeCell();
+  CELL.saving = true;
+  cellInput().readOnly = true;
+  let done = 0;
+  const failed = [];
+  for (const r of list) S.moveErr.delete(r.key);
+  for (const [i, r] of list.entries()) {
+    $('.rmk-msg', box).textContent = `Đang chuyển ${i + 1}/${list.length}`;
+    try {
+      const answer = await api('/api/profiles/group', { profileId: r.p.id, ...groupBody(g), base: r.p.groupId }, { timeout: 60_000 });
+      applyGroup(byId(r.p.id), answer);
+      done++;
+    } catch (err) {
+      failed.push(r);
+      if (unknownResult(err)) markUnsure(r.p.id, 'group');
+      S.moveErr.set(r.key, unknownResult(err) ? UNSURE : err.message);
+    }
+  }
+  if (CELL.box === box) closeCell();
+  if (!failed.length) S.selected.clear();
+  else for (const r of list) if (!failed.includes(r)) S.selected.delete(r.key);
+  toast(failed.length ? `${failed.length} profile chưa chuyển` : `Đã chuyển ${done} profile`, failed.length ? 'bad' : '');
+  renderRows();
+}
+
+/** Everything the row leaves out. */
+function detailsDialog(r) {
+  const p = r.p;
+  const prof = p ?? r.x?.profile ?? null;
+  const px = p?.proxy;
+  const items = [
+    ['Tên profile', p && !r.email ? nameSlot(p) : prof?.name ? esc(prof.name) : ''],
+    ['Mã', prof?.id ? `<code>${esc(prof.id)}</code>${prof.no ? ` · #${esc(prof.no)}` : ''}` : ''],
+    ['Nhóm', p ? groupSlot(p) : esc(prof?.groupName ?? '')],
+    ['Ghi chú', p ? remarkSlot(p) : ''],
+    ['Trạng thái', p ? `${isOpen(p.id) ? 'Đang mở' : 'Đã đóng'}${p.lastOpen ? ` · mở lần cuối ${timeTag(p.lastOpen * 1000)}` : p.unopened ? ' · chưa mở' : ''}${gateLine(p)}` : statusCell(r.x, S.vault)],
+    ['Việc đang chạy', p ? esc(busyOf(p.id)?.title ?? '') : ''],
+    ['Đăng nhập', Object.keys((p ?? r.x)?.login ?? {}).length ? loginCell((p ?? r.x).login) : 'Chưa kiểm tra'],
+    ['Proxy', `${p && rowProxy(r).id ? `<div>${esc([rowProxy(r).name, rowProxy(r).country].filter(Boolean).join(' · '))}</div>` : ''}${px?.host ? `<div>${esc(protoName(px.type))} ${esc(px.host)}${px.port ? `:${esc(px.port)}` : ''}${p.ip ? ` · IP ${esc(p.ip)}` : ''}</div>` : ''}${!px && r.x?.proxy?.host ? `<div>${esc(protoName(r.x.proxy.type))} ${esc(r.x.proxy.host)}</div>` : ''}${r.x?.proxy ? vaultProxyCell(r.x, S.vault) : ''}`],
+    ['Hộp thư', r.x && 'mailbox' in r.x ? mailboxLine(r.x) : ''],
+    ['Dữ liệu', r.x ? `${baselineCell(r.x)}${unbuildable(r.x.bundle) ? `<div class="err-text">${UNBUILDABLE_NOTE}</div>` : ''}${r.x.fidelity ? fidelityCell(r.x, r.key) : ''}` : ''],
+    ['Điểm', r.score ? scoreCell(r) : 'Chưa chấm điểm'],
+  ].filter(([, v]) => v);
+  openDialog({
+    title: r.email || prof?.name || `#${prof?.no ?? ''}`,
+    confirm: 'Đóng',
+    viewOnly: true,
+    body: `<dl class="facts">${items.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`,
+  });
+  fillBars($('#dlg'));
+}
+
+function loginCell(login) {
+  const entries = Object.entries(login ?? {}).sort((a, b) => b[1].at - a[1].at);
+  if (!entries.length) return '<span class="muted small">Chưa kiểm tra</span>';
+  return `<div class="login-list">${entries
+    .map(([site, r]) => `<div class="login-row">${pill(r.status)}<span class="small muted">${esc(site)} · ${timeTag(r.at)}</span></div>${r.detail || r.href ? `<div class="cell-sub">${esc([r.detail, r.href].filter(Boolean).join(' · '))}</div>` : ''}`)
+    .join('')}</div>`;
+}
+
+/** Verify gate of a profile made here: shown in full only when it did not pass. */
+function gateLine(x) {
+  const g = x?.gate;
+  if (!g) return '';
+  if (g.status === 'pass') return `<div class="cell-sub">Kiểm tra sau khi tạo: đạt ${esc(g.passed)}/${esc(g.total)} · ${timeTag(g.at)}</div>`;
+  if (g.status === 'pending') return '<div class="cell-sub err-text">Kiểm tra sau khi tạo chưa xong: đừng dùng profile này</div>';
+  return `<div class="pills"><span class="pill bad"><span class="dot"></span>Không đạt kiểm tra${g.total ? ` ${esc(g.passed)}/${esc(g.total)}` : ''}</span></div>
+    <details class="why"><summary class="err-text">${g.fails.length} lý do</summary>${g.fails.map((f) => `<div class="cell-sub err-text">${esc(f)}</div>`).join('')}</details>`;
+}
+
+
+
+
+
+
+
+
+
+// ---- actions of a row ------------------------------------------------------------------
+
+/** Every action a row offers: `main` ones are buttons on the row, the rest live under ⋯. */
+function rowActions(r) {
+  const v = S.vault;
+  const out = [];
+  const add = (act, label, extra = {}) => out.push({ act, label, ...extra });
+  const free = v ? freeSlots(v.limit, v.used) : Infinity;
+  const noSlot = free <= 0 ? `Hết chỗ (${v.used}/${v.limit}): xóa bớt một tài khoản trước` : '';
+  if (r.p) {
+    const p = r.p;
+    const busy = busyOf(p.id) ? 'Profile đang bận với một việc' : '';
+    const open = isOpen(p.id);
+    const gated = gateBlocked(p) ? 'Không đạt kiểm tra: không dùng' : '';
+    const logged = ['ok', 'logged-in'].includes(latestLogin(p)?.status);
+    // One button on the row (open / close; "Đăng nhập lại" when the last check lost the login); the rest is under ⋯.
+    const lost = Boolean(r.email) && ['logged-out', 'login-failed'].includes(latestLogin(p)?.status) && !open && !busy && !gated;
+    // The button says whether the profile is open (owner 2026-12-03): its colour, word and name; there is no state column.
+    const state = [open ? 'Đang mở' : 'Đang đóng', p.lastOpen ? `mở lần cuối ${fullTime(p.lastOpen * 1000)}` : '', p.gate?.status === 'pass' ? `kiểm tra đạt ${p.gate.passed}/${p.gate.total}` : ''].filter(Boolean).join(' · ');
+    const who = r.email || p.name || `#${p.no}`;
+    if (open) add('close', 'Đóng', { main: true, off: busy, tone: 'is-open', tip: state, say: `Đóng ${who}, đang mở` });
+    else if (lost) add('login', 'Đăng nhập lại…', { main: true, att: true });
+    if (!open) add('open', 'Mở', { main: !lost, off: busy || gated, ...(lost ? {} : { tone: 'go-open', tip: state, say: `Mở ${who}, đang đóng` }) });
+    // The step the row needs next comes first in the menu.
+    const loginFirst = r.email && !logged && !lost;
+    if (loginFirst) add('login', 'Đăng nhập lại…', { off: busy || gated });
+    add('verify', 'Kiểm tra đăng nhập…', { off: busy || gated });
+    if (!loginFirst && !lost) add('login', 'Đăng nhập lại…', { off: busy || gated });
+    add('delete', 'Xóa…', { danger: true, off: busy || (open ? 'Đóng profile trước khi xóa' : ''), menu: 'Xóa profile…' });
+    if (!open) add('open-hidden', 'Mở chạy ngầm', { off: busy || gated, tip: 'Mở mà không hiện cửa sổ' });
+    add('export', 'Xuất dữ liệu…', { off: busy || gated });
+    // Owner 2026-12-03: the proxy given at create is changed here, to an unused one (src/ui/proxy-book-ui.js).
+    add('change-proxy', 'Đổi proxy…', { off: !PXB.on ? PXB_OFF : busy || (open ? 'Đóng profile trước' : '') });
+    if (r.x?.bundle || r.x?.fidelity) add('check', 'So với bản gốc', { off: busy || gated || (open ? 'Đóng profile trước' : '') });
+    if (r.x?.fidelity) add('report', 'Đối chiếu với bản gốc');
+    if (p.score) add('score', 'Xem điểm');
+    if (!r.email) add('link-email', 'Gắn email…', { off: busy });
+    else {
+      // The dialog says what will be deleted from the vault entry: without one that agrees with this row, wait.
+      const behind = r.x ? '' : 'Đang đọc lại kho tài khoản: thử lại sau vài giây';
+      if (r.x?.nameMismatch) add('rename', 'Đổi tên thành email', { off: busy });
+      add('unlink', 'Bỏ gắn email', { off: busy || behind });
+      add('remove', 'Xóa email…', { danger: true, off: busy || behind || (open ? 'Đóng profile trước' : '') });
+    }
+    return out;
+  }
+  switch (r.kind) {
+    case 'none':
+      add('create', 'Tạo profile', { main: true, off: noSlot });
+      add('link', 'Gắn profile…');
+      add('remove', 'Xóa email…', { danger: true });
+      break;
+    case 'stored':
+      add('restore', 'Khôi phục', { main: true, off: noSlot, att: (r.x.daysLeft ?? 99) <= (v?.warnDays ?? 5) });
+      if (canRenew(r.x)) add('renew', 'Gia hạn thùng rác…', { off: noSlot });
+      break;
+    case 'expired':
+      add('recreate', 'Khôi phục…', { main: true, off: noSlot, att: true });
+      break;
+    default:
+      if (r.email) add('unlink', 'Bỏ gắn email', { main: true });
+  }
+  if (r.score) add('score', 'Xem điểm');
+  if (r.x?.fidelity) add('report', 'Đối chiếu với bản gốc');
+  if (r.email && r.kind !== 'none') add('remove', 'Xóa email…', { danger: true });
+  return out;
+}
+
+function rowButtons(r) {
+  const list = rowActions(r);
+  const main = list.filter((a) => a.main);
+  const rest = list.filter((a) => !a.main);
+  // A row carries one button and the ⋯ menu. "Mở" is filled blue, "Đóng" (an open profile) filled red (owner 2026-12-03).
+  // Fixed widths: 72 px for a short word (Mở, Đóng), one wider size for the rest, so the column lines up.
+  return `${main
+    .map((a) => `<button class="btn btn-sm prim${a.label.length > 5 ? ' wide' : ''}${a.tone ? ` ${a.tone}` : ''}${a.att && !a.off ? ' att' : ''}${a.danger ? ' btn-quiet-danger' : ''}" type="button" data-row-act="${a.act}" data-key="${esc(r.key)}"${a.say ? ` aria-label="${esc(a.say)}"` : ''} ${a.off ? `disabled title="${esc(a.off)}"` : a.tip ? `title="${esc(a.tip)}"` : ''}>${esc(a.label)}</button>`)
+    .join('') || '<span class="prim-gap"></span>'}${rest.length ? `<button class="icon-btn more-btn" type="button" data-menu="${esc(r.key)}" aria-haspopup="menu" aria-label="Thêm thao tác cho ${esc(rowSpoken(r))}" title="Thêm thao tác">${icon('more', 'dots')}</button>` : '<span class="icon-gap"></span>'}`;
+}
+
+// ---- render ----------------------------------------------------------------------------
 
 let groupsKey = '';
 function renderGroups() {
@@ -322,125 +1410,272 @@ function renderGroups() {
   sel.value = S.group;
 }
 
-function loginCell(p) {
-  const entries = Object.entries(p.login ?? {}).sort((a, b) => b[1].at - a[1].at);
-  if (!entries.length) return '<span class="muted small">Chưa kiểm</span>';
-  return `<div class="login-list">${entries
-    .map(([site, r]) => `<div class="login-row" title="${esc(r.detail || '')}${r.href ? `\n${esc(r.href)}` : ''}">${pill(r.status)}<span class="small muted">${esc(site)} · ${timeTag(r.at)}</span></div>`)
-    .join('')}</div>`;
+let filtersKey = '';
+function renderFilters(rows) {
+  const counts = FILTERS.map(([, , test]) => rows.filter((r) => shownRow(r) && test(r)).length);
+  const key = JSON.stringify([counts, S.filter]);
+  if (key === filtersKey) return;
+  filtersKey = key;
+  const focused = document.activeElement?.dataset?.filter;
+  // A filter with nothing in it stays out of the way, unless it is the one in use.
+  const box = $('#filters');
+  box.innerHTML = FILTERS.map(([id, text], i) => (counts[i] || id === 'all' || S.filter === id
+    ? `<button type="button" class="seg-btn" data-filter="${id}" aria-pressed="${S.filter === id}">${esc(text)}<span class="n${id === 'attention' && counts[i] ? ' alert' : ''}">${counts[i]}</span></button>`
+    : '')).join('');
+  if (focused) $(`#filters [data-filter="${focused}"]`)?.focus();
+  // On a narrow screen the chips scroll sideways: keep the one in use in view.
+  const on = $('[aria-pressed="true"]', box);
+  if (on && box.scrollWidth > box.clientWidth) {
+    const left = on.offsetLeft; // .chips is position: relative
+    if (left < box.scrollLeft || left + on.offsetWidth > box.scrollLeft + box.clientWidth) box.scrollLeft = Math.max(0, left - 16);
+  }
 }
 
-/** Verify gate of a profile made here: what it is, and for one that did not pass, every reason. */
-const gateBlocked = (x) => Boolean(x.gate && x.gate.status !== 'pass');
-function gateLine(x, { pass = true } = {}) {
-  const g = x.gate;
-  if (!g) return '';
-  if (g.status === 'pass') return pass ? `<div class="cell-sub">Cổng kiểm: đạt ${esc(g.passed)}/${esc(g.total)} · ${timeTag(g.at)}</div>` : '';
-  if (g.status === 'pending') return '<div class="cell-sub err-text">Cổng kiểm chưa chạy xong: đừng dùng profile này</div>';
-  return `<div><span class="pill bad"><span class="dot"></span>Trượt cổng kiểm${g.total ? ` ${esc(g.passed)}/${esc(g.total)}` : ''}</span></div>${g.fails.map((f) => `<div class="cell-sub err-text">${esc(f)}</div>`).join('')}`;
-}
-
-function stateCell(p) {
-  const busy = busyOf(p.id);
-  const open = isOpen(p.id);
-  const parts = [];
-  if (busy) parts.push(`<span class="pill info" title="${esc(busy.title)}"><span class="spin" aria-hidden="true"></span>${busy.status === 'queued' ? 'Đang chờ việc' : 'Đang chạy việc'}</span>`);
-  parts.push(open ? '<span class="pill good"><span class="dot"></span>Đang mở</span>' : '<span class="pill"><span class="dot"></span>Đóng</span>');
-  return `<div class="pills">${parts.join('')}</div>${gateLine(p, { pass: false })}${busy ? `<div class="cell-sub">${esc(busy.title)}</div>` : ''}`;
-}
-
-function proxyCell(p) {
-  const px = p.proxy;
-  const proxy = !px.soft || px.soft === 'no_proxy' ? 'Không proxy' : `${px.type || px.soft}${px.host ? ` · ${px.host}` : ''}`;
-  return `<div>${esc(p.country ? p.country.toUpperCase() + ' · ' : '')}${esc(p.ip || '—')}</div><div class="cell-sub">${esc(proxy)}</div>`;
-}
-
-/** Data is saved only for profiles that carry an email (TEST profiles excepted). */
-const canSave = (p) => Boolean(p.linked || p.isTest);
-// Vault row (account or unlinked profile) that "Gia hạn" can handle: it ends in save-then-delete.
-const canRenew = (x) => Boolean(x.email || x.isTest);
-// Fingerprint fields a recreate from saved data does not reproduce (measured 2026-11-15): voices always;
-// canvas / WebGL image / audio when the data has no noise seeds; platformVersion unless the data has the
-// source's uaData AND the server can write it (S.config.clientHints). b = bundle summary.
-function recreateDiffs(b) {
-  const d = [];
-  if (!b.seeds) d.push('nhiễu canvas', 'ảnh WebGL', 'audio');
-  d.push('giọng đọc');
-  if (!(b.hints && S.config.clientHints)) d.push('platformVersion');
-  return d.join(', ') + (b.seeds ? '' : ' (dữ liệu này không có số nhiễu)');
-}
-
-function renderProfiles() {
+function renderRows() {
   if (!S.snap) return;
-  const rows = filtered();
-  const key = JSON.stringify([rows, S.snap.openIds, S.snap.busy, [...S.selected], S.snap.api?.up]);
+  const every = allRows();
+  const rows = filteredRows();
   renderGroups();
-  renderBulk();
+  renderFilters(every);
+  for (const k of [...S.selected]) if (!every.some((r) => r.key === k && selectable(r) && shownRow(r))) S.selected.delete(k);
+  renderBulk(every);
+  renderSortHeads();
+  const shape = tableShape(rows);
+  const key = JSON.stringify([rows, [...S.moveErr], S.snap.openIds, S.snap.busy, [...S.selected], S.snap.api?.up, Boolean(S.vault), S.vault?.limit, S.vault?.used, S.config.needsMeasured, S.sort, shape]);
   if (key === S.lastTableKey) return;
   S.lastTableKey = key;
+  applyShape(shape);
 
-  const tbody = $('#profiles');
-  if (!S.snap.profiles.length) {
-    tbody.innerHTML = `<tr><td colspan="8" class="empty">${
-      S.snap.api?.up === false
-        ? '<strong>Chưa đọc được danh sách profile</strong>AdsPower không trả lời. Mở AdsPower rồi bấm Làm mới.'
-        : '<strong>Chưa có profile</strong>Đang tải, hoặc AdsPower chưa có profile nào.'
-    }</td></tr>`;
-  } else if (!rows.length) {
-    tbody.innerHTML = '<tr><td colspan="8" class="empty"><strong>Không có profile nào khớp bộ lọc</strong><button class="link-btn" type="button" data-clear-filter>Xóa bộ lọc</button></td></tr>';
+  const tbody = $('#rows');
+  // Rebuilding the rows must not throw the keyboard user back to the top of the page.
+  const held = tbody.contains(document.activeElement) ? { ...document.activeElement.dataset } : null;
+  const typing = Boolean(RMK.box?.contains(document.activeElement));
+  const cellTyping = CELL.kind !== 'bulk' && Boolean(CELL.box?.contains(document.activeElement));
+  const empty = (html) => `<tr><td colspan="11" class="empty">${html.includes('class="skeleton') ? html : `<span class="empty-mark">${icon('empty')}</span>${html}`}</td></tr>`;
+  if (!rows.length) {
+    if (!S.vault && !S.vaultError) tbody.innerHTML = empty(skeleton('Đang đọc kho tài khoản'));
+    else if (every.some(shownRow)) {
+      // What only "Đã xóa" holds is one click away, never mixed into the list.
+      const gone = S.filter === 'stored' ? 0 : filteredRows('stored').length;
+      const narrowed = Boolean(S.q.trim() || S.group || S.filter !== 'all');
+      tbody.innerHTML = empty(`<strong>${narrowed ? 'Không có dòng nào khớp' : 'Chưa có profile nào'}</strong>${narrowed ? '<button class="link-btn" type="button" data-clear-filter>Xóa bộ lọc</button>' : ''}${gone ? `<button class="link-btn" type="button" data-filter="stored">Xem Đã xóa (${gone})</button>` : ''}`);
+    }
+    else if (S.snap.api?.up === false) tbody.innerHTML = empty('<strong>Chưa đọc được danh sách profile</strong>AdsPower không trả lời. Mở AdsPower rồi bấm Làm mới.');
+    else if (!S.snap.profilesAt) tbody.innerHTML = empty(skeleton('Đang đọc danh sách profile'));
+    else tbody.innerHTML = empty('<strong>Chưa có profile hay email nào</strong>Bấm "Tạo profile" để tạo theo email hoặc theo số lượng.');
   } else {
-    tbody.innerHTML = rows
-      .map((p) => {
-        const busy = Boolean(busyOf(p.id));
-        const open = isOpen(p.id);
-        const sel = S.selected.has(p.id);
-        return `<tr data-row="${esc(p.id)}" class="${sel ? 'is-selected' : ''}">
-          <td><input type="checkbox" data-select="${esc(p.id)}" ${sel ? 'checked' : ''} aria-label="Chọn ${esc(p.name)}"></td>
-          <td class="num">${esc(p.no)}</td>
-          <td><div class="cell-title">${esc(p.name || '(không tên)')} ${p.isTest ? '<span class="pill test">TEST</span>' : ''}</div><div class="cell-sub">${esc(p.groupName || 'Chưa nhóm')}</div>${p.remark ? `<div class="cell-sub">${esc(p.remark)}</div>` : ''}</td>
-          <td>${proxyCell(p)}</td>
-          <td>${stateCell(p)}</td>
-          <td>${loginCell(p)}</td>
-          <td>${p.lastOpen ? timeTag(p.lastOpen * 1000) : '<span class="muted">—</span>'}</td>
-          <td class="col-actions"><div class="row-actions">
-            ${open
-              ? `<button class="btn btn-sm" type="button" data-act="close" data-id="${esc(p.id)}" ${busy ? 'disabled' : ''}>Đóng</button>`
-              : `<button class="btn btn-sm" type="button" data-act="open" data-id="${esc(p.id)}" ${busy || gateBlocked(p) ? 'disabled' : ''}>Mở</button>`}
-            <button class="btn btn-sm" type="button" data-act="export" data-id="${esc(p.id)}" ${busy || !canSave(p) || gateBlocked(p) ? 'disabled' : ''} title="${canSave(p) ? 'Lưu cookie, UA, proxy của profile này' : 'Chưa gắn email: gắn email trong Kho tài khoản rồi mới lưu dữ liệu'}">Xuất</button>
-            <button class="icon-btn" type="button" data-menu="${esc(p.id)}" aria-haspopup="menu" aria-label="Thêm thao tác cho ${esc(p.name)}">⋯</button>
-          </div></td>
-        </tr>`;
-      })
+    const groups = SECTIONS.map(([id, title]) => [title, rows.filter((r) => sectionOf(r) === id)]).filter(([, list]) => list.length);
+    const order = (a, b) => (a.x?.daysLeft ?? 99) - (b.x?.daysLeft ?? 99) || a.email.localeCompare(b.email);
+    tbody.innerHTML = groups
+      .map(([title, list]) => `<tr class="section-row"><th colspan="11" scope="colgroup"><span>${esc(title)}</span><span class="count">${list.length}</span></th></tr>${sortList(list[0].kind === 'active' ? list : [...list].sort(order)).map(rowHtml).join('')}`)
       .join('');
+    fillBars(tbody);
   }
+  fitColumns();
+  mountRemark(typing);
+  if (CELL.kind !== 'bulk') mountCell(cellTyping);
+  if (held?.select) tbody.querySelector(`[data-select="${CSS.escape(held.select)}"]`)?.focus({ preventScroll: true });
+  else if (held?.menu) tbody.querySelector(`[data-menu="${CSS.escape(held.menu)}"]`)?.focus({ preventScroll: true });
+  else if (held?.rowAct) tbody.querySelector(`[data-row-act="${CSS.escape(held.rowAct)}"][data-key="${CSS.escape(held.key)}"]`)?.focus({ preventScroll: true });
+  const pickable = rows.filter(selectable);
   const all = $('#check-all');
-  all.checked = rows.length > 0 && rows.every((p) => S.selected.has(p.id));
-  all.indeterminate = !all.checked && rows.some((p) => S.selected.has(p.id));
+  all.checked = pickable.length > 0 && pickable.every((r) => S.selected.has(r.key));
+  all.indeterminate = !all.checked && pickable.some((r) => S.selected.has(r.key));
 }
 
-function renderBulk() {
+// ---- which columns show, and how wide (owner 2026-12-03: no column of dashes, no hole before "Mở") -------------
+// A data column that is empty for every visible row (after filter and search) is hidden; "—" only marks the rows
+// that lack a value in a column others fill. Ticking a row changes neither, so nothing moves.
+/** Did the last vault read show any saved data? Remembered in the browser (one flag, nothing else). */
+const SAVED_SEEN_KEY = 'ui.savedSeen';
+const savedSeen = () => {
+  try {
+    return localStorage.getItem(SAVED_SEEN_KEY) !== '0';
+  } catch {
+    return true;
+  }
+};
+// The columns of the list stay put (nothing jumps with a filter, a tick or an edit). Only these two come with data.
+const OPTIONAL_COLS = {
+  lg: (r) => Object.keys((r.p ? r.p.login : r.x?.login) ?? {}).length > 0,
+  // While the vault is read (the recycle bin alone took 6 s on 2026-12-03) the column keeps a placeholder only if the
+  // last read had saved data; when it had none, the column stays hidden instead of a grey line on every row.
+  sv: (r) => (!S.vault && !S.vaultError ? savedSeen() : Boolean(r.x?.bundle || r.x?.fidelity || r.kind === 'lost')),
+};
+/** { hide: [column ids] } for the rows shown. */
+function tableShape(rows) {
+  if (!rows.length) return { hide: [] };
+  return { hide: Object.entries(OPTIONAL_COLS).filter(([, has]) => !rows.some(has)).map(([id]) => id) };
+}
+function applyShape(shape) {
+  const t = $('.grid.accounts');
+  for (const id of Object.keys(OPTIONAL_COLS)) t.classList.toggle(`no-${id}`, shape.hide.includes(id));
+}
+
+/**
+ * Widths of the profile list (desktop layout): Số, Proxy, Mở lần cuối, Điểm, the tick and the actions keep the width style.css gives them;
+ * the rest of the table (always the width of the page frame) is shared by the other columns in proportion to theirs.
+ * Depends only on which columns show and the window, never on what the cells hold: a tick, an open / close or an
+ * edited remark moves no column.
+ */
+const GROWS = ['c-gr', 'c-who', 'c-nt', 'c-lg', 'c-sv']; // an IP and a time are never squeezed
+function fitColumns() {
+  const table = $('.grid.accounts');
+  const cols = $$('col', table);
+  for (const c of cols) c.style.width = '';
+  // The width of the frame, not of the table: before it is shared, the starting widths may add up to more.
+  const box = table.parentElement;
+  const W = box.clientWidth;
+  if (!W || window.matchMedia('(max-width: 860px)').matches) return;
+  table.style.width = '0px'; // the declared widths, not the ones the table spread over its room
+  const list = cols.map((c) => {
+    const w = parseFloat(getComputedStyle(c).width) || 0;
+    return { w, grow: w > 0 && GROWS.includes(c.className) };
+  });
+  table.style.width = '';
+  // Room beyond the starting widths is shared by EVERY shown column in proportion to a weight (name, proxy and note get the
+  // most), so the gaps stay even at any width; cells stay left-aligned. Less room than the starting widths: shareColumns.
+  const base = list.reduce((n, c) => n + c.w, 0);
+  let widths;
+  if (W > base) {
+    const wt = list.map((c, i) => (c.w > 0 ? COLUMN_WEIGHT[cols[i].className] ?? 0 : 0));
+    const sum = wt.reduce((n, x) => n + x, 0);
+    widths = list.map((c, i) => c.w + Math.floor(((W - base) * wt[i]) / sum));
+    const spare = W - widths.reduce((n, x) => n + x, 0);
+    const first = wt.findIndex((x) => x > 0);
+    if (first >= 0) widths[first] += spare;
+  } else widths = shareColumns(W, list); // views.js; unit test: table-width.test.js
+  widths.forEach((w, i) => (cols[i].style.width = `${w}px`));
+}
+const COLUMN_WEIGHT = { 'c-no': 1, 'c-gr': 1, 'c-who': 1.3, 'c-px': 1.2, 'c-lo': 1.3, 'c-nt': 1.3, 'c-sc': 1.2, 'c-lg': 1, 'c-sv': 1, 'c-ac': 1 };
+let fitFrame = 0;
+window.addEventListener('resize', () => {
+  cancelAnimationFrame(fitFrame);
+  fitFrame = requestAnimationFrame(fitColumns);
+});
+
+/** Bars drawn from data-w (a % width): set from JS, the page's CSP allows no style attribute. */
+const fillBars = (root) => $$('.sbar [data-w], .hbar [data-w]', root).forEach((el) => (el.style.width = `${el.dataset.w}%`));
+
+const selectable = (r) => r.kind === 'active' || r.kind === 'none';
+
+function rowHtml(r) {
+  const sel = S.selected.has(r.key);
+  return `<tr data-row="${esc(r.key)}" class="${sel ? 'is-selected' : ''}">
+    <td class="col-check">${selectable(r) ? `<label class="hit"><input type="checkbox" data-select="${esc(r.key)}" ${sel ? 'checked' : ''} aria-label="Chọn ${esc(rowSpoken(r))}"></label>` : ''}</td>
+    <td class="col-no">${numberCell(r)}</td>
+    <td class="col-gr">${groupCell(r)}</td>
+    <td class="col-account">${accountCell(r)}</td>
+    <td class="col-px">${proxyCell(r)}</td>
+    <td class="col-lo">${openedCell(r)}</td>
+    <td class="col-nt">${r.p ? remarkSlot(r.p) : NIL}</td>
+    <td class="col-sc r">${r.score ? scoreCell(r) : r.kind === 'none' ? NIL : nilText('Chưa chấm điểm')}</td>
+    <td class="col-lg">${loginBrief(r.p ? r.p.login : r.x?.login, r)}</td>
+    <td class="col-sv">${dataBrief(r)}</td>
+    <td class="col-actions"><div class="row-actions">${rowButtons(r)}</div></td>
+  </tr>`;
+}
+
+function selectedRows(rows = allRows()) {
+  return rows.filter((r) => S.selected.has(r.key));
+}
+
+function renderBulk(rows) {
   const bar = $('#bulk');
-  const n = S.selected.size;
-  bar.hidden = n === 0;
-  if (!n) return;
-  bar.innerHTML = `<span class="bulk-count">Đã chọn ${n}</span>
-    <button class="btn btn-sm btn-primary" type="button" data-bulk="login">Chạy login</button>
-    <button class="btn btn-sm" type="button" data-bulk="verify">Kiểm đăng nhập</button>
-    <button class="btn btn-sm" type="button" data-bulk="open">Mở</button>
-    <button class="btn btn-sm" type="button" data-bulk="close">Đóng</button>
-    <button class="btn btn-sm" type="button" data-bulk="export">Xuất</button>
-    <button class="btn btn-sm" type="button" data-bulk="delete">Xóa…</button>
+  const list = selectedRows(rows);
+  bar.hidden = list.length === 0;
+  if (CELL.kind === 'bulk' && !list.some((r) => r.p) && !CELL.saving) closeCell();
+  if (!list.length) return;
+  const profiles = list.filter((r) => r.p);
+  const emails = list.filter((r) => r.kind === 'none');
+  const free = S.vault ? freeSlots(S.vault.limit, S.vault.used) : Infinity;
+  const n = profiles.length;
+  const button = (act, text, extra = '') => `<button class="btn btn-sm ${extra}" type="button" data-bulk="${act}">${text}</button>`;
+  const html = `<span class="bulk-count">Đã chọn ${list.length}</span>
+    ${n ? `${button('login', 'Đăng nhập lại…')}${button('verify', 'Kiểm tra đăng nhập…')}${button('open', 'Mở')}${button('close', 'Đóng')}<button class="btn btn-sm" type="button" data-bulk="proxy" ${PXB.on ? '' : `disabled title="${PXB_OFF}"`}>Đổi proxy…</button>${button('export', 'Xuất dữ liệu…')}<span class="ed-slot" data-ed-slot="bulk:">${button('regroup', 'Đổi nhóm…')}</span>${button('delete', `${icon('trash')}Xóa profile…`, 'btn-quiet-danger')}` : ''}
+    ${emails.length ? `<button class="btn btn-sm" type="button" data-bulk="create" ${free < emails.length ? `disabled title="Chỉ còn ${Math.max(0, free)} chỗ"` : ''}>${icon('plus')}Tạo profile cho ${emails.length} email</button>` : ''}
     <span class="spacer"></span>
-    <button class="btn btn-sm btn-ghost" type="button" data-bulk="clear">Bỏ chọn</button>`;
+    ${button('clear', 'Bỏ chọn', 'btn-ghost')}`;
+  if (bar.dataset.html !== html) {
+    const typing = CELL.kind === 'bulk' && Boolean(CELL.box?.contains(document.activeElement));
+    bar.dataset.html = html;
+    bar.innerHTML = html;
+    if (CELL.kind === 'bulk') mountCell(typing);
+  }
+}
+
+/** Warnings above the table: only what the owner can act on. */
+function renderNotices() {
+  const v = S.vault;
+  const box = $('#notices');
+  const draw = (html) => {
+    if (box.dataset.html === html) return;
+    box.dataset.html = html;
+    setHtml(box, html);
+  };
+  // All warnings sit behind one small chip with their count (review 2026-12-03: two permanent banners were noise).
+  const alert = (key, tone, line, detail) => ({ tone, html: `<li class="note-item ${tone}">${icon('alert')}<div class="note-text"><div class="note-line">${esc(line)}</div><div class="note-detail">${detail}</div></div></li>` });
+  const chip = (list) => {
+    if (!list.length) return '';
+    const tone = list.some((a) => a.tone === 'bad') ? 'bad' : 'warn';
+    const n = list.length;
+    return more('notes', `${icon('alert')}<span>${n} cảnh báo</span>`, `<ul class="note-list">${list.map((a) => a.html).join('')}</ul>`, `notes ${tone}`);
+  };
+  if (S.vaultError) return draw(chip([alert('vault', 'bad', 'Không đọc được kho tài khoản', `${esc(S.vaultError)} Bảng chỉ có profile đang có. <button class="btn btn-sm" type="button" data-vault="reload">Đọc lại</button>`)]));
+  // While the vault loads there is nothing to warn about yet: no empty bar.
+  if (!v) return draw('');
+  const accounts = v.accounts.filter((a) => S.showTest || !a.isTest);
+  const unlinked = v.unlinked.filter((u) => S.showTest || !u.isTest);
+  const soon = [...accounts, ...unlinked].filter((x) => x.status === 'stored' && (x.daysLeft ?? 0) <= v.warnDays);
+  const lost = accounts.filter((a) => ['expired', 'lost'].includes(a.status)).length;
+  const free = freeSlots(v.limit, v.used);
+  const over = v.proxies.filter((p) => !p.test && p.used > v.proxyLimit);
+  const toChange = v.proxies.filter((p) => p.needsChange && (S.showTest || !p.test));
+  const hidden = v.accounts.length - accounts.length + v.unlinked.filter((u) => u.status !== 'active').length - unlinked.filter((u) => u.status !== 'active').length;
+  $('#hidden-test').textContent = hidden > 0 ? ` (${hidden})` : '';
+  draw(chip([
+    soon.length ? alert('soon', 'warn', `${soon.length} tài khoản sắp hết hạn thùng rác`, `<button class="btn btn-sm" type="button" data-filter="stored">Xem Đã xóa</button> Còn ≤ ${v.warnDays} ngày.${soon.some(canRenew) ? ` <button class="btn btn-sm" type="button" data-vault="renew-soon" ${free <= 0 ? 'disabled' : ''}>Gia hạn ${soon.filter(canRenew).length}</button>` : ''}${soon.some((x) => !canRenew(x)) ? ` ${soon.filter((x) => !canRenew(x)).length} profile chưa gắn email chỉ khôi phục được.` : ''}`) : '',
+    lost ? alert('lost', 'bad', `${lost} tài khoản hết hạn hoặc mất`, '<button class="btn btn-sm" type="button" data-filter="stored">Xem Đã xóa</button>') : '',
+    !v.mail.configured ? alert('mail', 'warn', 'Chưa nhập khóa dịch vụ email', 'Không đọc được hộp thư, không tự đăng nhập lại được. <button class="btn btn-sm" type="button" data-vault="settings">Nhập khóa</button>') : v.mail.error ? alert('mail', 'bad', 'Hệ thống email lỗi', esc(v.mail.error)) : '',
+    // One line per proxy over the limit; who uses it is inside.
+    ...over.map((p) => alert(`over-${p.id}`, 'bad', `Proxy #${p.id} quá giới hạn ${p.used}/${v.proxyLimit}`, `${esc(savedKind(p.type))} ${esc(p.host)}${p.port ? `:${esc(p.port)}` : ''}<br>Đang dùng: ${(p.users ?? []).map(esc).join(' · ')}`)),
+    // A proxy that ran an email the owner removed is not given to a new email until changed.
+    ...toChange.map((p) => {
+      const gone = p.removed.filter((r) => !r.changed);
+      return alert(`change-${p.id}`, 'warn', `Proxy #${p.id} cần đổi`, `${esc(savedKind(p.type))} ${esc(p.host)}${p.port ? `:${esc(p.port)}` : ''}<br>Email đã xóa: ${gone.map((r) => `${esc(r.email)} (${timeTag(r.removedAt)})`).join(' · ')}${p.used ? `<br>Đang dùng: ${(p.users ?? []).map(esc).join(' · ')}` : ''}<br>Đổi proxy xong, bấm <button class="btn btn-sm" type="button" data-vault="proxy-changed" data-ref="${esc(`px:${p.id}`)}">Đã đổi proxy</button>`);
+    }),
+  ].filter(Boolean)));
+}
+
+function renderRemoved() {
+  const v = S.vault;
+  const removed = (v?.removed ?? []).filter((r) => S.showTest || !r.isTest);
+  $('#removed-box').hidden = !removed.length;
+  $('#removed-count').textContent = removed.length;
+  $('#removed').innerHTML = removed
+    .map((r) => `<tr>
+      <td class="col-title"><div class="cell-title">${esc(r.email)} ${r.isTest ? '<span class="pill test">TEST</span>' : ''}</div>${r.profileNo ? `<div class="cell-sub">Profile #${esc(r.profileNo)} đã xóa cùng email</div>` : ''}</td>
+      <td data-label="Xóa lúc">${timeTag(r.removedAt)}</td>
+      <td data-label="Proxy đã dùng">${r.proxyId
+        ? `<span class="pill ${r.proxyNeedsChange ? 'warn' : ''}">#${esc(r.proxyId)}</span>${r.proxyLabel ? `<div class="cell-sub">${esc(r.proxyLabel)}</div>` : ''}<div class="cell-sub ${r.proxyNeedsChange ? 'err-text' : ''}">${r.proxyMissing ? 'Proxy không còn trong AdsPower' : r.proxyNeedsChange ? 'Cần đổi proxy' : 'Proxy đã đổi'}</div>`
+        : '<span class="muted small">Chưa từng có proxy</span>'}</td>
+      <td data-label="Dữ liệu đã lưu">${r.purgedAt
+        ? `<span class="pill">Đã xóa hẳn</span><div class="cell-sub">${timeTag(r.purgedAt)}</div>`
+        : `<span class="pill ${r.daysLeft <= 1 ? 'bad' : 'warn'}"><span class="dot"></span>Xóa hẳn sau ${esc(r.daysLeft.toFixed(r.daysLeft < 1 ? 1 : 0))} ngày</span><div class="cell-sub">${esc(fullTime(r.purgeAt))}</div>`}</td>
+      <td class="col-actions"><div class="row-actions">${r.purgedAt ? '' : `<button class="btn btn-sm" type="button" data-vault="restore-email" data-ref="${esc(`rm:${r.email}`)}">Hoàn tác</button>`}</div></td>
+    </tr>`)
+    .join('');
 }
 
 // ---- render: activity + log ------------------------------------------------------------
+
+const idleTitle = () => `${$(`.nav-item[data-tab="${S.tab}"]`)?.dataset.title ?? 'AdsPower'} · AdsPower Dashboard`;
 
 // The tab title shows the running job, so progress is visible from another tab.
 function renderTitle() {
   const run = [...S.jobs.values()].find((j) => j.status === 'running' && j.lane === 'long');
   if (!run) {
-    document.title = 'AdsPower Dashboard';
+    document.title = idleTitle();
     return;
   }
   const items = run.items ?? [];
@@ -457,62 +1692,119 @@ function renderAlerts() {
   }
   const box = $('#alerts');
   box.hidden = waiting.length === 0;
+  S.captcha = waiting.length;
   box.innerHTML = waiting
-    .map((it) => `<div class="alert-card"><strong>Cần giải captcha: ${esc(it.label)}</strong><span>Mở cửa sổ AdsPower của profile này và giải captcha hình ảnh. Công cụ chờ tối đa 180 giây rồi đi tiếp.</span></div>`)
+    .map((it) => `<div class="alert-card">${icon('alert')}<span><strong>Cần giải captcha: ${esc(it.label)}</strong><span class="muted"> · giải trong cửa sổ AdsPower, chờ 180 giây</span></span></div>`)
     .join('');
   if (waiting.length) document.title = `⚠ Cần giải captcha (${waiting.length}) · AdsPower`;
 }
 
+const jobDone = (items) => items.filter((it) => !['pending', ...RUNNING_ITEM].includes(it.status)).length;
+
+/** The opened part of the job strip: when, the cancel button, one cell per profile, the queue. */
 function renderActivity() {
   renderTitle();
   renderAlerts();
   const el = $('#activity');
   const job = viewedJob();
-  $('#btn-follow').textContent = S.follow ? 'Đang tự theo dõi việc mới' : 'Theo dõi việc đang chạy';
-  $('#btn-follow').disabled = S.follow;
+  $('#btn-follow').textContent = 'Theo dõi việc đang chạy';
+  $('#btn-follow').hidden = S.follow;
   const queued = [...S.jobs.values()].filter((j) => j.status === 'queued' && j.id !== job?.id).sort((a, b) => a.createdAt - b.createdAt);
+  renderTray();
   if (!job) {
-    el.innerHTML = '<p class="idle">Chưa có việc nào. Chọn profile rồi bấm <strong>Chạy login</strong> hoặc <strong>Kiểm đăng nhập</strong>.</p>';
+    el.innerHTML = '<p class="idle">Chưa có việc.</p>';
     renderLog(true);
     return;
   }
   const items = job.items ?? [];
-  const done = items.filter((it) => !['pending', ...RUNNING_ITEM].includes(it.status)).length;
+  const done = jobDone(items);
   const active = ['queued', 'running'].includes(job.status);
-  el.innerHTML = `
-    <div class="job-head">
-      <div>
-        <div class="job-title">${esc(job.title)}</div>
-        <div class="job-meta">${job.startedAt ? `Bắt đầu ${esc(clock(job.startedAt))} · ${esc(duration(job.startedAt, job.endedAt))}` : `Tạo lúc ${esc(clock(job.createdAt))}`}</div>
-      </div>
-      ${pill(job.status, JOB_STATUS)}
-    </div>
-    <progress class="bar" max="${items.length || 1}" value="${done}" aria-label="Tiến độ ${done}/${items.length}"></progress>
+  // A job update must not scroll the list of the same job back to its top.
+  const scrolled = el.dataset.job === job.id ? $('.items', el)?.scrollTop ?? 0 : 0;
+  el.dataset.job = job.id;
+  setHtml(el, `
     <div class="job-bar">
-      <span class="small muted">${done}/${items.length} xong${job.error ? ` · <span class="err-text">${esc(job.error)}</span>` : ''}</span>
+      ${pill(job.status, JOB_STATUS)}
+      <span class="job-meta">${job.startedAt ? `Bắt đầu ${esc(clock(job.startedAt))} · <span class="num job-dur">${esc(duration(job.startedAt, job.endedAt))}</span>` : `Tạo lúc ${esc(clock(job.createdAt))}`} · <span class="num">${done}/${items.length}</span> xong</span>
+      ${job.error ? `<span class="err-text job-err">${esc(job.error)}</span>` : ''}
+      <span class="spacer"></span>
       ${active ? `<button class="btn btn-sm" type="button" data-cancel="${esc(job.id)}" ${job.cancelRequested ? 'disabled' : ''}>${job.cancelRequested ? 'Đang hủy…' : 'Hủy việc'}</button>` : ''}
     </div>
-    <div class="items">${items
-      .map((it) => `<div class="item ${RUNNING_ITEM.has(it.status) ? 'is-active' : ''}">
-        <span class="item-label">${esc(it.label)}</span>${pill(it.status)}
-        ${it.detail ? `<span class="item-detail">${esc(it.detail)}</span>` : ''}
+    ${items.length ? `<div class="items">${[...items.filter((it) => it.status === 'waiting-captcha'), ...items.filter((it) => it.status !== 'waiting-captcha')]
+      .map((it) => `<div class="item ${RUNNING_ITEM.has(it.status) ? 'is-active' : ''} ${it.status === 'waiting-captcha' ? 'is-captcha' : ''}">
+        <span class="item-label" title="${esc(it.label)}">${esc(it.label)}</span>${pill(it.status)}
+        ${it.detail ? `<span class="item-detail">${clipped(`${job.id}:${it.key}`, it.detail)}</span>` : ''}
       </div>`)
-      .join('')}</div>
-    ${queued.length ? `<div class="queue"><h3>Đang chờ (${queued.length})</h3>${queued
+      .join('')}</div>` : ''}
+    ${queued.length ? `<div class="queue"><h3>Đang chờ <span class="num">${queued.length}</span></h3>${queued
       .map((j) => `<div class="queue-row"><span>${esc(j.title)}</span><button class="btn btn-sm" type="button" data-cancel="${esc(j.id)}">Hủy</button></div>`)
-      .join('')}</div>` : ''}`;
+      .join('')}</div>` : ''}`);
+  const list = $('.items', el);
+  if (list) list.scrollTop = scrolled;
   renderLog();
+}
+
+// The job strip: sits between the filters and the list (at the top of other pages), never over a row. Shown while
+// a job runs, waits or has just ended; opened, the job's items, its queue and its log. "Ẩn" hides it until a newer
+// job starts. Past jobs open it from Lịch sử.
+const RECENT_MS = 90_000;
+function renderTray() {
+  const tray = $('#tray');
+  const jobs = [...S.jobs.values()];
+  const running = jobs.filter((j) => j.status === 'running');
+  const queued = jobs.filter((j) => j.status === 'queued');
+  const job = viewedJob();
+  const now = Date.now();
+  const live = (j) => ['running', 'queued'].includes(j.status) || (j.endedAt && now - j.endedAt < RECENT_MS);
+  const fresh = jobs.some((j) => (j.createdAt ?? 0) > S.trayHiddenAt && live(j));
+  const picked = !S.follow && S.viewJob && S.trayPickedAt > S.trayHiddenAt;
+  const show = Boolean(job) && (fresh || picked || S.captcha > 0);
+  if (S.captcha > 0 && window.matchMedia('(min-width: 861px)').matches) S.trayOpen = true;
+  tray.hidden = !show;
+  if (!show) return;
+  tray.classList.toggle('is-open', S.trayOpen);
+  tray.classList.toggle('is-alert', S.captcha > 0);
+  $('#tray-panel').hidden = !S.trayOpen;
+  const pillBtn = $('#tray-pill');
+  pillBtn.setAttribute('aria-expanded', String(S.trayOpen));
+  const items = job.items ?? [];
+  const done = jobDone(items);
+  const activeJob = ['running', 'queued'].includes(job.status);
+  const prog = $('#tray-prog');
+  prog.max = items.length || 1;
+  prog.value = activeJob || job.status === 'done' ? done : 0;
+  const [text, tone] = JOB_STATUS[job.status] ?? [job.status, 'neutral'];
+  const lead = activeJob ? '<span class="spin" aria-hidden="true"></span>' : `<span class="dot ${tone}" aria-hidden="true"></span>`;
+  const extra = running.length + queued.length > 1 ? `<span class="tp-more">+${running.length + queued.length - 1} việc</span>` : '';
+  const html = `${lead}<span class="tp-title" title="${esc(job.title)}">${esc(job.title)}</span>${items.length ? `<span class="num tp-prog">${done}/${items.length}</span>` : ''}${activeJob ? '' : `<span class="tp-state ${tone}">${esc(text)}</span>`}${extra}${icon('chev', 'chev')}`;
+  if (pillBtn.dataset.html !== html) {
+    pillBtn.dataset.html = html;
+    pillBtn.innerHTML = html;
+  }
+  pillBtn.setAttribute('aria-label', `Hoạt động: ${pillBtn.textContent}. ${S.trayOpen ? 'Thu gọn' : 'Mở rộng'}`);
+  const chip = S.captcha ? `<span class="cap-chip">${icon('alert')}Cần giải captcha</span>` : '';
+  const chipBox = $('#tray-chip');
+  if (chipBox.dataset.html !== chip) {
+    chipBox.dataset.html = chip;
+    chipBox.innerHTML = chip;
+  }
+}
+
+function setTray(open) {
+  S.trayOpen = open;
+  renderTray();
+  if (!$('#tray').hidden) $('#tray-pill').focus({ preventScroll: true });
 }
 
 let logShownFor = null;
 async function renderLog(force = false) {
   const job = viewedJob();
   const box = $('#log');
-  $('#log-scope').textContent = job ? job.title : '';
+  $('#log').setAttribute('aria-label', job ? `Log: ${job.title}` : 'Log');
   if (!force && logShownFor === job?.id) return;
   logShownFor = job?.id ?? null;
   if (!job) {
-    box.innerHTML = '<div class="log-empty">Log của việc đang xem hiện ở đây.</div>';
+    box.innerHTML = '';
     return;
   }
   if (!S.logs.has(job.id) && job.logCount) {
@@ -525,7 +1817,7 @@ async function renderLog(force = false) {
     if (viewedJob()?.id !== job.id) return;
   }
   const entries = S.logs.get(job.id) ?? [];
-  box.innerHTML = entries.length ? '' : '<div class="log-empty">Chưa có dòng log nào.</div>';
+  box.innerHTML = entries.length ? '' : '<div class="log-empty">Trống.</div>';
   entries.forEach((e) => appendLogLine(e, false));
   box.scrollTop = box.scrollHeight;
 }
@@ -542,14 +1834,20 @@ function appendLogLine(e, scroll = true) {
 
 // ---- render: bundles, history -----------------------------------------------------
 
+/** An empty, loading or error state in place of a table (never inside it: a wide table would cut it). */
+function tableState(name, html) {
+  $(`#${name}-state`).innerHTML = html;
+  $(`#${name}-wrap`).hidden = Boolean(html);
+}
+const blank = (title, body = '', ic = 'empty') => `<div class="blank"><span class="empty-mark">${icon(ic)}</span><strong>${title}</strong>${body}</div>`;
+
 async function loadBundles() {
-  const tbody = $('#bundles');
-  if (!S.bundles) tbody.innerHTML = '<tr><td colspan="6" class="empty">Đang đọc…</td></tr>';
+  if (!S.bundles) tableState('bundles', `<div class="card">${skeleton('Đang đọc')}</div>`);
   try {
     S.bundles = (await api('/api/bundles')).bundles;
     S.bundlesStale = false;
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="6" class="empty"><strong>Không đọc được dữ liệu đã xuất</strong>${esc(err.message)}</td></tr>`;
+    tableState('bundles', blank('Không đọc được dữ liệu đã xuất', esc(err.message), 'alert'));
     return;
   }
   renderBundles();
@@ -559,60 +1857,94 @@ function renderBundles() {
   const tbody = $('#bundles');
   const list = S.bundles ?? [];
   if (!list.length) {
-    tbody.innerHTML = '<tr><td colspan="6" class="empty"><strong>Chưa có dữ liệu đã xuất</strong>Bấm Xuất ở một profile để lưu cookie, UA và proxy của nó.</td></tr>';
+    tableState('bundles', blank('Chưa có dữ liệu đã xuất', '', 'saved'));
     return;
   }
-  tbody.innerHTML = list
+  tableState('bundles', '');
+  const LAYER_LABEL = { cookie: 'cookie', config: 'UA, proxy', fingerprint: 'fingerprint', seeds: 'số nhiễu', cache: 'dữ liệu trình duyệt' };
+  setHtml(tbody, list
     .map((b) => {
-      if (b.error) return `<tr><td colspan="6"><div class="cell-title">${esc(b.file)}</div><div class="cell-sub err-text">Không đọc được: ${esc(b.error)}</div></td></tr>`;
+      if (b.error) return `<tr><td colspan="6" class="col-title"><div class="cell-title">${esc(b.file)}</div><div class="cell-sub err-text">${clipped(`err:${b.file}`, `Không đọc được: ${b.error}`)}</div></td></tr>`;
       const exists = S.snap?.profiles.some((p) => p.id === b.source.id);
-      const sourceState = exists ? '<span class="pill good"><span class="dot"></span>Còn trong AdsPower</span>' : b.deletedAt ? `<span class="pill warn"><span class="dot"></span>Đã xóa ${esc(ago(Date.parse(b.deletedAt)))}</span>` : '<span class="pill"><span class="dot"></span>Không thấy</span>';
-      const LAYER_LABEL = { cookie: 'cookie', config: 'UA, proxy', fingerprint: 'fingerprint', seeds: 'số nhiễu', cache: 'dữ liệu trình duyệt' };
-      const layers = [...new Set([...(b.layers ?? []), ...(b.seeds ? ['seeds'] : []), ...(b.cache ? ['cache'] : [])])]
-        .map((l) => `<span class="pill">${esc(LAYER_LABEL[l] ?? l)}</span>`).join('');
+      const sourceState = exists ? '<span class="state on"><span class="dot good" aria-hidden="true"></span>Còn</span>' : b.deletedAt ? `<span class="state warn" title="${esc(fullTime(Date.parse(b.deletedAt)))}"><span class="dot warn" aria-hidden="true"></span>Đã xóa</span>` : '<span class="state"><span class="dot" aria-hidden="true"></span>Không thấy</span>';
+      const layers = [...new Set([...(b.layers ?? []), ...(b.seeds ? ['seeds'] : []), ...(b.cache ? ['cache'] : [])])];
       const domains = b.topDomains.map(([d, n]) => `${d} (${n})`).join(', ');
+      const inside = `${layers.map((l) => esc(LAYER_LABEL[l] ?? l)).join(', ')}${b.cache ? ` (${esc(b.cache.mb)} MB)` : ''}<br>${esc(b.domainCount)} domain: ${esc(domains)}<br>Mã ${esc(b.source.id)}<br>${esc(b.file)}${b.deletedAt ? `<br>Gốc đã xóa ${esc(fullTime(Date.parse(b.deletedAt)))}` : ''}`;
       return `<tr>
-        <td><div class="cell-title">#${esc(b.source.no)} ${esc(b.source.name)}</div><div class="cell-sub">${esc(b.source.groupName || 'Chưa nhóm')} · ${esc(b.file)}</div></td>
-        <td>${timeTag(Date.parse(b.exportedAt))}</td>
-        <td><div>${esc(b.cookieCount)} cookie · ${esc(b.domainCount)} domain</div><div class="cell-sub">${esc(domains)}</div></td>
-        <td><div class="pills">${layers}</div>${b.cache ? `<div class="cell-sub">cache ${esc(b.cache.mb)} MB</div>` : ''}${unbuildable(b) ? `<div class="cell-sub err-text">${UNBUILDABLE_NOTE} ${unbuildableAdvice(b, exists)}</div>` : ''}</td>
-        <td>${sourceState}</td>
-        <td class="col-actions"><div class="row-actions">
-          <button class="btn btn-sm" type="button" data-bundle-restore="${esc(b.file)}" ${exists ? 'disabled title="Profile nguồn vẫn còn"' : ''}>Khôi phục</button>
-          <button class="btn btn-sm" type="button" data-bundle-import="${esc(b.file)}" ${unbuildable(b) ? `disabled title="${UNBUILDABLE_NOTE}"` : ''}>Nạp thành profile mới</button>
-        </div></td>
+        <td class="col-title"><div class="who"><div class="name-line"><span class="name-text" title="${esc(b.source.name)}">${esc(b.source.name)}</span></div>
+          <div class="sub d"><span class="mono">#${esc(b.source.no)}</span>${b.source.groupName ? `<span class="sep" aria-hidden="true">·</span>${esc(b.source.groupName)}` : ''}</div>
+          <div class="sub m" title="${esc(`${b.cookieCount} cookie`)}">${unbuildable(b) ? flag('bad', 'Chưa đo', UNBUILDABLE_NOTE) : sourceState}<span class="sep" aria-hidden="true">·</span>${timeTag(Date.parse(b.exportedAt))}<span class="sep" aria-hidden="true">·</span><span class="num">${esc(b.cookieCount)} cookie</span></div></div></td>
+        <td class="cell-s" data-label="Xuất lúc">${timeTag(Date.parse(b.exportedAt))}</td>
+        <td class="r" data-label="Cookie"><span class="num">${esc(b.cookieCount)}</span></td>
+        <td data-label="Dữ liệu">${more(`b:${b.file}`, `${layers.length} lớp`, inside)}${unbuildable(b) ? more(`u:${b.file}`, '<span class="err-text">Chưa đo</span>', `${UNBUILDABLE_NOTE} ${unbuildableAdvice(b, exists)}`) : ''}</td>
+        <td data-label="Gốc">${sourceState}</td>
+        <td class="col-actions"><div class="row-actions">${bundleButtons(b, exists)}</div></td>
       </tr>`;
     })
-    .join('');
+    .join(''));
+}
+
+/** The two actions of a saved bundle, as on an account row: one button, the other under ⋯.
+ *  The main one is the one that can run: Khôi phục while the source profile is gone, else Nạp mới. */
+function bundleActions(b, exists) {
+  const restore = { attr: 'data-bundle-restore', act: 'restore', label: 'Khôi phục…', off: exists ? 'Profile nguồn vẫn còn' : '' };
+  const load = { attr: 'data-bundle-import', act: 'create', label: 'Tạo từ bản này…', menu: 'Tạo từ bản này…', off: unbuildable(b) ? UNBUILDABLE_NOTE : '', tip: 'Tạo profile mới từ bản này' };
+  return exists ? [load, restore] : [restore, load];
+}
+const bundleButton = (a, file, cls = 'btn btn-sm prim') => `<button class="${cls}${/\bprim\b/.test(cls) && a.label.length > 5 ? ' wide' : ''}" type="button" ${a.attr}="${esc(file)}" ${a.off ? `disabled title="${esc(a.off)}"` : a.tip ? `title="${esc(a.tip)}"` : ''}>${esc(a.label)}</button>`;
+function bundleButtons(b, exists) {
+  const [main] = bundleActions(b, exists);
+  return `${bundleButton(main, b.file)}<button class="icon-btn more-btn" type="button" data-menu="${esc(`b:${b.file}`)}" aria-haspopup="menu" aria-label="Thêm thao tác cho #${esc(b.source.no)} ${esc(b.source.name)}" title="Thêm thao tác">${icon('more', 'dots')}</button>`;
 }
 
 function renderHistory() {
   const tbody = $('#history');
   const list = [...S.jobs.values()].sort((a, b) => b.createdAt - a.createdAt);
   if (!list.length) {
-    tbody.innerHTML = '<tr><td colspan="5" class="empty"><strong>Chưa có lần chạy nào</strong></td></tr>';
+    tableState('history', blank('Chưa có lần chạy nào', '', 'history'));
     return;
   }
+  tableState('history', '');
   tbody.innerHTML = list
     .map((j) => {
       const tally = {};
       for (const it of j.items ?? []) tally[it.status] = (tally[it.status] ?? 0) + 1;
       const chips = Object.entries(tally).map(([st, n]) => pill(st, ITEM_STATUS, ` ${n}`)).join('');
-      return `<tr class="clickable" data-view-job="${esc(j.id)}" tabindex="0">
-        <td>${timeTag(j.startedAt ?? j.createdAt)}</td>
-        <td><div class="cell-title">${esc(j.title)}</div>${j.error ? `<div class="cell-sub">${esc(j.error)}</div>` : ''}</td>
-        <td><div class="pills">${chips}</div></td>
-        <td class="num">${esc(duration(j.startedAt, j.endedAt))}</td>
-        <td>${pill(j.status, JOB_STATUS)}</td>
+      return `<tr class="clickable" data-view-job="${esc(j.id)}" tabindex="0" aria-label="${esc(`${j.title}: mở trong dải hoạt động`)}">
+        <td class="h-when cell-s">${timeTag(j.startedAt ?? j.createdAt)}</td>
+        <td class="col-title"><div class="who"><div class="name-line"><span class="name-text" title="${esc(j.title)}">${esc(j.title)}</span></div>${j.error ? `<div class="sub err-text" title="${esc(j.error)}">${esc(j.error)}</div>` : ''}
+          <div class="sub m">${timeTag(j.startedAt ?? j.createdAt)}<span class="sep" aria-hidden="true">·</span><span class="num">${esc(duration(j.startedAt, j.endedAt))}</span></div></div></td>
+        <td class="h-result">${chips ? `<div class="pills">${chips}</div>` : NIL}</td>
+        <td class="r h-dur"><span class="num">${esc(duration(j.startedAt, j.endedAt))}</span></td>
+        <td class="h-status">${pill(j.status, JOB_STATUS)}</td>
       </tr>`;
     })
     .join('');
 }
 
+const TABS = ['accounts', 'quality', 'bundles', 'history'];
+/** #preview, #bundles…: a tab is reachable by its address, and the address follows the tab shown. */
+const tabOfHash = () => {
+  const h = decodeURIComponent(location.hash.slice(1));
+  return TABS.includes(h) ? h : null;
+};
+let shownTab = null;
 function renderTabs() {
-  $$('.tab').forEach((t) => t.setAttribute('aria-selected', String(t.dataset.tab === S.tab)));
-  for (const name of ['profiles', 'vault', 'bundles', 'history']) $(`#tab-${name}`).hidden = S.tab !== name;
-  if (S.tab === 'vault' && (S.vaultStale || !S.vault)) loadVault();
+  // Another tab starts at its top: the scroll of the long Profile list would hide the head of a short page under the bar.
+  if (shownTab && shownTab !== S.tab) window.scrollTo(0, 0);
+  shownTab = S.tab;
+  const want = `#${S.tab}`;
+  if (location.hash !== want && (location.hash || S.tab !== 'accounts')) history.replaceState(null, '', S.tab === 'accounts' ? location.pathname : want);
+  $$('.nav-item').forEach((t) => (t.dataset.tab === S.tab ? t.setAttribute('aria-current', 'page') : t.removeAttribute('aria-current')));
+  for (const name of TABS) $(`#tab-${name}`).hidden = S.tab !== name;
+  $('#page-title').textContent = $(`.nav-item[data-tab="${S.tab}"]`)?.dataset.title ?? '';
+  // The job strip sits between the filters and the list on Profile, above the page elsewhere.
+  const slot = $(S.tab === 'accounts' ? '#tray-accounts' : '#tray-top');
+  if ($('#tray').parentElement !== slot) slot.append($('#tray'));
+  closeMenu();
+  renderTitle();
+  if (S.tab === 'accounts') fitColumns();
+  if (S.tab === 'quality') loadQuality();
   if (S.tab === 'bundles' && (S.bundlesStale || !S.bundles)) loadBundles();
   if (S.tab === 'history') renderHistory();
 }
@@ -620,7 +1952,9 @@ function renderTabs() {
 function renderAll() {
   renderHeader();
   renderStats();
-  renderProfiles();
+  renderNotices();
+  renderRows();
+  renderRemoved();
   renderActivity();
   renderLog(true);
   renderTabs();
@@ -628,43 +1962,146 @@ function renderAll() {
 
 // ---- menu ----------------------------------------------------------------------
 
-function openMenu(button, id) {
-  const p = byId(id);
-  if (!p) return;
-  const busy = Boolean(busyOf(id));
-  const open = isOpen(id);
+const rowByKey = (key) => allRows().find((r) => r.key === key) ?? null;
+
+/** The ⋯ menu of a row, in this order of groups. */
+const MENU_GROUPS = ['open', 'data', 'email', 'delete'];
+const ACT_GROUP = {
+  open: 'open', 'open-hidden': 'open', close: 'open', login: 'open', verify: 'open', create: 'open', restore: 'open', recreate: 'open', renew: 'open',
+  export: 'data', 'change-proxy': 'data', check: 'data', report: 'data', score: 'data',
+  'link-email': 'email', link: 'email', rename: 'email', unlink: 'email', remove: 'email',
+  delete: 'delete',
+};
+
+/** Name of a row's menu, shown as the head of the bottom sheet on a phone. */
+const menuHead = (text) => `<div class="mhead" title="${esc(text)}">${esc(text)}</div>`;
+
+function openMenu(button, key) {
+  if (key.startsWith('b:')) return openBundleMenu(button, key);
+  const r = rowByKey(key);
+  if (!r) return;
+  const list = rowActions(r);
+  const entry = (a) => `<button role="menuitem" type="button" class="${a.danger ? 'danger' : ''}" data-row-act="${a.act}" data-key="${esc(key)}" ${a.off ? `disabled title="${esc(a.off)}"` : a.tip ? `title="${esc(a.tip)}"` : ''}>${icon(ACT_ICON[a.act])}<span>${esc(a.menu ?? a.label)}</span></button>`;
+  const rest = list.filter((a) => !a.main);
+  // Groups split by a line: open / login · data · email · delete. "Xóa email…" leads its group so it never sits
+  // next to "Xóa profile…".
+  const groups = MENU_GROUPS.map((g) => rest.filter((a) => (ACT_GROUP[a.act] ?? 'open') === g))
+    .map((g) => [...g.filter((a) => a.act === 'remove'), ...g.filter((a) => a.act !== 'remove')])
+    .filter((g) => g.length);
   const menu = $('#menu');
-  const dis = (cond) => (cond ? 'disabled' : '');
-  menu.innerHTML = `
-    <button role="menuitem" type="button" data-menu-act="login" ${dis(busy)}>Chạy login…</button>
-    <button role="menuitem" type="button" data-menu-act="verify" ${dis(busy)}>Kiểm đăng nhập…</button>
-    <hr>
-    ${open ? `<button role="menuitem" type="button" data-menu-act="close" ${dis(busy)}>Đóng profile</button>` : `<button role="menuitem" type="button" data-menu-act="open" ${dis(busy)}>Mở (hiện cửa sổ)</button><button role="menuitem" type="button" data-menu-act="open-hidden" ${dis(busy)}>Mở ẩn</button>`}
-    <button role="menuitem" type="button" data-menu-act="export" ${dis(busy)}>Xuất…</button>
-    <hr>
-    <button role="menuitem" type="button" class="danger" data-menu-act="delete" ${dis(busy || open)}>Xóa profile…</button>`;
-  menu.dataset.id = id;
-  menu.hidden = false;
-  const r = button.getBoundingClientRect();
-  const mw = menu.offsetWidth;
-  const mh = menu.offsetHeight;
-  menu.style.left = `${Math.max(8, Math.min(window.innerWidth - mw - 8, r.right - mw))}px`;
-  menu.style.top = `${r.bottom + mh + 8 > window.innerHeight ? Math.max(8, r.top - mh - 4) : r.bottom + 4}px`;
-  $('button:not(:disabled)', menu)?.focus();
+  const p = r.p ?? r.x?.profile;
+  menu.innerHTML = `${menuHead([p?.no ? `#${p.no}` : '', r.email || p?.name || ''].filter(Boolean).join(' · '))}${groups.map((g) => g.map(entry).join('')).join('<hr>')}`;
+  showMenu(menu, button, key);
 }
 
+/** Menu of a saved bundle: the action that is not on the row. */
+function openBundleMenu(button, key) {
+  const file = key.slice(2);
+  const b = S.bundles?.find((x) => x.file === file);
+  if (!b) return;
+  const exists = S.snap?.profiles.some((p) => p.id === b.source.id);
+  const [, ...rest] = bundleActions(b, exists);
+  const menu = $('#menu');
+  menu.innerHTML = menuHead(`#${b.source.no} · ${b.source.name}`) + rest.map((a) => `<button role="menuitem" type="button" ${a.attr}="${esc(file)}" ${a.off ? `disabled title="${esc(a.off)}"` : a.tip ? `title="${esc(a.tip)}"` : ''}>${icon(ACT_ICON[a.act])}<span>${esc(a.menu ?? a.label)}</span></button>`).join('');
+  showMenu(menu, button, key);
+}
+
+/** Very wide screens zoom the page (style.css). Returns [z, k]: z = CSS zoom of the page, k = how many of the
+ *  units getBoundingClientRect reports make one screen pixel (1 or 1/z, depending on the browser's zoom model). */
+function zoomUnits() {
+  const z = parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
+  const b = document.body;
+  const ratio = b.offsetWidth ? b.getBoundingClientRect().width / b.offsetWidth : 1;
+  return [z, ratio / z];
+}
+
+function showMenu(menu, button, key) {
+  menu.dataset.id = key;
+  menu.hidden = false;
+  $$('[aria-expanded="true"][data-menu]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+  button.setAttribute('aria-expanded', 'true');
+  const sheet = window.matchMedia('(max-width: 720px)').matches;
+  $('#scrim').hidden = !sheet;
+  menu.style.left = '';
+  menu.style.top = '';
+  if (!sheet) {
+    // Everything in screen pixels, then back to the page's own (zoomed) pixels for left / top.
+    const [z, k] = zoomUnits();
+    const px = (v) => v / k;
+    const rect = button.getBoundingClientRect();
+    const m = menu.getBoundingClientRect();
+    const mw = px(m.width);
+    const mh = px(m.height);
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    const left = Math.max(8, Math.min(W - mw - 8, px(rect.right) - mw));
+    const top = px(rect.bottom) + mh + 8 > H ? Math.max(8, px(rect.top) - mh - 4) : px(rect.bottom) + 4;
+    menu.style.left = `${left / z}px`;
+    menu.style.top = `${top / z}px`;
+  }
+  menuAnchor = button;
+  $('button:not(:disabled)', menu)?.focus({ preventScroll: true });
+}
+
+let menuAnchor = null;
 function closeMenu() {
   $('#menu').hidden = true;
+  $('#scrim').hidden = true;
+  $$('[aria-expanded="true"][data-menu]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+}
+
+function rowAction(act, key) {
+  const r = rowByKey(key);
+  if (!r) return;
+  const id = r.p?.id;
+  const ref = r.p ? (r.email ? `acc:${r.email}` : `unl:${id}`) : r.key;
+  switch (act) {
+    case 'open':
+    case 'open-hidden':
+    case 'close':
+    case 'login':
+    case 'verify':
+    case 'export':
+    case 'delete':
+      return runAction(act, [id]);
+    case 'details':
+      return detailsDialog(r);
+    case 'score':
+      return scoreDialog(r);
+    case 'report':
+      return showReport(id ?? r.x.profile.id);
+    case 'create':
+      return quickCreateDialog({ emails: [r.email] });
+    case 'link-email':
+      return S.vault ? linkEmailDialog({ profile: r.p }) : toast('Đang đọc kho tài khoản, thử lại sau vài giây', 'bad');
+    case 'unlink':
+      return vaultSimple('/api/accounts/unlink', { email: r.email }, `Đã bỏ gắn ${r.email} (profile không bị đổi)`);
+    case 'rename':
+      return vaultAction('rename', ref);
+    case 'check':
+      return actNow('fidelity', { profileIds: [id] });
+    case 'change-proxy':
+      return PXB.on ? changeProxyDialog(r) : toast(PXB_OFF, 'bad');
+    default:
+      return vaultAction(act, ref);
+  }
 }
 
 // ---- dialogs ---------------------------------------------------------------------
 
 function openDialog({ title, body, confirm, danger = false, validate, onConfirm, wide = false, viewOnly = false }) {
   const dlg = $('#dlg');
+  if (dlg.open) dlg.close();
+  S.progressJob = null;
+  // Take the element back from the Tạo profile / Cài đặt screens (views.js shell): their handlers and classes go.
+  popClose();
+  dlg.className = 'dialog';
+  delete dlg.dataset.screen;
+  dlg.onclick = dlg.onkeydown = dlg.onfocusout = dlg.oncancel = dlg.onclose = null;
   dlg.innerHTML = `
-    <div class="dlg-head"><h2>${esc(title)}</h2><button class="icon-btn" type="button" data-close aria-label="Đóng">×</button></div>
+    <div class="dlg-head"><h2 id="dlg-title">${esc(title)}</h2><button class="icon-btn" type="button" data-close aria-label="Đóng">${icon('close')}</button></div>
     <div class="dlg-body">${body}</div>
-    <div class="dlg-foot">${viewOnly ? '' : '<button class="btn" type="button" data-close>Hủy</button>'}<button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" type="button" data-ok>${esc(confirm)}</button></div>`;
+    <div class="dlg-foot">${viewOnly ? '' : '<button class="btn" type="button" data-close>Hủy</button>'}<button class="btn ${viewOnly ? '' : danger ? 'btn-danger' : 'btn-primary'}" type="button" data-ok>${esc(confirm)}</button></div>`;
   onConfirm ??= async () => {};
   dlg.style.width = wide ? 'min(760px, calc(100vw - 32px))' : '';
   const ok = $('[data-ok]', dlg);
@@ -677,47 +2114,47 @@ function openDialog({ title, body, confirm, danger = false, validate, onConfirm,
   $$('[data-close]', dlg).forEach((b) => (b.onclick = () => dlg.close()));
   ok.onclick = async () => {
     ok.disabled = true;
+    ok.setAttribute('aria-busy', 'true');
     try {
-      await onConfirm(dlg);
-      dlg.close();
+      // A confirm that replaced this dialog with another one returns true: leave it open.
+      if ((await onConfirm(dlg)) !== true) dlg.close();
     } catch {
       check();
+    } finally {
+      ok.removeAttribute('aria-busy');
     }
   };
+  dlg.setAttribute('aria-labelledby', 'dlg-title');
   dlg.showModal();
   $('input:not([type="checkbox"]):not([type="radio"]), select', dlg)?.focus();
 }
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EMAIL_RE = /^[^\s@:;,|<>()\\\/"=]+@(?:[^\s@:;,|<>()\\\/"'=.]+\.)+(?:\p{L}{2,24}|xn--[a-z0-9-]{2,})$/iu; // as src/ui/accounts.js
 
 function checkDialog(ids, login) {
   const ps = ids.map(byId).filter(Boolean);
   const site = S.sites.find((s) => s.canLogin)?.site ?? S.sites[0]?.site ?? 'claude.ai';
   const siteOptions = S.sites.map((s) => `<option value="${esc(s.site)}"></option>`).join('');
-  const openOnes = ps.filter((p) => isOpen(p.id));
-  const mailNote = S.config.mail
-    ? 'Email xác minh được đọc tự động rồi mở trong profile; mỗi profile chờ email tối đa 2 phút.'
-    : '<strong>Chưa có API key hệ thống email</strong> (Cài đặt ở tab Kho): profile mất đăng nhập chỉ được báo, không đăng nhập lại.';
   const rows = ps
     .map((p) => `<tr>
-      <td><div class="cell-title">#${esc(p.no)} ${esc(p.name)}</div>${isOpen(p.id) ? '<div class="cell-sub">Đang mở: sẽ bỏ qua</div>' : ''}</td>
+      <td><div class="cell-title">#${esc(p.no)} ${esc(p.name)}</div>${isOpen(p.id) ? '<div class="cell-sub">Đang mở: bỏ qua</div>' : ''}</td>
       ${login ? `<td><input class="input" type="email" data-email="${esc(p.id)}" value="${esc(p.email)}" placeholder="email đăng nhập" aria-label="Email cho ${esc(p.name)}"></td>` : ''}
     </tr>`)
     .join('');
+  const note = !login ? '' : S.config.mail
+    ? '<div class="note warn">Cửa sổ sẽ hiện; captcha giải tay trong 180 giây.</div>'
+    : '<div class="note warn">Thiếu API key email: chỉ báo, không đăng nhập lại.</div>';
   openDialog({
-    title: login ? `Chạy login · ${ps.length} profile` : `Kiểm đăng nhập · ${ps.length} profile`,
-    confirm: login ? 'Bắt đầu chạy login' : 'Bắt đầu kiểm',
+    title: login ? `Đăng nhập lại · ${ps.length} profile` : `Kiểm tra đăng nhập · ${ps.length} profile`,
+    confirm: login ? 'Đăng nhập lại' : 'Kiểm tra',
     wide: login,
     body: `
       <label class="field"><span>Trang</span><input class="input" id="f-site" list="f-sites" value="${esc(site)}" autocomplete="off"><datalist id="f-sites">${siteOptions}</datalist></label>
-      <div class="note">${login
-        ? `Lần lượt từng profile: mở → vào trang kiểm còn đăng nhập không → nếu mất thì đăng nhập lại bằng email → đóng. ${mailNote}`
-        : 'Lần lượt từng profile: mở → vào trang kiểm còn đăng nhập không → đóng. Không đăng nhập lại.'}</div>
-      ${openOnes.length ? `<div class="note warn">${openOnes.length} profile đang mở sẽ bị bỏ qua để không đóng trình duyệt đang dùng.</div>` : ''}
+      ${note}
       <div class="table-wrap"><table class="mini"><thead><tr><th>Profile</th>${login ? '<th>Email đăng nhập</th>' : ''}</tr></thead><tbody>${rows}</tbody></table></div>
       ${login
-        ? '<div class="note warn"><strong>Cửa sổ trình duyệt sẽ hiện.</strong> Gặp captcha thì giải tay trong cửa sổ đó (tối đa 180 giây); đầu dashboard sẽ báo.</div><input type="checkbox" id="f-show" checked hidden>'
-        : '<label class="check"><input type="checkbox" id="f-show"><span>Hiện cửa sổ trình duyệt<small>Chạy ẩn thì trang web thấy màn hình 800×600, khác lúc bạn dùng profile bình thường.</small></span></label>'}`,
+        ? '<input type="checkbox" id="f-show" checked hidden>'
+        : `<div class="with-info"><label class="check" title="Chạy ẩn thì trang web thấy màn hình 800×600, khác lúc dùng bình thường"><input type="checkbox" id="f-show"><span>Hiện cửa sổ</span></label>${info('hidden-mode', 'Chạy ẩn thì trang web thấy màn hình 800×600, khác lúc dùng bình thường.')}</div>`}`,
     validate: (dlg) => {
       const s = $('#f-site', dlg).value.trim();
       if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(s)) return false;
@@ -739,7 +2176,9 @@ const UNBUILDABLE_NOTE = 'Không đo fingerprint: máy này không tạo profile
 function unbuildableAdvice(b, exists) {
   const better = (S.bundles ?? []).find((x) => !x.error && x.measured && x.source.id === b.source.id);
   if (better) return `Dùng bản đã đo của profile này: ${esc(better.file)}.`;
-  if (exists) return 'Đóng profile gốc rồi bấm Xuất để có bản dùng được (profile thật phải gắn email trước).';
+  // A locked profile cannot be exported: do not send the owner to try.
+  if (exists && gateBlocked(byId(b.source.id))) return 'Profile gốc bị khóa vì không đạt kiểm tra nên không Xuất để đo lại được: cookie vẫn nằm trong file này.';
+  if (exists) return 'Đóng profile gốc rồi bấm "Xuất dữ liệu" để có bản dùng được.';
   return 'Profile gốc không còn trong danh sách: bấm Khôi phục để lấy từ thùng rác (chưa quá 30 ngày) rồi Xuất.';
 }
 
@@ -747,61 +2186,91 @@ function exportDialog(ids) {
   const ps = ids.map(byId).filter(Boolean);
   const must = Boolean(S.config.needsMeasured);
   const openNow = must ? ps.filter((p) => isOpen(p.id)) : [];
+  const lone = ps.filter((p) => !p.linked).length;
   openDialog({
     title: `Xuất dữ liệu · ${ps.length} profile`,
-    confirm: 'Xuất',
+    confirm: 'Xuất dữ liệu',
     body: `
-      <div class="note">Lưu cookie, User-Agent và proxy của từng profile. Profile không bị sửa.</div>
-      ${openNow.length ? `<div class="note warn">Đang mở nên sẽ không xuất được: ${openNow.map((p) => `#${esc(p.no)} ${esc(p.name)}`).join(', ')}. Đóng rồi xuất lại.</div>` : ''}
-      <label class="check"><input type="checkbox" id="f-measure" ${must ? 'checked disabled' : ''}><span>Đo fingerprint trong trình duyệt<small>${must
-        ? 'Bắt buộc trên máy này: bản không đo không dựng lại được profile. Mở profile ẩn một lần (khoảng 15 giây). Profile đang mở thì không xuất được.'
-        : 'Mở profile ẩn một lần để đo WebGL, CPU, RAM, giúp profile tạo lại giống hơn. Profile đang mở thì không xuất được khi chọn đo.'}</small></span></label>`,
+      ${openNow.length ? `<div class="note warn">Đang mở, không xuất được: ${openNow.map((p) => `#${esc(p.no)} ${esc(p.name)}`).join(', ')}.</div>` : ''}
+      ${lone ? `<div class="note">${lone} profile chưa gắn email: cookie không tự cập nhật.</div>` : ''}
+      <div class="with-info"><label class="check" title="${must ? 'Bắt buộc trên máy này: bản không đo không dựng lại được profile.' : 'Giúp profile tạo lại giống hơn.'} Mở chạy ngầm một lần, khoảng 15 giây; profile đang mở thì không đo được."><input type="checkbox" id="f-measure" ${must ? 'checked disabled' : ''}><span>Đo fingerprint${must ? ' (bắt buộc)' : ''}</span></label>
+      ${info('measure', `${must ? 'Bắt buộc trên máy này: bản không đo không dựng lại được profile.' : 'Giúp profile tạo lại giống hơn.'} Mở chạy ngầm một lần, khoảng 15 giây; profile đang mở thì không đo được.`)}</div>`,
     onConfirm: (dlg) => act('export', { profileIds: ps.map((p) => p.id), measure: $('#f-measure', dlg).checked }),
   });
 }
 
-// store=true: the vault's "Xóa" — always export + measure + back up, then delete (the bundle is the
-// baseline every later fidelity check compares against).
-function deleteDialog(ids, { store = false } = {}) {
+// The Delete box of a server that has config.directDelete: one tick (default off), one click, no typed names.
+// A server without the flag still wants the typed names: deleteDialogOld below.
+const DEL_LINE = { keep: 'Lưu rồi mới xóa.', lose: 'Đăng nhập sẽ mất.' };
+function deleteDialog(ids) {
+  if (!S.config?.directDelete) return deleteDialogOld(ids);
+  const ps = ids.map(byId).filter(Boolean);
+  if (!ps.length) return;
+  const list = ps.map((p) => `<li><span class="del-no">#${esc(p.no)}</span> <span class="cut">${esc(String(p.name).trim() ? p.name : p.email || p.id)}</span></li>`).join('');
+  openDialog({
+    title: `Xóa ${ps.length} profile`,
+    confirm: `Xóa ${ps.length} profile`,
+    danger: true,
+    body: `
+      <ul class="plain del-list" tabindex="0" aria-label="Sẽ xóa">${list}</ul>
+      <label class="check"><input type="checkbox" id="f-del-save"><span>Lưu dữ liệu trước khi xóa</span></label>
+      <p class="del-line" id="f-del-line" aria-live="polite">${DEL_LINE.lose}</p>`,
+    // Runs at every change: the one line follows the tick.
+    validate: (dlg) => {
+      $('#f-del-line', dlg).textContent = $('#f-del-save', dlg).checked ? DEL_LINE.keep : DEL_LINE.lose;
+      return true;
+    },
+    onConfirm: (dlg) => act('delete-profiles', { profileIds: ps.map((p) => p.id), save: $('#f-del-save', dlg).checked }).then((job) => followTrash(job, ps)),
+  });
+  $('#dlg').classList.add('del');
+  const box = $('#dlg');
+  box.onkeydown = (e) => { if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) e.preventDefault(); };
+  $('[data-close]', box)?.focus();
+}
+
+// Real profiles only ever go through retire; "Chỉ xóa" is offered when every selected profile is a TEST one.
+function deleteDialogOld(ids) {
   const ps = ids.map(byId).filter(Boolean);
   const real = ps.filter((p) => !p.isTest);
   const openOnes = ps.filter((p) => isOpen(p.id));
+  // What the server asks to be typed: the exact name, or the id for a profile with no name.
+  const typed = (p) => (String(p.name).trim() ? p.name : p.id);
   const confirmRows = ps
     .map((p) => p.isTest
-      ? `<div class="confirm-row"><div><span class="cell-title">#${esc(p.no)} ${esc(p.name)}</span> <span class="pill test">TEST</span></div><div class="cell-sub">Profile thử: không cần gõ xác nhận.</div></div>`
-      : `<div class="confirm-row"><div class="cell-title">#${esc(p.no)} ${esc(p.name)}</div>
-          <label class="field"><span>Gõ lại đúng tên để xác nhận: <code>${esc(p.name)}</code></span>
+      ? `<div class="confirm-row"><div><span class="cell-title">#${esc(p.no)} ${esc(p.name)}</span> <span class="pill test">TEST</span></div></div>`
+      : `<div class="confirm-row"><div class="cell-title">#${esc(p.no)} ${esc(p.name)} <span class="pill ${p.linked ? '' : 'warn'}">${p.linked ? esc(p.email) : 'chưa gắn email'}</span></div>
+          <label class="field"><span>Gõ lại ${String(p.name).trim() ? 'tên' : 'mã'}: <code>${esc(typed(p))}</code></span>
           <input class="input" data-confirm="${esc(p.id)}" autocomplete="off" spellcheck="false"></label></div>`)
     .join('');
-  // A real profile is deleted only after its data is saved, and data is saved only for a profile
-  // linked to an email: a real profile with no email cannot be deleted here. "Chỉ xóa" is for TEST only.
-  const blocked = ps.filter((p) => !canSave(p));
-  const choice = !real.length && !store;
-  const modeChoice = blocked.length
-    ? `<input type="radio" name="f-mode" value="retire" checked hidden>
-       <div class="note bad"><strong>${blocked.length} profile chưa gắn email</strong> (${blocked.map((p) => `#${esc(p.no)}`).join(', ')}): không xóa được. Profile thật chỉ xóa sau khi đã lưu dữ liệu, mà dữ liệu chỉ lưu cho profile đã gắn email. Gắn email cho nó ở tab Kho tài khoản trước.</div>`
-    : !choice
-    ? `<input type="radio" name="f-mode" value="retire" checked hidden>
-       <div class="note">Trước khi xóa, công cụ lưu cookie, UA, proxy, fingerprint (mở ẩn một lần, khoảng 15 giây) và bản chép dữ liệu trình duyệt, kiểm lại, rồi mới xóa. Lưu không được thì dừng và báo, không xóa. Profile vào thùng rác 30 ngày, không chiếm chỗ.</div>`
+  const noEmail = ps.some((p) => !p.linked && !p.isTest);
+  const choice = !real.length;
+  const saved = 'Lưu cookie, UA, proxy, fingerprint, dữ liệu trình duyệt, kiểm lại rồi mới xóa; lỗi thì không xóa.';
+  const facts = [
+    choice ? '' : saved,
+    real.length ? `<strong>${real.length} profile thật</strong> vào thùng rác 30 ngày; localStorage/IndexedDB chỉ còn trong bản đã lưu.` : '',
+    ps.some((p) => p.linked) ? 'Email và dữ liệu vẫn trong kho; bỏ hẳn thì dùng “Xóa email”.' : '',
+    noEmail ? 'Chưa gắn email: bản lưu nằm ở “Dữ liệu đã xuất”.' : '',
+  ].filter(Boolean);
+  const modeChoice = !choice
+    ? '<input type="radio" name="f-mode" value="retire" checked hidden>'
     : `<div class="radio-group">
-        <label class="check"><input type="radio" name="f-mode" value="retire" checked><span>Lưu dữ liệu rồi xóa (khuyên dùng)<small>Lưu cookie, UA, proxy, fingerprint (mở ẩn một lần, khoảng 15 giây) và dữ liệu trình duyệt trước khi xóa, để khôi phục được về sau.</small></span></label>
-        <label class="check"><input type="radio" name="f-mode" value="delete"><span>Chỉ xóa (chỉ profile thử)<small>Không lưu gì. Chỉ khôi phục được từ thùng rác trong 30 ngày.</small></span></label>
+        <label class="check"><input type="radio" name="f-mode" value="retire" checked><span>Lưu rồi xóa<small>${saved}</small></span></label>
+        <label class="check"><input type="radio" name="f-mode" value="delete"><span>Chỉ xóa<small>Không lưu gì; còn trong thùng rác 30 ngày.</small></span></label>
       </div>`;
   openDialog({
-    title: store ? `Xóa trình duyệt của ${ps.length} tài khoản (email vẫn giữ)` : `Xóa ${ps.length} profile`,
-    confirm: store ? 'Lưu dữ liệu rồi xóa trình duyệt' : 'Xóa profile',
+    title: `Xóa ${ps.length} profile`,
+    confirm: choice ? 'Xóa profile' : 'Lưu rồi xóa',
     danger: true,
     body: `
-      ${real.length && !blocked.length ? `<div class="note bad"><strong>${real.length} profile thật.</strong> Profile bị xóa vào thùng rác AdsPower 30 ngày: thùng rác giữ fingerprint nhưng mất localStorage/IndexedDB (bản chép đã lưu được đưa lại khi khôi phục).</div>` : ''}
-      ${openOnes.length ? `<div class="note warn">${openOnes.length} profile đang mở: đóng chúng trước, server sẽ từ chối xóa.</div>` : ''}
-      ${store ? '<div class="note">Chỉ xóa trình duyệt: email và dữ liệu đã lưu vẫn ở trong kho, khôi phục lại được. Muốn bỏ hẳn tài khoản thì dùng "Xóa email".</div>' : ''}
+      ${facts.length ? `<ul class="plain note bad">${facts.map((x) => `<li>${x}</li>`).join('')}</ul>` : ''}
+      ${openOnes.length ? `<div class="note warn">${openOnes.length} profile đang mở: đóng trước.</div>` : ''}
       ${modeChoice}
-      ${blocked.length ? '' : confirmRows}`,
+      ${confirmRows}`,
     validate: (dlg) => {
-      if (blocked.length) return false;
       let ok = true;
       for (const input of $$('[data-confirm]', dlg)) {
-        const match = input.value === byId(input.dataset.confirm)?.name;
+        const p = byId(input.dataset.confirm);
+        const match = Boolean(p) && input.value === typed(p);
         input.classList.toggle('ok', match);
         ok &&= match;
       }
@@ -812,7 +2281,7 @@ function deleteDialog(ids, { store = false } = {}) {
       $$('[data-confirm]', dlg).forEach((i) => (confirm[i.dataset.confirm] = i.value));
       const mode = $('input[name="f-mode"]:checked', dlg).value;
       return act('delete', { profileIds: ps.map((p) => p.id), mode, confirm }).then(() => {
-        for (const p of ps) S.selected.delete(p.id);
+        for (const p of ps) S.selected.delete(`p:${p.id}`);
       });
     },
   });
@@ -827,18 +2296,21 @@ function groupOptions(selected) {
 function importDialog(file, restore) {
   const b = S.bundles?.find((x) => x.file === file);
   if (!b) return;
+  const src = `<strong>#${esc(b.source.no)} ${esc(b.source.name)}</strong>`;
+  const facts = restore && unbuildable(b)
+    ? [`Chỉ lấy lại ${src} từ thùng rác (nguyên fingerprint).`, `${UNBUILDABLE_NOTE} Hết trong thùng rác thì dừng.`]
+    : restore
+    ? [`Lấy ${src} từ thùng rác (nguyên fingerprint).`, `Không còn thì tạo mới, sẽ khác: ${esc(recreateDiffs(b))}.`, b.cache ? 'Dữ liệu trình duyệt đã lưu được chép lại.' : '']
+    : [`Tạo mới từ ${src} (${esc(b.cookieCount)} cookie, UA, proxy); sẽ khác: ${esc(recreateDiffs(b))}.`];
   openDialog({
-    title: restore ? 'Khôi phục profile' : 'Nạp dữ liệu thành profile mới',
+    title: restore ? 'Khôi phục profile' : 'Tạo profile từ bản đã lưu',
     confirm: restore ? 'Khôi phục' : 'Tạo profile',
     body: `
-      <div class="note">${restore && unbuildable(b)
-        ? `Chỉ lấy lại được <strong>#${esc(b.source.no)} ${esc(b.source.name)}</strong> từ thùng rác AdsPower (giữ nguyên profile và fingerprint). ${UNBUILDABLE_NOTE} Không còn trong thùng rác thì việc này sẽ dừng, không tạo gì.`
-        : restore
-        ? `Tìm <strong>#${esc(b.source.no)} ${esc(b.source.name)}</strong> trong thùng rác AdsPower trước (giữ nguyên profile và fingerprint). Không còn thì tạo profile mới từ dữ liệu đã lưu; khi đó sẽ khác: ${esc(recreateDiffs(b))}.${b.cache ? ' Thư mục dữ liệu trình duyệt đã sao lưu sẽ được chép lại.' : ''}`
-        : `Tạo một profile <strong>mới</strong> với ${esc(b.cookieCount)} cookie, UA và proxy của <strong>#${esc(b.source.no)} ${esc(b.source.name)}</strong>. Sẽ khác profile cũ: ${esc(recreateDiffs(b))}.`}</div>
-      ${restore && !unbuildable(b) ? '<label class="check"><input type="checkbox" id="f-recreate"><span>Bỏ qua thùng rác, luôn tạo profile mới</span></label>' : ''}
-      ${restore && unbuildable(b) ? '' : `<label class="check"><input type="checkbox" id="f-test" ${restore ? '' : 'checked'}><span>Tạo dạng profile TEST<small>Tên thêm tiền tố ${esc(S.config.testPrefix)}, vào Chưa nhóm, dùng proxy thử thay cho proxy của nguồn. Dùng để thử trước khi làm thật.</small></span></label>
-      <label class="field"><span>Tên profile mới (bỏ trống = tên nguồn)</span><input class="input" id="f-name" maxlength="100" placeholder="${esc(b.source.name)}"></label>`}
+      <ul class="plain note">${facts.filter(Boolean).map((x) => `<li>${x}</li>`).join('')}</ul>
+      ${restore && !unbuildable(b) ? '<label class="check"><input type="checkbox" id="f-recreate"><span>Bỏ qua thùng rác, tạo mới</span></label>' : ''}
+      ${restore && unbuildable(b) ? '' : `<div class="with-info"><label class="check" title="Tên thêm tiền tố ${esc(S.config.testPrefix)}, vào Chưa nhóm, dùng proxy thử"><input type="checkbox" id="f-test" ${restore ? '' : 'checked'}><span>Tạo dạng TEST</span></label>
+      ${info('as-test', `Tên thêm tiền tố ${esc(S.config.testPrefix)}, vào Chưa nhóm, dùng proxy thử.`)}</div>
+      <label class="field"><span>Tên mới (trống = tên gốc)</span><input class="input" id="f-name" maxlength="100" placeholder="${esc(b.source.name)}"></label>`}
       <label class="field"><span>Nhóm</span><select class="input" id="f-group">${groupOptions('')}</select></label>`,
     onConfirm: (dlg) =>
       act(restore ? 'restore' : 'import', {
@@ -851,25 +2323,62 @@ function importDialog(file, restore) {
   });
 }
 
+// What a recreate from saved data does not reproduce (measured 2026-11-15 and 2026-12-03). Voices differ only
+// for a profile whose User-Agent is not macOS: on the two macOS-UA profiles measured they matched. canvas /
+// WebGL image / audio when the data has no noise seeds; platformVersion unless the data has the source's
+// uaData AND the server can write it (S.config.clientHints). b = bundle summary.
+function recreateDiffs(b) {
+  const d = [];
+  if (!b.seeds) d.push('nhiễu canvas', 'ảnh WebGL', 'audio');
+  if (!/Macintosh/.test(b.ua ?? '')) d.push('giọng đọc');
+  if (!(b.hints && S.config.clientHints)) d.push('platformVersion');
+  if (!d.length) return 'chỉ mã profile và ghi chú';
+  return d.join(', ') + (b.seeds ? '' : ' (dữ liệu này không có số nhiễu)');
+}
+
 // ---- vault ---------------------------------------------------------------------------
 
+/** What the vault was read for: when the live list no longer matches it, read again. */
+const vaultKey = () => (S.snap?.profilesAt ? S.snap.profiles.map((p) => `${p.id}:${p.linked ? p.email : ''}`).join(',') : '');
+
+let vaultTimer = null;
+function scheduleVault(ms) {
+  clearTimeout(vaultTimer);
+  S.vaultKey = vaultKey();
+  vaultTimer = setTimeout(loadVault, ms);
+}
+
+let vaultLoading = null;
 async function loadVault() {
-  const tbody = $('#vault');
-  if (!S.vault) tbody.innerHTML = '<tr><td colspan="5" class="empty">Đang đọc…</td></tr>';
-  try {
-    S.vault = (await api('/api/vault')).vault;
-    S.vaultStale = false;
-    // The vault reads the limit fresh (it may have been learned from a refusal since the page connected).
-    if (S.config && 'limit' in S.vault && (S.config.planLimit !== S.vault.limit || S.config.planLimitStated !== S.vault.limitStated)) {
-      S.config.planLimit = S.vault.limit;
-      S.config.planLimitStated = S.vault.limitStated;
-      renderStats();
-    }
-  } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="5" class="empty"><strong>Không đọc được kho</strong>${esc(err.message)}</td></tr>`;
-    return;
+  if (vaultLoading) {
+    scheduleVault(1000);
+    return vaultLoading;
   }
-  renderVault();
+  S.vaultKey = vaultKey();
+  vaultLoading = (async () => {
+    try {
+      S.vault = (await api('/api/vault', undefined, { timeout: 45_000 })).vault;
+      S.vaultError = null;
+      try {
+        localStorage.setItem(SAVED_SEEN_KEY, [...S.vault.accounts, ...S.vault.unlinked].some((x) => x.bundle || x.fidelity || x.status === 'lost') ? '1' : '0');
+      } catch {
+        // storage off: the placeholder shows while reading, as before
+      }
+      // The vault reads the limit fresh (it may have been learned from a refusal since the page connected).
+      if (S.config && 'limit' in S.vault) {
+        S.config.planLimit = S.vault.limit;
+        S.config.planLimitStated = S.vault.limitStated;
+      }
+    } catch (err) {
+      S.vaultError = err.message;
+    }
+    renderStats();
+    renderNotices();
+    renderRows();
+    renderRemoved();
+    if (typeof isScreen === 'function' && isScreen('create')) updateCreate(); // emails and free proxies are now known
+  })().finally(() => (vaultLoading = null));
+  return vaultLoading;
 }
 
 const VERDICT = {
@@ -892,7 +2401,7 @@ function statusCell(x, v) {
         <div class="cell-sub">Xóa ${x.deletedAt ? timeTag(x.deletedAt) : '—'} · khôi phục giữ nguyên fingerprint</div>`;
     }
     case 'expired':
-      return `<span class="pill bad"><span class="dot"></span>Hết hạn thùng rác</span><div class="cell-sub${unbuildable(x.bundle) ? ' err-text' : ''}">${unbuildable(x.bundle) ? UNBUILDABLE_NOTE : 'Khôi phục sẽ tạo profile mới từ dữ liệu đã lưu (khác 5 trường fingerprint)'}</div>`;
+      return `<span class="pill bad"><span class="dot"></span>Hết hạn thùng rác</span><div class="cell-sub${unbuildable(x.bundle) ? ' err-text' : ''}">${unbuildable(x.bundle) ? UNBUILDABLE_NOTE : `Khôi phục sẽ tạo profile mới từ dữ liệu đã lưu. Sẽ khác: ${esc(recreateDiffs(x.bundle))}`}</div>`;
     default:
       return '<span class="pill bad"><span class="dot"></span>Mất profile</span><div class="cell-sub">Đã xóa, hết hạn thùng rác, không có bản gốc</div>';
   }
@@ -902,32 +2411,32 @@ function baselineCell(x) {
   const b = x.bundle;
   if (!b) {
     if (x.status === 'none') return '<span class="muted small">—</span>';
-    if (x.status === 'active') return '<span class="muted small">Chưa lưu dữ liệu lần nào</span>';
+    if (x.status === 'active') return '<span class="muted small">Chưa lưu lần nào</span>';
     return '<span class="small err-text">Không có bản gốc, không có bản sao lưu dữ liệu</span>';
   }
   const chip = (ok, text) => `<span class="pill ${ok ? 'good' : 'warn'}">${ok ? '✓' : '✗'} ${esc(text)}</span>`;
-  return `<div>${timeTag(Date.parse(b.exportedAt))} · ${esc(b.cookieCount)} cookie</div>
+  return `<div class="small">${timeTag(Date.parse(b.exportedAt))} · ${esc(b.cookieCount)} cookie</div>
     ${b.cookiesUpdatedAt ? `<div class="cell-sub">Cookie cập nhật ${timeTag(Date.parse(b.cookiesUpdatedAt))}</div>` : ''}
     <div class="pills">${chip(b.measured, 'fingerprint')}${chip(Boolean(b.seeds), 'số nhiễu')}${chip(Boolean(b.cache), 'dữ liệu trình duyệt')}</div>`;
 }
 
 function fidelityCell(x, ref) {
   const f = x.fidelity;
-  if (!f) return '<span class="muted small">Chưa đối chiếu</span>';
+  if (!f) return '';
   const [text, tone] = VERDICT[f.verdict] ?? [f.verdict, 'neutral'];
   const s = f.summary;
-  return `<span class="pill ${tone}"><span class="dot"></span>${esc(text)}</span>
+  return `<div class="pills"><span class="pill ${tone}"><span class="dot"></span>${esc(text)}</span></div>
     <div class="cell-sub">${esc(`${s.ok}/${s.total - s.skip} khớp${s.diff ? ` · ${s.diff} lệch` : ''}${s.known ? ` · ${s.known} khác đã biết` : ''}`)} · ${timeTag(f.at)}</div>
-    ${f.gate ? `<div class="cell-sub ${f.gate.verdict === 'pass' ? '' : 'err-text'}">Cổng kiểm: ${f.gate.verdict === 'not-measured' ? 'chưa đo được' : `${f.gate.verdict === 'pass' ? 'đạt' : 'TRƯỢT'} ${esc(f.gate.passed)}/${esc(f.gate.total)}`}</div>` : ''}
-    <button class="link-btn" type="button" data-report="${esc(ref)}">Xem phiếu đối chiếu</button>`;
+    ${f.gate ? `<div class="cell-sub ${f.gate.verdict === 'pass' ? '' : 'err-text'}">Kiểm tra profile dựng lại: ${f.gate.verdict === 'not-measured' ? 'chưa kiểm tra được' : `${f.gate.verdict === 'pass' ? 'đạt' : 'KHÔNG ĐẠT'} ${esc(f.gate.passed)}/${esc(f.gate.total)}`}</div>` : ''}
+    <button class="link-btn" type="button" data-row-act="report" data-key="${esc(ref)}">Đối chiếu với bản gốc</button>`;
 }
 
 function vaultProxyCell(x, v) {
   const p = x.proxy;
-  if (!p) return x.status === 'none' ? '<span class="muted small">Tự gán khi tạo</span>' : '<span class="muted small">—</span>';
+  if (!p) return x.status === 'none' ? '<span class="muted small">Chưa có</span>' : '<span class="muted small">—</span>';
   if (p.missing) return `<span class="small err-text">Proxy #${esc(p.id)} không còn trong AdsPower</span>`;
   const over = p.used > v.proxyLimit;
-  return `<span class="pill ${over ? 'bad' : p.needsChange ? 'warn' : p.test ? 'test' : ''}">#${esc(p.id)} · ${esc(p.used)}/${esc(v.proxyLimit)}</span>${over ? '<div class="cell-sub err-text">Vượt giới hạn</div>' : ''}${p.needsChange ? '<div class="cell-sub err-text">Từng chạy email đã xóa: cần đổi</div>' : ''}<div class="cell-sub">${esc(p.type)}${p.test ? ' · proxy thử' : ''}</div>`;
+  return `<span class="pill ${over ? 'bad' : p.needsChange ? 'warn' : p.test ? 'test' : ''}">#${esc(p.id)} · ${esc(p.used)}/${esc(v.proxyLimit)}</span>${over ? '<div class="cell-sub err-text">Vượt giới hạn</div>' : ''}${p.needsChange ? '<div class="cell-sub err-text">Cần đổi proxy</div>' : ''}<div class="cell-sub">${[esc(savedKind(p.type)), p.test ? 'proxy thử' : ''].filter(Boolean).join(' · ')}</div>`;
 }
 
 function mailboxLine(a) {
@@ -941,206 +2450,25 @@ function mailboxLine(a) {
   return `<div class="cell-sub ${cls}">Hộp thư hết hạn ${esc(new Date(m.expiresAt).toLocaleDateString('vi-VN'))} (còn ${esc(days)} ngày)${m.tag ? ` · ${esc(m.tag)}` : ''}</div>`;
 }
 
-function latestLogin2(x) {
-  return Object.entries(x.login ?? {}).sort((a, b) => b[1].at - a[1].at)[0] ?? null;
-}
-
-function loginLine(x) {
-  if (x.status !== 'active') return '';
-  const last = latestLogin2(x);
-  if (!last) return '<div class="cell-sub">Đăng nhập: chưa kiểm</div>';
-  const [site, r] = last;
-  return `<div class="login-row" title="${esc(r.detail || '')}">${pill(r.status)}<span class="small muted">${esc(site)} · ${timeTag(r.at)}</span></div>`;
-}
-
-function profileLine(x) {
-  if (!x.profile) return '';
-  const name = x.profile.name ? ` ${esc(x.profile.name)}` : '';
-  return `<div class="small">#${esc(x.profile.no || '?')}${name}</div>`;
-}
-
-function accountActions(a, v) {
-  const free = freeSlots(v.limit, v.used);
-  const noSlot = free <= 0 ? `disabled title="Hết chỗ (${v.used}/${v.limit}): xóa bớt một tài khoản trước"` : '';
-  const ref = esc(`acc:${a.email}`);
-  const busy = a.profile ? Boolean(busyOf(a.profile.id)) : false;
-  const lock = busy || a.profile?.open ? 'disabled' : '';
-  // Removing the email ends the account (profile and saved data go with it); "Xóa trình duyệt" keeps both.
-  const removeBtn = `<button class="link-btn danger" type="button" data-vault="remove" data-ref="${ref}" ${lock}>Xóa email…</button>`;
-  switch (a.status) {
-    case 'none':
-      return `<button class="btn btn-sm btn-primary" type="button" data-vault="create" data-ref="${ref}" ${v.canCreate ? noSlot : 'disabled'}>Tạo profile</button>
-        <button class="btn btn-sm" type="button" data-vault="link" data-ref="${ref}">Gắn profile có sẵn…</button>
-        ${removeBtn}`;
-    case 'active': {
-      const logged = ['ok', 'logged-in'].includes(latestLogin2(a)?.[1]?.status);
-      return `<button class="btn btn-sm ${logged ? '' : 'btn-primary'}" type="button" data-vault="login" data-ref="${ref}" ${gateBlocked(a) ? 'disabled title="Trượt cổng kiểm: không dùng"' : lock}>Kiểm & đăng nhập</button>
-        <button class="btn btn-sm" type="button" data-vault="store" data-ref="${ref}" ${lock}>Xóa trình duyệt…</button>
-        ${a.bundle || a.fidelity ? `<button class="btn btn-sm" type="button" data-vault="check" data-ref="${ref}" ${lock}>Đối chiếu</button>` : ''}
-        ${a.nameMismatch ? `<button class="btn btn-sm" type="button" data-vault="rename" data-ref="${ref}" ${busy ? 'disabled' : ''}>Đổi tên thành email</button>` : ''}
-        <button class="link-btn" type="button" data-vault="unlink" data-ref="${ref}" ${busy ? 'disabled' : ''}>Bỏ gắn</button>
-        ${removeBtn}`;
-    }
-    case 'stored':
-      return `<button class="btn btn-sm btn-primary" type="button" data-vault="restore" data-ref="${ref}" ${noSlot}>Khôi phục</button>
-        <button class="btn btn-sm" type="button" data-vault="renew" data-ref="${ref}" ${noSlot}>Gia hạn</button>
-        ${removeBtn}`;
-    case 'expired':
-      return `<button class="btn btn-sm" type="button" data-vault="recreate" data-ref="${ref}" ${noSlot}>Khôi phục…</button>
-        ${removeBtn}`;
-    default:
-      return `<button class="btn btn-sm" type="button" data-vault="unlink" data-ref="${ref}">Bỏ gắn</button>
-        ${removeBtn}`;
-  }
-}
-
-function unlinkedActions(u, v) {
-  const free = freeSlots(v.limit, v.used);
-  const noSlot = free <= 0 ? `disabled title="Hết chỗ (${v.used}/${v.limit})"` : '';
-  const ref = esc(`unl:${u.profile.id}`);
-  const busy = Boolean(busyOf(u.profile.id));
-  switch (u.status) {
-    case 'active':
-      // A real profile with no email cannot be saved, so it cannot be deleted (rule 1): link it first.
-      return `<button class="btn btn-sm btn-primary" type="button" data-vault="link-email" data-ref="${ref}" ${busy ? 'disabled' : ''}>Gắn email…</button>
-        ${u.isTest ? `<button class="btn btn-sm" type="button" data-vault="store" data-ref="${ref}" ${busy || u.profile.open ? 'disabled' : ''}>Xóa trình duyệt…</button>` : ''}`;
-    case 'stored':
-      // Renewing ends in "save then delete", which needs an email (TEST exempt).
-      return `<button class="btn btn-sm" type="button" data-vault="restore" data-ref="${ref}" ${noSlot}>Khôi phục</button>
-        ${u.isTest ? `<button class="btn btn-sm" type="button" data-vault="renew" data-ref="${ref}" ${noSlot}>Gia hạn</button>` : ''}`;
-    case 'expired':
-      return `<button class="btn btn-sm" type="button" data-vault="recreate" data-ref="${ref}" ${noSlot}>Khôi phục…</button>`;
-    default:
-      return '';
-  }
-}
-
-function renderVault() {
-  const v = S.vault;
-  if (!v) return;
-  const accounts = v.accounts.filter((a) => S.vaultShowTest || !a.isTest);
-  const unlinked = v.unlinked.filter((u) => S.vaultShowTest || !u.isTest);
-  const by = (s) => accounts.filter((a) => a.status === s).length;
-  const soon = [...accounts, ...unlinked].filter((x) => x.status === 'stored' && (x.daysLeft ?? 0) <= v.warnDays);
-  const lim = knownLimit(v.limit, v.used);
-  const free = freeSlots(v.limit, v.used);
-  for (const e of [...S.vaultSel]) if (!accounts.some((a) => a.email === e && ['none', 'active'].includes(a.status))) S.vaultSel.delete(e);
-  const selNone = accounts.filter((a) => S.vaultSel.has(a.email) && a.status === 'none');
-  const selActive = accounts.filter((a) => S.vaultSel.has(a.email) && a.status === 'active');
-
-  // Header: one summary line, warnings only when there is something to act on.
-  const real = v.proxies.filter((p) => !p.test);
-  const proxyFree = real.filter((p) => p.used < v.proxyLimit && !p.needsChange).length;
-  const over = real.filter((p) => p.used > v.proxyLimit);
-  const toChange = v.proxies.filter((p) => p.needsChange && (S.vaultShowTest || !p.test));
-  const lost = by('expired') + by('lost');
-  const parts = [
-    `${lim == null ? `<strong>${v.used}</strong> profile · <span class="err-text">${WRONG_LIMIT_TEXT} (${esc(v.limitStated)}, ${esc(LIMIT_SOURCE[v.limitSource] ?? v.limitSource)})</span>` : `<strong>${v.used}/${lim}</strong> · ${Math.max(0, lim - v.used)} chỗ trống`} <button class="link-btn" type="button" data-vault="plan-limit" title="Hạn mức profile của tài khoản AdsPower: ${esc(LIMIT_SOURCE[v.limitSource] ?? v.limitSource)}">${v.limitSource === 'env' ? 'Hạn mức (.env)' : 'Sửa hạn mức'}</button>`,
-    `<strong>${accounts.length}</strong> email`,
-    by('stored') ? `${by('stored')} trong thùng rác` : '',
-    by('none') ? `${by('none')} chưa có profile` : '',
-    `proxy còn chỗ ${proxyFree}/${real.length}`,
-  ].filter(Boolean);
-  const alerts = [
-    soon.length ? ['warn', `${soon.length} tài khoản còn ≤ ${v.warnDays} ngày trong thùng rác${soon.some(canRenew) ? ` <button class="btn btn-sm" type="button" data-vault="renew-soon" ${free <= 0 ? 'disabled' : ''}>Gia hạn ${soon.filter(canRenew).length}</button>` : ''}${soon.some((x) => !canRenew(x)) ? ` · ${soon.filter((x) => !canRenew(x)).length} profile chưa gắn email chỉ khôi phục được` : ''}`] : null,
-    lost ? ['bad', `${lost} tài khoản hết hạn thùng rác hoặc mất profile`] : null,
-    !v.mail.configured ? ['warn', 'Chưa có API key hệ thống email (Cài đặt)'] : v.mail.error ? ['bad', `Hệ thống email lỗi: ${esc(v.mail.error)}`] : null,
-    // One line per proxy over the limit: which proxy, how full, who uses it.
-    ...over.map((p) => ['bad', `<strong>Proxy #${esc(p.id)} vượt giới hạn: ${p.used}/${v.proxyLimit}</strong> · ${esc(p.type)} ${esc(p.host)}${p.port ? `:${esc(p.port)}` : ''}<br>Đang dùng: ${(p.users ?? []).map(esc).join(' · ')}`]),
-    // One line per proxy that ran an email the owner removed: it is not given to a new email until changed.
-    ...toChange.map((p) => {
-      const gone = p.removed.filter((r) => !r.changed);
-      return ['warn', `<strong>Proxy #${esc(p.id)} cần đổi</strong> · ${esc(p.type)} ${esc(p.host)}${p.port ? `:${esc(p.port)}` : ''}<br>Từng chạy email đã xóa: ${gone.map((r) => `${esc(r.email)} (xóa ${timeTag(r.removedAt)})`).join(' · ')}${p.used ? `<br>Đang dùng: ${(p.users ?? []).map(esc).join(' · ')}` : ''}<br>Chưa đổi thì không gán cho email mới. Đổi proxy này trong AdsPower rồi bấm <button class="btn btn-sm" type="button" data-vault="proxy-changed" data-ref="${esc(`px:${p.id}`)}">Đã đổi proxy</button>`];
-    }),
-  ].filter(Boolean);
-  const hasTest = v.accounts.some((a) => a.isTest) || v.unlinked.some((u) => u.isTest) || v.removed.some((r) => r.isTest);
-  const bulk = S.vaultSel.size
-    ? `<span class="row-actions"><span class="bulk-count">Đã chọn ${S.vaultSel.size}</span>${selNone.length ? `<button class="btn btn-sm btn-primary" type="button" data-vault="create-selected" ${!v.canCreate ? 'disabled' : free < selNone.length ? `disabled title="Chỉ còn ${Math.max(0, free)} chỗ"` : ''}>Tạo profile cho ${selNone.length} email</button>` : ''}${selActive.length ? `<button class="btn btn-sm btn-primary" type="button" data-vault="login-selected">Kiểm & đăng nhập ${selActive.length}</button>` : ''}<button class="btn btn-sm btn-ghost" type="button" data-vault="clear-sel">Bỏ chọn</button></span>`
-    : '<span></span>';
-  $('#vault-head').innerHTML = `
-    <div class="vault-row">
-      <div class="slots">
-        <div class="slots-label">${parts.join(' · ')}</div>
-        ${lim == null ? '' : `<meter min="0" max="${lim}" low="${Math.floor(lim * 0.8)}" high="${lim - 1}" optimum="0" value="${v.used}" aria-label="Chỗ đã dùng ${v.used}/${lim}"></meter>`}
-      </div>
-      <div class="row-actions">
-        <button class="btn btn-primary" type="button" data-vault="add">+ Thêm email</button>
-        <button class="btn" type="button" data-vault="kernels">Bản nhân Chrome</button>
-        <button class="btn" type="button" data-vault="settings">Cài đặt</button>
-      </div>
-    </div>
-    ${alerts.map(([tone, html]) => `<div class="note ${tone}">${html}</div>`).join('')}
-    ${S.vaultSel.size || hasTest ? `<div class="vault-row">${bulk}${hasTest ? `<label class="check small"><input type="checkbox" id="vault-test" ${S.vaultShowTest ? 'checked' : ''}><span>Hiện TEST</span></label>` : ''}</div>` : ''}`;
-
-  const order = { expired: 0, lost: 0, stored: 1, none: 2, active: 3 };
-  const rows = [...accounts].sort((a, b) => order[a.status] - order[b.status] || (a.daysLeft ?? 99) - (b.daysLeft ?? 99) || a.email.localeCompare(b.email));
-  $('#vault').innerHTML = rows.length
-    ? rows
-        .map((a) => `<tr>
-        <td>${['none', 'active'].includes(a.status) ? `<input type="checkbox" data-vault-sel="${esc(a.email)}" ${S.vaultSel.has(a.email) ? 'checked' : ''} aria-label="Chọn ${esc(a.email)}">` : ''}</td>
-        <td><div class="cell-title">${esc(a.email)} ${a.isTest ? '<span class="pill test">TEST</span>' : ''}</div>${mailboxLine(a)}</td>
-        <td>${statusCell(a, v)}${profileLine(a)}${a.status === 'active' ? gateLine(a) : ''}${loginLine(a)}${a.nameMismatch ? '<div class="cell-sub err-text">Tên profile khác email</div>' : ''}</td>
-        <td>${vaultProxyCell(a, v)}</td>
-        <td>${baselineCell(a)}</td>
-        <td>${a.profile ? fidelityCell(a, `acc:${a.email}`) : '<span class="muted small">—</span>'}</td>
-        <td class="col-actions"><div class="row-actions">${accountActions(a, v)}</div></td>
-      </tr>`)
-        .join('')
-    : v.accounts.length
-      ? `<tr><td colspan="7" class="empty"><strong>${v.accounts.length} email TEST đang ẩn</strong>Bật "Hiện TEST" để xem.</td></tr>`
-      : '<tr><td colspan="7" class="empty"><strong>Chưa có email nào</strong>Bấm "+ Thêm email" để chọn từ hệ thống email hoặc dán danh sách.</td></tr>';
-
-  $('#vault-unlinked-count').textContent = unlinked.length;
-  $('#vault-unlinked').innerHTML = unlinked.length
-    ? unlinked
-        .sort((a, b) => order[a.status] - order[b.status] || (a.daysLeft ?? 99) - (b.daysLeft ?? 99))
-        .map((u) => `<tr>
-        <td class="num">${esc(u.profile.no || '?')}</td>
-        <td title="${esc(u.profile.id)}"><div class="cell-title">${esc(u.profile.name || '(không tên)')} ${u.isTest ? '<span class="pill test">TEST</span>' : ''}</div><div class="cell-sub">${esc(u.profile.groupName || 'Chưa nhóm')}</div></td>
-        <td>${statusCell(u, v)}${u.status === 'active' ? gateLine(u) : ''}</td>
-        <td>${baselineCell(u)}</td>
-        <td class="col-actions"><div class="row-actions">${unlinkedActions(u, v)}</div></td>
-      </tr>`)
-        .join('')
-    : '<tr><td colspan="5" class="empty">Mọi profile đều đã gắn email.</td></tr>';
-
-  const removed = v.removed.filter((r) => S.vaultShowTest || !r.isTest);
-  $('#vault-removed-box').hidden = !removed.length;
-  $('#vault-removed-count').textContent = removed.length;
-  $('#vault-removed').innerHTML = removed
-    .map((r) => `<tr>
-      <td><div class="cell-title">${esc(r.email)} ${r.isTest ? '<span class="pill test">TEST</span>' : ''}</div>${r.profileNo ? `<div class="cell-sub">Profile #${esc(r.profileNo)} đã xóa cùng email</div>` : ''}</td>
-      <td>${timeTag(r.removedAt)}</td>
-      <td>${r.proxyId
-        ? `<span class="pill ${r.proxyNeedsChange ? 'warn' : ''}">#${esc(r.proxyId)}</span>${r.proxyLabel ? `<div class="cell-sub">${esc(r.proxyLabel)}</div>` : ''}<div class="cell-sub ${r.proxyNeedsChange ? 'err-text' : ''}">${r.proxyMissing ? 'Proxy không còn trong AdsPower' : r.proxyNeedsChange ? 'Cần đổi proxy' : 'Proxy đã đổi'}</div>`
-        : '<span class="muted small">Chưa từng có proxy</span>'}</td>
-      <td>${r.purgedAt
-        ? `<span class="pill">Đã xóa hẳn</span><div class="cell-sub">${timeTag(r.purgedAt)}</div>`
-        : `<span class="pill ${r.daysLeft <= 1 ? 'bad' : 'warn'}"><span class="dot"></span>Xóa hẳn sau ${esc(r.daysLeft.toFixed(r.daysLeft < 1 ? 1 : 0))} ngày</span><div class="cell-sub">${esc(fullTime(r.purgeAt))}</div>`}</td>
-      <td class="col-actions"><div class="row-actions">${r.purgedAt ? '' : `<button class="btn btn-sm" type="button" data-vault="restore-email" data-ref="${esc(`rm:${r.email}`)}">Hoàn tác</button>`}</div></td>
-    </tr>`)
-    .join('');
-}
-
 /** Removing an email ends the account: a second, typed confirmation before anything is deleted. */
 function removeEmailDialog(a) {
   const v = S.vault;
+  if (!a) return toast('Kho tài khoản đang đọc lại: thử lại sau vài giây', 'bad');
   const p = a.profile;
   const does = [
-    a.status === 'active' ? `Lưu dữ liệu lần cuối rồi <strong>xóa profile #${esc(p.no)} ${esc(p.name)}</strong> (vào thùng rác AdsPower 30 ngày).` : '',
-    a.status === 'stored' ? `Profile #${esc(p.no)} đang ở thùng rác AdsPower: để nguyên ở đó cho tới khi AdsPower tự xóa.` : '',
-    `Đưa <strong>${esc(a.email)}</strong> sang danh sách "Email đã xóa". Trong <strong>${esc(v.graceDays)} ngày</strong> còn bấm Hoàn tác được.`,
-    `Sau ${esc(v.graceDays)} ngày: <strong>xóa hẳn</strong> mọi dữ liệu đã lưu của email này (cookie, fingerprint, bản sao dữ liệu trình duyệt). Không lấy lại được.`,
-    a.proxy && !a.proxy.missing ? `Đánh dấu <strong>proxy #${esc(a.proxy.id)}</strong> là cần đổi: không gán cho email mới cho tới khi bạn đổi nó.` : '',
+    a.status === 'active' ? `Lưu dữ liệu rồi <strong>xóa profile #${esc(p.no)} ${esc(p.name)}</strong> (thùng rác 30 ngày).` : '',
+    a.status === 'stored' ? `Profile #${esc(p.no)} để nguyên trong thùng rác.` : '',
+    `Email sang “Email đã xóa”, hoàn tác được trong <strong>${esc(v.graceDays)} ngày</strong>.`,
+    `Sau đó <strong>xóa hẳn</strong> cookie, fingerprint, dữ liệu trình duyệt: không lấy lại được.`,
+    a.proxy && !a.proxy.missing ? `Proxy #${esc(a.proxy.id)} cần đổi.` : '',
   ].filter(Boolean);
   openDialog({
     title: `Xóa email ${a.email}`,
-    confirm: 'Xóa email và profile',
+    confirm: 'Xóa email',
     danger: true,
     body: `
-      <div class="note bad"><strong>Xóa email nghĩa là không dùng tài khoản này nữa.</strong> Khác với "Xóa trình duyệt", vốn giữ lại email và dữ liệu để khôi phục.</div>
-      <ul class="plain">${does.map((x) => `<li>${x}</li>`).join('')}</ul>
-      <label class="field"><span>Gõ lại đúng email để xác nhận: <code>${esc(a.email)}</code></span>
+      <ul class="plain note bad">${does.map((x) => `<li>${x}</li>`).join('')}</ul>
+      <label class="field"><span>Gõ lại email: <code>${esc(a.email)}</code></span>
         <input class="input" id="f-confirm-email" autocomplete="off" spellcheck="false"></label>`,
     validate: (dlg) => {
       const input = $('#f-confirm-email', dlg);
@@ -1148,7 +2476,9 @@ function removeEmailDialog(a) {
       input.classList.toggle('ok', match);
       return match;
     },
-    onConfirm: (dlg) => act('remove-email', { email: a.email, confirm: $('#f-confirm-email', dlg).value }).then(() => S.vaultSel.delete(a.email)),
+    onConfirm: (dlg) => act('remove-email', { email: a.email, confirm: $('#f-confirm-email', dlg).value }).then(() => {
+      S.selected.delete(`acc:${a.email}`);
+    }),
   });
 }
 
@@ -1168,7 +2498,8 @@ const ROW_STATUS = {
 
 function cellValue(r, which) {
   if (r.secret) return '<span class="muted">(ẩn)</span>';
-  const v = String(r[which] ?? '');
+  const raw = String(r[which] ?? '');
+  const v = r.field === 'proxy.proxy_type' ? protoName(raw) : raw;
   if (!v) return '<span class="muted">—</span>';
   return v.length > 90 ? `<span title="${esc(v)}">${esc(v.slice(0, 90))}…</span>` : esc(v);
 }
@@ -1211,8 +2542,8 @@ async function showReport(id) {
     .join('');
   const g = report.gate;
   const gateTable = !g ? '' : `
-      <div class="note ${g.verdict === 'pass' ? '' : 'warn'}"><strong>Cổng kiểm trên profile dựng lại:</strong> ${esc({ pass: `đạt ${g.passed}/${g.total}`, fail: `TRƯỢT, đạt ${g.passed}/${g.total}` }[g.verdict] ?? `chưa đo được (${g.error})`)}. Chỉ báo: profile không bị xóa hay sửa.</div>
-      ${g.checks.length ? `<details ${g.verdict === 'fail' ? 'open' : ''}><summary class="small">Từng mục của cổng</summary><div class="table-wrap"><table class="mini"><thead><tr><th>Mục</th><th>Kết quả</th></tr></thead><tbody>${g.checks
+      <div class="note ${g.verdict === 'pass' ? '' : 'warn'}"><strong>Kiểm tra profile dựng lại:</strong> ${esc({ pass: `đạt ${g.passed}/${g.total}`, fail: `KHÔNG ĐẠT, đạt ${g.passed}/${g.total}` }[g.verdict] ?? `chưa kiểm tra được (${g.error})`)}. </div>
+      ${g.checks.length ? `<details ${g.verdict === 'fail' ? 'open' : ''}><summary class="small">Từng mục kiểm tra</summary><div class="table-wrap"><table class="mini"><thead><tr><th>Mục</th><th>Kết quả</th></tr></thead><tbody>${g.checks
         .map((c) => `<tr><td>${esc(c.id)}${c.detail ? `<div class="cell-sub">${esc(c.detail)}</div>` : ''}</td><td><span class="pill ${c.ok ? 'good' : c.enforced ? 'bad' : 'warn'}">${c.ok ? 'đạt' : c.enforced ? 'trượt' : 'chỉ báo'}</span></td></tr>`)
         .join('')}</tbody></table></div></details>` : ''}`;
   openDialog({
@@ -1249,100 +2580,38 @@ function recreateDialog(x) {
       title: `Khôi phục ${label}`,
       confirm: 'Đóng',
       viewOnly: true,
-      body: `<div class="note warn">Chưa tạo gì. Profile cũ đã hết hạn trong thùng rác, và bản dữ liệu đã lưu (${esc(x.bundle.file)}) được lưu không đo fingerprint nên máy này không dựng profile từ nó. Không còn profile gốc để đo lại; cookie vẫn nằm trong file đó (data/bundles/).</div>`,
+      body: `<ul class="plain note warn"><li>Chưa tạo gì: bản lưu không đo fingerprint, không còn gốc để đo.</li><li>Cookie còn trong data/bundles/${esc(x.bundle.file)}.</li></ul>`,
     });
   }
   openDialog({
     title: `Khôi phục ${label}`,
-    confirm: 'Tạo lại profile từ dữ liệu đã lưu',
+    confirm: 'Tạo lại',
     danger: true,
-    body: `
-      <div class="note warn">Profile cũ đã hết hạn trong thùng rác nên khôi phục sẽ <strong>tạo profile mới</strong> từ dữ liệu đã lưu lúc ${esc(fullTime(Date.parse(x.bundle.exportedAt)))}.</div>
-      <div class="note"><strong>Sẽ khác bản gốc:</strong> ${esc(recreateDiffs(x.bundle))}. Cookie, UA, proxy${x.bundle.cache ? ' và dữ liệu trình duyệt' : ''} giữ nguyên. Xong sẽ tự đối chiếu.</div>
-      `,
+    body: `<ul class="plain note warn">
+      <li>Hết hạn thùng rác: <strong>tạo profile mới</strong> từ bản lưu ${esc(fullTime(Date.parse(x.bundle.exportedAt)))}.</li>
+      <li>Sẽ khác: ${esc(recreateDiffs(x.bundle))}.</li>
+      <li>Giữ cookie, UA, proxy${x.bundle.cache ? ', dữ liệu trình duyệt' : ''}; xong tự đối chiếu.</li></ul>`,
     onConfirm: () => act('restore', { files: [x.bundle.file], allowRecreate: true, verify: true }),
   });
 }
 
 function renewDialog(items) {
   openDialog({
-    title: `Gia hạn ${items.length} tài khoản`,
-    confirm: 'Gia hạn',
+    title: `Gia hạn thùng rác · ${items.length} tài khoản`,
+    confirm: 'Gia hạn thùng rác',
     body: `
-      <div class="note">Lấy profile khỏi thùng rác, chép lại dữ liệu trình duyệt đã lưu, rồi lưu dữ liệu và xóa lại như nút Xóa trình duyệt (mở ẩn một lần, khoảng 15 giây). Vẫn đúng profile cũ, hạn 30 ngày tính lại từ bây giờ. Cần 1 chỗ trống trong lúc chạy.</div>
-      <div class="note warn">Lưu không được thì dừng: profile đó nằm lại trong AdsPower (chiếm 1 chỗ) và được báo, không xóa bằng cách khác.</div>
+      <ul class="plain note warn">
+        <li>Khôi phục, lưu dữ liệu rồi xóa lại: 30 ngày mới.</li>
+        <li>Cần 1 chỗ trống trong lúc chạy.</li>
+        <li>Lưu lỗi thì dừng, profile nằm lại AdsPower.</li>
+      </ul>
       <ul class="plain">${items.map((x) => `<li>#${esc(x.profile.no)} ${esc(x.email ?? x.profile.name)} · còn ${esc(x.daysLeft)} ngày</li>`).join('')}</ul>`,
     onConfirm: () => act('renew', { profileIds: items.map((x) => x.profile.id) }),
   });
 }
 
-function settingsDialog() {
-  const v = S.vault;
-  openDialog({
-    title: 'Cài đặt kho tài khoản',
-    confirm: 'Lưu',
-    body: `
-      <label class="field"><span>Mỗi proxy dùng cho tối đa bao nhiêu tài khoản</span>
-        <input class="input" id="f-limit" type="number" min="1" max="50" step="1" value="${esc(v.proxyLimit)}"></label>
-      <div class="cell-sub">Tính cả tài khoản đang trong thùng rác.</div>
-      <div class="proxy-strip">${v.proxies.filter((p) => !p.test).map((p) => `<span class="pill ${p.used > v.proxyLimit ? 'bad' : p.used === v.proxyLimit || p.needsChange ? 'warn' : 'good'}" title="${esc(p.type)} ${esc(p.host)}${(p.users ?? []).length ? ` · ${esc(p.users.join(', '))}` : ''}${(p.removed ?? []).length ? ` · email đã xóa: ${esc(p.removed.map((r) => r.email).join(', '))}` : ''}">#${esc(p.id)} ${esc(p.used)}/${esc(v.proxyLimit)}${p.needsChange ? ' · cần đổi' : ''}</span>`).join('')}</div>
-      <label class="field"><span>API key hệ thống email</span>
-        <input class="input" id="f-mailkey" type="password" autocomplete="off" spellcheck="false" placeholder="${v.mail.configured ? 'Đã có key: nhập để thay' : 'Chưa có key'}"></label>
-      <div class="cell-sub">Key được kiểm tra trước khi lưu và không hiện lại.${v.mail.configured ? ` Đang đọc được ${esc(v.mail.mailboxes ?? '?')} hộp thư.` : ''}</div>`,
-    validate: (dlg) => {
-      const n = Number($('#f-limit', dlg).value);
-      return Number.isInteger(n) && n >= 1 && n <= 50;
-    },
-    onConfirm: async (dlg) => {
-      const body = { proxyLimit: Number($('#f-limit', dlg).value) };
-      const key = $('#f-mailkey', dlg).value.trim();
-      if (key) body.emailApiKey = key;
-      try {
-        const r = await api('/api/settings', body);
-        toast(r.mail ? `Đã lưu. Key email dùng được (${r.mail.domains} domain).` : 'Đã lưu cài đặt');
-        loadVault();
-      } catch (err) {
-        toast(err.message, 'bad');
-        throw err;
-      }
-    },
-  });
-}
-
-/** Plan limit (owner 2026-12-02: default 52, editable). UI_PROFILE_LIMIT in .env wins and makes this read-only. */
-function planLimitDialog() {
-  const v = S.vault;
-  const env = v.limitSource === 'env';
-  const src = LIMIT_SOURCE[v.limitSource] ?? v.limitSource;
-  const max = v.limitMax ?? 10000;
-  openDialog({
-    title: 'Hạn mức profile',
-    confirm: env ? 'Đóng' : 'Lưu',
-    viewOnly: env,
-    body: `
-      <div class="note">AdsPower không trả hạn mức qua API. Dashboard dùng: UI_PROFILE_LIMIT trong .env nếu có; không thì số mới hơn giữa số bạn đặt ở đây và số AdsPower báo khi từ chối tạo profile; không thì 52.</div>
-      <label class="field"><span>Số profile tối đa của tài khoản AdsPower</span>
-        <input class="input" id="f-plan" type="number" min="1" max="${esc(max)}" step="1" value="${esc(v.limitStated)}" ${env ? 'readonly' : ''}></label>
-      <div class="cell-sub">Đang dùng ${esc(v.limitStated)} (${esc(src)}${v.limitAt ? `, ${timeTag(v.limitAt)}` : ''}) · đang có ${esc(v.used)} profile.${v.limitDisproved ? ' <span class="err-text">Số này nhỏ hơn số profile đang có nên chắc chắn sai: dashboard không chặn theo nó.</span>' : ''}</div>
-      ${env ? '<div class="note warn">Số trong .env thắng: muốn đổi thì sửa UI_PROFILE_LIMIT trong .env rồi chạy lại dashboard.</div>' : ''}`,
-    validate: (dlg) => {
-      if (env) return true;
-      const n = Number($('#f-plan', dlg).value);
-      return Number.isInteger(n) && n >= 1 && n <= max;
-    },
-    onConfirm: async (dlg) => {
-      if (env) return;
-      try {
-        const r = await api('/api/plan-limit', { limit: Number($('#f-plan', dlg).value) });
-        toast(`Đã lưu hạn mức ${r.plan.stated} profile`);
-        loadVault();
-      } catch (err) {
-        toast(err.message, 'bad');
-        throw err;
-      }
-    },
-  });
-}
+/** Cài đặt lives in views.js (openSettings): Proxy · Cấu hình profile · Hệ thống. */
+const settingsDialog = (section = 'proxy') => openSettings(section, false);
 
 function addEmailsDialog() {
   openDialog({
@@ -1350,17 +2619,16 @@ function addEmailsDialog() {
     confirm: 'Thêm vào kho',
     wide: true,
     body: `
-      <div class="cell-sub">Email trùng tên một profile sẽ tự gắn với profile đó.</div>
-      <div class="field"><span>Chọn từ hệ thống email</span>
+      <div class="field"><div class="with-info"><label class="field-label" for="f-mb-q">Chọn từ hệ thống email</label>${info('add', 'Email trùng tên một profile sẽ tự gắn.')}</div>
         <input class="input" id="f-mb-q" type="search" placeholder="Lọc theo email, tag, category…" autocomplete="off">
       </div>
-      <div class="table-wrap mb-wrap"><table class="mini"><thead><tr><th><input type="checkbox" id="f-mb-all" aria-label="Chọn tất cả email đang hiện"></th><th>Email</th><th>Hết hạn</th><th>Tag / category</th></tr></thead><tbody id="f-mb-list"><tr><td colspan="4" class="muted">Đang đọc hộp thư…</td></tr></tbody></table></div>
-      <label class="field"><span>Hoặc dán danh sách (mỗi dòng một email)</span>
+      <div class="table-wrap mb-wrap"><table class="mini"><thead><tr><th><input type="checkbox" id="f-mb-all" aria-label="Chọn tất cả email đang hiện"></th><th>Email</th><th>Hết hạn</th><th>Tag / category</th></tr></thead><tbody id="f-mb-list"><tr><td colspan="4">${skeleton('Đang đọc hộp thư', 3, 'row')}</td></tr></tbody></table></div>
+      <label class="field"><span>Hoặc dán email</span>
         <textarea class="input textarea" id="f-paste" rows="5" spellcheck="false" placeholder="a@example.com&#10;b@example.com"></textarea></label>
-      <div class="cell-sub" id="f-add-count">Chưa chọn email nào</div>`,
+      <div class="cell-sub" id="f-add-count"></div>`,
     validate: (dlg) => {
       const n = $$('[data-mb]:checked', dlg).length + $('#f-paste', dlg).value.split(/[\s,;]+/).filter((x) => x.includes('@')).length;
-      $('#f-add-count', dlg).textContent = n ? `${n} email sẽ được thêm (email đã có trong kho được bỏ qua)` : 'Chưa chọn email nào';
+      $('#f-add-count', dlg).textContent = n ? `Thêm ${n} email` : '';
       return n > 0;
     },
     onConfirm: async (dlg) => {
@@ -1413,7 +2681,7 @@ function addEmailsDialog() {
 
 const LOGIN_SITE = () => S.sites.find((x) => x.canLogin)?.site ?? 'claude.ai';
 function loginAfterBox() {
-  return `<label class="check"><input type="checkbox" id="f-then-login" checked><span>Sau khi gắn: kiểm đăng nhập ${esc(LOGIN_SITE())}, chỉ đăng nhập nếu đang mất đăng nhập<small>Profile đã đăng nhập sẵn thì chỉ ghi nhận "Còn đăng nhập", không đăng nhập lại. Cửa sổ trình duyệt sẽ hiện; nếu gặp captcha bạn phải giải tay trong 180 giây.</small></span></label>`;
+  return `<label class="check" title="Đã đăng nhập sẵn thì chỉ ghi nhận. Mất đăng nhập mới đăng nhập lại: cửa sổ hiện, captcha giải tay trong 180 giây."><input type="checkbox" id="f-then-login" checked><span>Kiểm đăng nhập sau khi gắn<small>Chỉ đăng nhập nếu đang mất; cửa sổ hiện, captcha giải tay 180 giây.</small></span></label>`;
 }
 
 function linkPreview(profile, email) {
@@ -1421,8 +2689,8 @@ function linkPreview(profile, email) {
   if (/^test/i.test(email)) email = `TEST${email.slice(4)}`; // same rule as profileNameFor (accounts.js)
   const same = profile.name === email;
   return same
-    ? `<div class="note">Tên profile đã là ${esc(email)}: chỉ gắn, không đổi tên.</div>`
-    : `<div class="note warn">Profile <strong>#${esc(profile.no)}</strong> sẽ được <strong>đổi tên</strong> trong AdsPower:<br><code>${esc(profile.name || '(không tên)')}</code> → <code>${esc(email)}</code></div>`;
+    ? '<div class="note">Chỉ gắn, không đổi tên.</div>'
+    : `<div class="note warn"><strong>Đổi tên:</strong> <code>${esc(profile.name || `#${profile.no}`)}</code> → <code>${esc(email)}</code></div>`;
 }
 
 /** From an email: pick a current profile that no email claims. */
@@ -1434,10 +2702,10 @@ function linkDialog(a) {
   }
   openDialog({
     title: `Gắn profile cho ${a.email}`,
-    confirm: 'Gắn và đổi tên',
+    confirm: 'Gắn, đổi tên',
     body: `
       <label class="field"><span>Profile</span><select class="input" id="f-prof">${choices
-        .map((u) => `<option value="${esc(u.profile.id)}">#${esc(u.profile.no)} ${esc(u.profile.name || '(không tên)')}${u.isTest ? ' (TEST)' : ''}</option>`)
+        .map((u) => `<option value="${esc(u.profile.id)}">#${esc(u.profile.no)} ${esc(u.profile.name)}${u.isTest ? ' (TEST)' : ''}</option>`)
         .join('')}</select></label>
       <div id="f-preview"></div>
       ${loginAfterBox()}`,
@@ -1459,7 +2727,7 @@ function linkEmailDialog(u) {
   }
   openDialog({
     title: `Gắn email cho #${u.profile.no} ${u.profile.name}`,
-    confirm: 'Gắn và đổi tên',
+    confirm: 'Gắn, đổi tên',
     body: `
       <label class="field"><span>Email</span><select class="input" id="f-email">${choices.map((a) => `<option value="${esc(a.email)}">${esc(a.email)}</option>`).join('')}</select></label>
       <div id="f-preview"></div>
@@ -1469,23 +2737,6 @@ function linkEmailDialog(u) {
       return Boolean($('#f-email', dlg).value);
     },
     onConfirm: (dlg) => act('link', { email: $('#f-email', dlg).value, profileId: u.profile.id, thenLogin: $('#f-then-login', dlg).checked, site: LOGIN_SITE() }).then(() => setTimeout(loadVault, 2500)),
-  });
-}
-
-function createDialog(emails) {
-  const v = S.vault;
-  openDialog({
-    title: `Tạo profile cho ${emails.length} email`,
-    confirm: 'Tạo profile',
-    body: `
-      <div class="note">Mỗi email một profile mới, tên = email. Bản Chrome theo tỉ lệ, proxy tự gán (tối đa ${esc(v.proxyLimit)} tài khoản/proxy). ${knownLimit(v.limit, v.used) == null ? `Đang có ${esc(v.used)} profile, ${esc(WRONG_LIMIT_TEXT)}: không chặn trước, nếu đầy AdsPower sẽ từ chối và việc sẽ báo lại.` : `Còn ${esc(Math.max(0, v.limit - v.used))} chỗ trống.`}</div>
-      <label class="field"><span>Nhóm</span><select class="input" id="f-group"><option value="0">Chưa nhóm</option>${(S.snap?.groups ?? []).map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}</select></label>
-      <ul class="plain">${emails.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>
-      <div class="cell-sub">Tạo xong, profile được mở ẩn để qua cổng kiểm (khoảng 15 giây). Trượt thì bị xóa ngay (profile còn rỗng) hoặc bị khóa, kèm lý do. Đạt thì bấm "Kiểm & đăng nhập" để đăng nhập.</div>`,
-    onConfirm: (dlg) => act('create', { emails, groupId: $('#f-group', dlg).value }).then(() => {
-      S.vaultSel.clear();
-      setTimeout(loadVault, 3000);
-    }),
   });
 }
 
@@ -1508,7 +2759,7 @@ function kernelRows(k, rows) {
         <td><input class="input weight" type="number" min="0" max="100" step="1" data-k-weight="${i}" value="${esc(r.weight ?? '')}" placeholder="bắt buộc" aria-label="Tỉ lệ cho Chrome ${esc(r.version)}"></td>
         <td class="num" data-k-target="${i}">${target}%</td>
         <td class="num">${n ? `${actual} (${Math.round((actual / n) * 100)}%)` : '—'}</td>
-        <td><button class="icon-btn" type="button" data-k-remove="${i}" aria-label="Bỏ Chrome ${esc(r.version)}">×</button></td>
+        <td><button class="icon-btn" type="button" data-k-remove="${i}" aria-label="Bỏ Chrome ${esc(r.version)}" title="Bỏ">${icon('close')}</button></td>
       </tr>`;
     })
     .join('');
@@ -1530,16 +2781,16 @@ async function kernelsDialog() {
       .map((x) => `<option value="${esc(x.version)}">Chrome ${esc(x.version)}${x.downloaded ? '' : ' (chưa tải)'}</option>`)
       .join('');
   openDialog({
-    title: 'Bản nhân Chrome và tỉ lệ',
+    title: 'Phiên bản Chrome',
     confirm: 'Lưu tỉ lệ',
     wide: true,
     body: `
-      <div class="cell-sub">Mỗi profile mới lấy ngẫu nhiên một bản trong các bản còn thiếu so với tỉ lệ, nên tổng số luôn bám tỉ lệ (0 = không dùng cho profile mới). Khôi phục giữ bản cũ.${k.chances?.length ? ` Xác suất ở lần tạo tới: ${k.chances.map((c) => `Chrome ${esc(c.version)} ${esc(c.pct)}%`).join(' · ')}.` : ''}</div>
+      ${more('k-how', 'Cách chia', `Mỗi profile mới lấy ngẫu nhiên một bản còn thiếu so với tỉ lệ (0 = không dùng). Khôi phục giữ bản cũ.${k.chances?.length ? ` Lần tạo tới: ${k.chances.map((c) => `Chrome ${esc(c.version)} ${esc(c.pct)}%`).join(' · ')}.` : ''}`)}
       <div class="table-wrap"><table class="mini"><thead><tr><th>Bản</th><th>Trên máy</th><th>Tỉ lệ</th><th>Mục tiêu</th><th>Thực tế</th><th></th></tr></thead>
         <tbody id="k-rows">${kernelRows(k, rows)}</tbody></table></div>
-      <div class="row-actions"><select class="input" id="k-add" aria-label="Bản Chrome để thêm">${addOptions()}</select><button class="btn btn-sm" type="button" id="k-add-btn">Thêm bản</button></div>
+      <div class="add-row"><select class="input" id="k-add" aria-label="Bản Chrome để thêm">${addOptions()}</select><button class="btn" type="button" id="k-add-btn">${icon('plus')}Thêm bản</button></div>
       <h3 class="sub-head">Phân bố hiện tại (${k.profiles.length} profile)</h3>
-      ${k.profiles.length ? '' : '<div class="cell-sub">Chưa có profile nào gắn với email trong kho.</div>'}
+      ${k.profiles.length ? '' : '<div class="cell-sub">Chưa có profile.</div>'}
       <div id="k-others"></div>
       ${k.mismatched.length ? `<div class="note bad"><strong>${k.mismatched.length} profile lệch UA và nhân:</strong> ${k.mismatched.map((p) => `#${esc(p.no)} (UA ${esc(p.ua)}, nhân ${esc(p.engine)})`).join(', ')}</div>` : ''}`,
     validate: (dlg) => {
@@ -1568,7 +2819,8 @@ async function kernelsDialog() {
     dlg.dispatchEvent(new Event('change'));
   };
   redraw();
-  dlg.addEventListener('click', (e) => {
+  // onclick, not addEventListener: the dialog element is reused, and a listener left on it would act on old rows.
+  dlg.onclick = (e) => {
     const rm = e.target.closest('[data-k-remove]');
     if (rm) {
       rows.splice(Number(rm.dataset.kRemove), 1);
@@ -1582,7 +2834,7 @@ async function kernelsDialog() {
         $(`[data-k-weight="${rows.length - 1}"]`, dlg)?.focus();
       }
     }
-  });
+  };
 }
 
 async function vaultSimple(path, body, okText) {
@@ -1597,21 +2849,18 @@ async function vaultSimple(path, body, okText) {
 
 function vaultAction(kind, ref) {
   const v = S.vault;
+  if (!v && !['add', 'kernels', 'reload'].includes(kind)) return toast('Đang đọc kho tài khoản, thử lại sau vài giây', 'bad');
   const x = vaultItem(ref);
   const pid = x?.profile?.id;
   switch (kind) {
     case 'add': return addEmailsDialog();
-    case 'settings': return settingsDialog();
+    case 'settings': return settingsDialog('system'); // "Nhập khóa": the email API key is in Hệ thống
     case 'kernels': return kernelsDialog();
-    case 'plan-limit': return planLimitDialog();
-    case 'create': return createDialog([x.email]);
-    case 'create-selected': return createDialog(v.accounts.filter((a) => S.vaultSel.has(a.email) && a.status === 'none').map((a) => a.email));
-    case 'login-selected': return runAction('login', v.accounts.filter((a) => S.vaultSel.has(a.email) && a.status === 'active').map((a) => a.profile.id));
+    case 'plan-limit': return settingsDialog('system');
+    case 'reload': return loadVault();
     case 'login': return runAction('login', [pid]);
-    case 'clear-sel': S.vaultSel.clear(); return renderVault();
     case 'link': return linkDialog(x);
-    case 'link-email': return linkEmailDialog(x);
-    case 'rename': return act('link', { email: x.email, profileId: pid }).then(() => setTimeout(loadVault, 2500)).catch(() => {});
+    case 'rename': return act('link', { email: x.email, profileId: pid }).catch(() => {});
     case 'unlink': return vaultSimple('/api/accounts/unlink', { email: x.email }, `Đã bỏ gắn ${x.email} (profile không bị đổi)`);
     case 'remove': return removeEmailDialog(x);
     case 'restore-email': {
@@ -1622,10 +2871,10 @@ function vaultAction(kind, ref) {
       const proxyId = ref.slice(3);
       return openDialog({
         title: `Proxy #${proxyId} đã đổi?`,
-        confirm: 'Đã đổi, dùng lại được',
-        body: `<div class="note">Chỉ xác nhận khi bạn đã đổi proxy #${esc(proxyId)} trong AdsPower sang địa chỉ khác. Sau đó proxy này lại được gán cho email mới. Các email đã xóa vẫn nằm trong lịch sử của nó.</div>`,
+        confirm: 'Đã đổi',
+        body: `<div class="note">Đã đổi trong AdsPower chưa?</div>`,
         onConfirm: () => api('/api/accounts/proxy-changed', { proxyId }).then(() => {
-          toast(`Proxy #${proxyId}: đã bỏ đánh dấu cần đổi`);
+          toast(`Đã bỏ dấu proxy #${proxyId}`);
           loadVault();
         }, (err) => {
           toast(err.message, 'bad');
@@ -1633,20 +2882,20 @@ function vaultAction(kind, ref) {
         }),
       });
     }
-    case 'store': return deleteDialog([pid], { store: true });
-    case 'check': return act('fidelity', { profileIds: [pid] }).catch(() => {});
     case 'restore':
       return x.bundle
         ? act('restore', { files: [x.bundle.file], verify: true }).catch(() => {})
         : act('restore-bin', { profileIds: [pid] }).catch(() => {});
     case 'renew': return renewDialog([x]);
     case 'renew-soon':
-      return renewDialog([...v.accounts, ...v.unlinked].filter((y) => y.status === 'stored' && canRenew(y) && (S.vaultShowTest || !y.isTest) && (y.daysLeft ?? 0) <= v.warnDays));
+      return renewDialog([...v.accounts, ...v.unlinked].filter((y) => y.status === 'stored' && canRenew(y) && (S.showTest || !y.isTest) && (y.daysLeft ?? 0) <= v.warnDays));
     case 'recreate': return recreateDialog(x);
   }
 }
 
 // ---- actions dispatch ----------------------------------------------------------------
+
+const actNow = (name, body) => act(name, body).catch(() => {});
 
 function runAction(kind, ids) {
   ids = ids.filter((id) => byId(id));
@@ -1675,9 +2924,36 @@ function toast(msg, tone = '') {
 
 // ---- events --------------------------------------------------------------------------
 
+/** "Lọc" (<= 1600 px): group and TEST- folded into one button; its number says how many are in use. */
+function setFilterMore(open) {
+  const box = $('#filter-more');
+  if (box.classList.contains('open') === open) return;
+  box.classList.toggle('open', open);
+  $('#btn-filter').setAttribute('aria-expanded', String(open));
+  if (open) $('#group', box).focus({ preventScroll: true });
+}
+function renderFilterCount() {
+  const n = (S.group ? 1 : 0) + (S.showTest ? 1 : 0);
+  const el = $('#filter-n');
+  el.hidden = !n;
+  el.textContent = n || '';
+  $('#btn-filter').setAttribute('aria-label', n ? `Lọc: ${n} đang dùng` : 'Lọc');
+}
+
+function setFilter(id) {
+  S.filter = id;
+  S.tab = 'accounts';
+  renderTabs();
+  renderRows();
+}
+
 document.addEventListener('click', (e) => {
-  const t = e.target.closest('button, [data-view-job], input[type="checkbox"]');
+  let t = e.target.closest('button, [data-view-job], input[type="checkbox"]');
   if (!e.target.closest('#menu') && !e.target.closest('[data-menu]')) closeMenu();
+  // The warnings chip opens a small card: a click elsewhere closes it.
+  const notes = $('#notices details[open]');
+  if (notes && !notes.contains(e.target)) notes.open = false;
+  if (!e.target.closest('#filter-more') && !e.target.closest('#btn-filter')) setFilterMore(false);
   if (!t) return;
   const d = t.dataset;
 
@@ -1685,53 +2961,67 @@ document.addEventListener('click', (e) => {
     S.tab = d.tab;
     renderTabs();
   } else if (d.filter || d.filterJump) {
-    S.filter = d.filter || d.filterJump;
-    S.tab = 'profiles';
-    $$('[data-filter]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.filter === S.filter)));
-    renderTabs();
-    renderProfiles();
+    setFilter(d.filter || d.filterJump);
   } else if ('clearFilter' in d) {
     S.q = '';
     S.group = '';
-    S.filter = 'all';
     $('#q').value = '';
-    $$('[data-filter]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.filter === 'all')));
-    renderProfiles();
+    $('#group').value = '';
+    renderFilterCount();
+    setFilter('all');
+  } else if (d.rmk) {
+    openRemark(d.rmk);
+  } else if (d.cell) {
+    // No Số column on a narrow screen: there a press on the name stays the way into the details.
+    if (d.cell.startsWith('name:') && d.key && window.matchMedia('(max-width: 860px)').matches) rowAction('details', d.key);
+    else openCell(d.cell);
+  } else if (d.sort) {
+    const same = S.sort?.key === d.sort;
+    S.sort = { key: d.sort, dir: same && S.sort.dir === 'asc' ? 'desc' : 'asc' };
+    renderRows();
   } else if (d.select) {
     if (t.checked) S.selected.add(d.select);
     else S.selected.delete(d.select);
-    renderProfiles();
+    renderRows();
   } else if (t.id === 'check-all') {
-    const rows = filtered();
-    if (t.checked) rows.forEach((p) => S.selected.add(p.id));
-    else rows.forEach((p) => S.selected.delete(p.id));
-    renderProfiles();
-  } else if (d.act) {
-    runAction(d.act, [d.id]);
+    for (const r of filteredRows().filter(selectable)) {
+      if (t.checked) S.selected.add(r.key);
+      else S.selected.delete(r.key);
+    }
+    renderRows();
+  } else if (d.rowAct) {
+    closeMenu();
+    rowAction(d.rowAct, d.key);
   } else if (d.vault) {
+    closeMenu();
     vaultAction(d.vault, d.ref);
-  } else if (d.vaultSel) {
-    if (t.checked) S.vaultSel.add(d.vaultSel);
-    else S.vaultSel.delete(d.vaultSel);
-    renderVault();
-  } else if (d.report) {
-    showReport(vaultItem(d.report)?.profile?.id ?? d.report);
-  } else if (t.id === 'vault-test') {
-    S.vaultShowTest = t.checked;
-    renderVault();
+  } else if (d.scoreRecord) {
+    qualityDetail(d.scoreRecord);
+  } else if (t.id === 'show-test') {
+    S.showTest = t.checked;
+    renderFilterCount();
+    renderStats();
+    renderNotices();
+    renderRows();
+    renderRemoved();
   } else if (d.menu) {
     const menu = $('#menu');
     if (!menu.hidden && menu.dataset.id === d.menu) closeMenu();
     else openMenu(t, d.menu);
-  } else if (d.menuAct) {
-    const id = $('#menu').dataset.id;
-    closeMenu();
-    runAction(d.menuAct, [id]);
   } else if (d.bulk) {
+    const list = selectedRows();
     if (d.bulk === 'clear') {
       S.selected.clear();
-      renderProfiles();
-    } else runAction(d.bulk, [...S.selected]);
+      renderRows();
+    } else if (d.bulk === 'regroup') openCell('bulk:');
+    else if (d.bulk === 'proxy') {
+      // Pasted lines are dealt in the order the table shows; a ticked row the filter hides comes after.
+      const shown = $$('#rows tr[data-row]').map((tr) => tr.dataset.row);
+      const at = (r) => (shown.indexOf(r.key) + 1 || shown.length + 1);
+      bulkProxyDialog(list.filter((r) => r.p).sort((a, b) => at(a) - at(b)));
+    }
+    else if (d.bulk === 'create') quickCreateDialog({ emails: list.filter((r) => r.kind === 'none').map((r) => r.email) });
+    else runAction(d.bulk, list.filter((r) => r.p).map((r) => r.p.id));
   } else if (d.cancel) {
     api(`/api/jobs/${encodeURIComponent(d.cancel)}/cancel`, {}).then(({ job }) => {
       upsertJob(job);
@@ -1740,38 +3030,81 @@ document.addEventListener('click', (e) => {
   } else if (d.viewJob) {
     S.follow = false;
     S.viewJob = d.viewJob;
+    S.trayOpen = true;
+    S.trayPickedAt = Date.now();
     renderActivity();
     renderLog(true);
   } else if (d.bundleImport) {
+    closeMenu();
     importDialog(d.bundleImport, false);
   } else if (d.bundleRestore) {
+    closeMenu();
     importDialog(d.bundleRestore, true);
+  } else if (t.id === 'btn-create') {
+    quickCreateDialog();
+  } else if (t.id === 'btn-settings') {
+    settingsDialog('proxy');
+  } else if (t.id === 'btn-filter') {
+    setFilterMore(t.getAttribute('aria-expanded') !== 'true');
+  } else if (d.cfg || d.cfgKey || t.id?.startsWith('cfg-')) {
+    configClick(t);
   } else if (t.id === 'btn-follow') {
     S.follow = true;
     renderActivity();
     renderLog(true);
-  } else if (t.id === 'btn-refresh') {
+  } else if (t.id === 'tray-pill') {
+    setTray(!S.trayOpen);
+  } else if (t.id === 'btn-tray-close') {
+    S.trayHiddenAt = Date.now();
+    S.trayOpen = false;
+    S.follow = true;
+    renderActivity();
+    renderLog(true);
+  } else if (t.id === 'btn-refresh' || 'refresh' in d) {
+    closeMenu();
+    t = $('#btn-refresh');
     t.disabled = true;
-    t.textContent = 'Đang làm mới…';
+    t.setAttribute('aria-busy', 'true');
+    t.title = 'Đang làm mới…';
     api('/api/refresh', {})
       .then(({ snapshot }) => {
         S.snap = snapshot;
         renderHeader();
         renderStats();
-        renderProfiles();
+        renderRows();
+        loadVault();
         if (S.tab === 'bundles') loadBundles();
-        if (S.tab === 'vault') loadVault();
+        if (S.tab === 'quality') loadQuality();
       })
       .catch((err) => toast(err.message, 'bad'))
       .finally(() => {
         t.disabled = false;
-        t.textContent = 'Làm mới';
+        t.removeAttribute('aria-busy');
+        t.title = 'Làm mới';
       });
   }
 });
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') closeMenu();
+  const notes = $('#notices details[open]');
+  if (e.key === 'Escape' && $('#filter-more').classList.contains('open') && !$('#dlg').open) {
+    setFilterMore(false);
+    $('#btn-filter').focus();
+  } else if (e.key === 'Escape' && notes && !$('#dlg').open) {
+    notes.open = false;
+    $('summary', notes).focus();
+  } else if (e.key === 'Escape' && !$('#menu').hidden) {
+    closeMenu();
+    menuAnchor?.focus();
+  } else if (e.key === 'Escape' && !$('#dlg').open && $('#tray-panel').contains(document.activeElement)) {
+    setTray(false);
+  }
+  if (!$('#menu').hidden && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    e.preventDefault();
+    const items = $$('#menu button:not(:disabled)');
+    const at = items.indexOf(document.activeElement);
+    items[(at + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length]?.focus();
+  }
   if ((e.key === 'Enter' || e.key === ' ') && e.target.dataset?.viewJob) {
     e.preventDefault();
     e.target.click();
@@ -1780,22 +3113,42 @@ document.addEventListener('keydown', (e) => {
 
 $('#q').addEventListener('input', (e) => {
   S.q = e.target.value;
-  renderProfiles();
+  renderRows();
 });
 $('#group').addEventListener('change', (e) => {
   S.group = e.target.value;
-  renderProfiles();
+  renderFilterCount();
+  renderRows();
+});
+$('#log-panel').addEventListener('toggle', () => renderLog(true));
+// #preview (the old Cấu hình tab) opens Cài đặt › Cấu hình profile.
+function openPreviewHash() {
+  if (location.hash !== '#preview') return false;
+  openSettings('config', false);
+  SET.hash = true;
+  return true;
+}
+window.addEventListener('hashchange', () => {
+  if (openPreviewHash()) return;
+  const tab = tabOfHash();
+  if (tab && tab !== S.tab) {
+    S.tab = tab;
+    renderTabs();
+  }
 });
 window.addEventListener('resize', closeMenu);
 window.addEventListener('scroll', closeMenu);
 
 setInterval(() => {
   $$('time[data-ts]').forEach((t) => (t.textContent = ago(Number(t.dataset.ts))));
+  renderTray();
   const job = viewedJob();
   if (job?.status === 'running') {
-    const meta = $('#activity .job-meta');
-    if (meta && job.startedAt) meta.textContent = `Bắt đầu ${clock(job.startedAt)} · ${duration(job.startedAt)}`;
+    const dur = $('#activity .job-dur');
+    if (dur && job.startedAt) dur.textContent = duration(job.startedAt);
   }
 }, 1000);
 
 connect();
+openPreviewHash();
+loadProxyBook();

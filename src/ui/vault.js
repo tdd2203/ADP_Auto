@@ -26,6 +26,9 @@
 //   3. DEFAULT_PLAN_LIMIT (52).
 // A live profile count above the resolved number proves it wrong: limit becomes null, nothing is
 // blocked on our side (AdsPower decides) and the dashboard asks for the number to be fixed.
+import { HttpError } from './jobs.js';
+import { safeText, learnSecrets } from './error-reply.js';
+import { protocolName } from './proxy-book-ui.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { RECYCLE_DAYS } from '../browser/session/index.js';
@@ -34,6 +37,7 @@ import { listBundles } from './bundles.js';
 import { savedProxies, proxyUsage, proxyHistory, proxyIdOf, isTestEmail, profileNameFor, REMOVE_GRACE_DAYS } from './accounts.js';
 import { mailboxes } from './settings.js';
 import { publicGate } from './new-profile-gate.js';
+import { latestScores } from './scores.js';
 
 export const PLAN_LIMIT_FILE = path.join(UI_DATA_DIR, 'plan-limit.json');
 export const DEFAULT_PLAN_LIMIT = 52;
@@ -106,10 +110,10 @@ export function learnLimitFrom(message, { file = PLAN_LIMIT_FILE, now = Date.now
  */
 export function setOwnerLimit(value, { file = PLAN_LIMIT_FILE, env = process.env, now = Date.now() } = {}) {
   const fromEnv = envLimit(env);
-  if (fromEnv) throw Object.assign(new Error(`Hạn mức đang lấy từ UI_PROFILE_LIMIT=${fromEnv} trong .env, số đó thắng: sửa .env rồi chạy lại dashboard.`), { status: 409 });
+  if (fromEnv) throw new HttpError(409, `Hạn mức đang khóa bởi cấu hình máy chủ (${fromEnv} profile): không sửa được ở đây.`);
   const raw = typeof value === 'string' ? value.trim() : value;
   const limit = raw === '' || raw == null ? null : positiveInt(raw);
-  if (!limit) throw Object.assign(new Error(`Hạn mức phải là số nguyên từ 1 đến ${MAX_PLAN_LIMIT}`), { status: 400 });
+  if (!limit) throw new HttpError(400, `Hạn mức phải là số nguyên từ 1 đến ${MAX_PLAN_LIMIT}`);
   writeLimitFile(file, { ...readLimitFile(file), owner: { limit, at: now } });
   return limit;
 }
@@ -166,7 +170,26 @@ export async function recycleBin(ads) {
     all.push(...list);
     if (list.length < 100) break;
   }
-  return all;
+  const found = all;
+  learnSecrets(found); // a binned profile carries its proxy login too
+  return found;
+}
+
+// The vault reads the whole recycle bin (AdsPower pages it 100 at a time: 732 entries took 6 s on 2026-12-03), which
+// held every "Đã lưu" cell on its placeholder. The vault keeps the last read for a minute; the server forgets it as soon
+// as a job starts or ends (deletes and restores are jobs). Checks that decide something (create, restore) call
+// recycleBin() itself, never this copy.
+const BIN_TTL_MS = 60_000;
+let binCache = null;
+export async function recycleBinCached(ads, { now = Date.now() } = {}) {
+  if (binCache && now - binCache.at < BIN_TTL_MS) return binCache.list;
+  const at = now;
+  const list = await recycleBin(ads);
+  binCache = { at, list };
+  return list;
+}
+export function forgetRecycleBin() {
+  binCache = null;
 }
 
 function daysLeft(item) {
@@ -208,15 +231,16 @@ function profileState(id, { monitor, binById, bundles }) {
 export async function buildVault({ ads, monitor, state, store }) {
   // Right after a server restart the profile list is not loaded yet: every count would read 0.
   if (!monitor.profilesAt) await monitor.tick({ full: true });
-  const bin = await recycleBin(ads);
-  const proxies = await savedProxies(ads);
-  let boxes = null;
+  // Read side by side: the recycle bin, the proxy list and the mailbox API do not wait for one another.
   let mailError = null;
-  try {
-    boxes = await mailboxes();
-  } catch (err) {
-    mailError = err.message;
-  }
+  const [bin, proxies, boxes] = await Promise.all([
+    recycleBinCached(ads),
+    savedProxies(ads),
+    mailboxes().catch((err) => {
+      mailError = safeText(err.message);
+      return null;
+    }),
+  ]);
   const boxByEmail = new Map((boxes ?? []).map((m) => [m.email, m]));
   const binById = new Map(bin.map((x) => [String(x.profile_id), x]));
   const bundles = baselineBundles();
@@ -230,6 +254,7 @@ export async function buildVault({ ads, monitor, state, store }) {
     return p ? { id, type: p.type, host: p.host, test: p.test, used: usage.get(id).count, limit, needsChange: Boolean(history.get(id)?.needsChange) } : { id, missing: true };
   };
   const ctx = { monitor, binById, bundles };
+  const scores = latestScores(state);
 
   const accounts = accountsList.map((acc) => {
     const st = acc.profileId ? profileState(acc.profileId, ctx) : { status: 'none', profile: null };
@@ -244,6 +269,7 @@ export async function buildVault({ ads, monitor, state, store }) {
       bundle: acc.profileId ? bundles.get(acc.profileId) ?? null : null,
       fidelity: acc.profileId ? fidelitySummary(state.fidelity[acc.profileId]) : null,
       gate: publicGate(state.gate?.[acc.profileId], monitor.profile(acc.profileId)),
+      score: scores.get(acc.profileId) ?? null,
       login: acc.profileId ? state.login[acc.profileId] ?? {} : {},
       mailbox: boxes ? (box ? { found: true, expiresAt: box.expiresAt, suspended: box.suspended, tag: box.tag, category: box.category } : { found: false }) : null,
     };
@@ -257,7 +283,7 @@ export async function buildVault({ ads, monitor, state, store }) {
   const push = (id, extra) => {
     if (linked.has(id) || seen.has(id)) return;
     seen.add(id);
-    unlinked.push({ ...profileState(id, ctx), bundle: bundles.get(id) ?? null, fidelity: fidelitySummary(state.fidelity[id]), gate: publicGate(state.gate?.[id], monitor.profile(id)), ...extra });
+    unlinked.push({ ...profileState(id, ctx), bundle: bundles.get(id) ?? null, fidelity: fidelitySummary(state.fidelity[id]), gate: publicGate(state.gate?.[id], monitor.profile(id)), score: scores.get(id) ?? null, ...extra });
   };
   for (const p of monitor.profiles) push(p.id, { isTest: p.isTest, proxyId: proxyIdOf(proxies, p) });
   for (const x of bin) if (!String(x.name ?? '').startsWith('TEST')) push(String(x.profile_id), { isTest: false });
@@ -301,8 +327,9 @@ export async function buildVault({ ads, monitor, state, store }) {
       purgedAt: t.purgedAt ?? null,
       daysLeft: t.purgedAt ? 0 : Math.max(0, Math.round(((t.purgeAt - Date.now()) / 86_400_000) * 10) / 10),
       profileNo: t.profileNo,
+      hasProfile: Boolean(t.account?.profileId), // the create dialog skips it, as the server does
       proxyId: t.proxyId,
-      proxyLabel: t.proxyLabel,
+      proxyLabel: t.proxyLabel && t.proxyLabel.replace(/^(https?|socks5)(?= )/i, (type) => protocolName(type)), // older records: lower case
       proxyNeedsChange: Boolean(t.proxyId && history.get(t.proxyId)?.needsChange && !t.proxyChangedAt),
       proxyMissing: Boolean(t.proxyId && !proxies.some((x) => x.id === t.proxyId)),
     })),

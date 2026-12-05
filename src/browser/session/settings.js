@@ -125,7 +125,7 @@ function seededRandom(key) {
 
 /**
  * The screen a rebuild stores on the new profile, on host `os`. Pure and repeatable.
- * What the bundle carries; except that on a host that gives a hidden browser its screen through --screen-info,
+ * What the bundle carries; except the window size of a pinned macOS source (storedWindow), and that on a host that gives a hidden browser its screen through --screen-info,
  * a macOS source whose bundle has neither --screen-info nor a pinned screen_resolution gets one of its own
  * machine (else it would report the headless default 800x600). The screen the source showed is taken when it is
  * a screen of that machine; otherwise one is drawn, and `gap` says so.
@@ -136,6 +136,8 @@ export function screenForRebuild(bundle, os) {
   const carried = { launch_args: settings.launch_args, screen_resolution: settings.config.screen_resolution ?? null, gap: null };
   const measured = bundle?.fingerprint?.measured;
   if (HOST_TRAITS[os]?.screen !== 'screen-info' || !measured || uaDataOf(measured).platform !== 'macOS') return carried;
+  const windowArg = storedWindow(measured, carried);
+  if (windowArg) return { ...carried, launch_args: [windowArg] };
   if (parseScreenInfoArg(carried.launch_args) || (carried.screen_resolution && carried.screen_resolution !== 'none')) return carried;
   let renderer = null;
   try {
@@ -159,6 +161,20 @@ export function screenForRebuild(bundle, os) {
     screen_resolution: 'none',
     gap: `screen: the bundle stored no screen launch args: ${own.length ? "the source's screen size with a drawn Dock and window" : 'a screen of its chip was drawn (differs from the source)'}`,
   };
+}
+
+/**
+ * A pinned source may store a --window-size of its own without a scale factor; settingsFromLaunch cannot tell it
+ * from the one AdsPower derives from the pin, so it is not in the bundle's launch args. A hidden window shows it:
+ * AdsPower's own is exactly the pinned size (measured 2026-12-03, rounds 6 and 7), any other was stored.
+ * @returns {string|null} the launch arg to carry
+ */
+function storedWindow(measured, carried) {
+  if (carried.launch_args?.length || measured.mode !== 'hidden') return null;
+  const pin = /^(\d+)_(\d+)$/.exec(carried.screen_resolution ?? '');
+  const outer = /^([1-9]\d*) ([1-9]\d*) /.exec(String(measured.window ?? ''));
+  if (!pin || !outer || (outer[1] === pin[1] && outer[2] === pin[2])) return null;
+  return `--window-size=${outer[1]},${outer[2]}`;
 }
 
 /** "vi-VN,vi,en" -> ['vi-VN','vi','en'], or null. */

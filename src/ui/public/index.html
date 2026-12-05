@@ -2,147 +2,142 @@
 <html lang="vi">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="ui-token" content="__UI_TOKEN__">
   <meta name="color-scheme" content="light dark">
   <title>AdsPower Dashboard</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232f5bea'/%3E%3Cpath d='M9 22l7-12 7 12' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%232450e6'/%3E%3Cpath d='M10 21l6-10 6 10M12.5 17h7' stroke='white' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="brand-mark" aria-hidden="true"></span>
-      <div>
-        <h1>AdsPower Dashboard</h1>
-        <p class="brand-sub">Theo dõi và quản lý profile</p>
+  <a class="skip" href="#main">Bỏ qua tới nội dung</a>
+  <header class="top">
+    <div class="bar">
+      <div class="brand">
+        <span class="mark" aria-hidden="true"><svg class="ico" viewBox="0 0 24 24" focusable="false"><path d="M6 18L12 6l6 12M8.6 13.5h6.8"/></svg></span>
+        <span class="brand-name">AdsPower Auto</span>
       </div>
-    </div>
-    <div class="topbar-right">
+      <span class="spacer"></span>
+      <div class="plan" id="plan" role="img" aria-label="Hạn mức profile"></div>
+      <span class="vsep" aria-hidden="true"></span>
       <div id="api-status" class="api-status" role="status"></div>
-      <button id="btn-refresh" class="btn" type="button">Làm mới</button>
+      <button id="btn-refresh" class="icon-btn" type="button" aria-label="Làm mới" title="Làm mới"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8M4 4v4h4M4 13a8 8 0 0 0 14.3 4.9L20 16M20 20v-4h-4"/></svg></button>
+      <button id="btn-settings" class="icon-btn" type="button" aria-label="Cài đặt" title="Cài đặt"><svg class="ico gear" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"/></svg></button>
+      <button id="btn-create" class="btn btn-primary" type="button"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg><span>Tạo profile</span></button>
     </div>
+    <nav class="tabs" aria-label="Màn hình">
+      <button class="nav-item" type="button" data-tab="accounts" data-title="Profile" aria-current="page"><span class="nav-label">Profile</span><span class="nav-badge" id="nav-attn" hidden></span></button>
+      <button class="nav-item" type="button" data-tab="quality" data-title="Chất lượng"><span class="nav-label">Chất lượng</span></button>
+      <button class="nav-item" type="button" data-tab="bundles" data-title="Dữ liệu đã xuất"><span class="nav-label">Dữ liệu</span></button>
+      <button class="nav-item" type="button" data-tab="history" data-title="Lịch sử chạy"><span class="nav-label">Lịch sử</span></button>
+    </nav>
   </header>
 
-  <div id="alerts" class="alerts" hidden role="alert"></div>
+  <main id="main" class="page" tabindex="-1">
+    <h1 id="page-title" class="sr-only">Profile</h1>
+    <div id="alerts" class="alerts" hidden role="alert"></div>
+    <div id="tray-top" class="tray-slot"></div>
 
-  <section id="stats" class="stats" aria-label="Tổng quan"></section>
-
-  <main class="layout">
-    <section class="main-col">
-      <nav class="tabs" role="tablist">
-        <button class="tab" role="tab" data-tab="profiles" aria-selected="true">Profile</button>
-        <button class="tab" role="tab" data-tab="vault" aria-selected="false">Kho tài khoản</button>
-        <button class="tab" role="tab" data-tab="bundles" aria-selected="false">Dữ liệu đã xuất</button>
-        <button class="tab" role="tab" data-tab="history" aria-selected="false">Lịch sử chạy</button>
-      </nav>
-
-      <div id="tab-profiles" class="tab-panel">
-        <div class="toolbar">
-          <input id="q" class="input search" type="search" placeholder="Tìm tên, số, email, IP…" autocomplete="off" aria-label="Tìm profile">
-          <select id="group" class="input" aria-label="Lọc theo nhóm"></select>
-          <div class="segmented" role="group" aria-label="Lọc theo trạng thái">
-            <button type="button" data-filter="all" aria-pressed="true">Tất cả</button>
-            <button type="button" data-filter="open" aria-pressed="false">Đang mở</button>
-            <button type="button" data-filter="attention" aria-pressed="false">Cần chú ý</button>
-            <button type="button" data-filter="unchecked" aria-pressed="false">Chưa kiểm</button>
+    <div id="tab-accounts" class="tab-panel">
+      <div class="toolbar list-tools">
+        <div id="filters" class="seg" role="group" aria-label="Lọc theo trạng thái"></div>
+        <div id="notices" class="notices"></div>
+        <div class="list-tools-end">
+          <button id="btn-filter" class="btn filter-btn" type="button" aria-expanded="false" aria-controls="filter-more" title="Nhóm, profile TEST-"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 6h16M7 12h10M10 18h4"/></svg><span>Lọc</span><span id="filter-n" class="filter-n" hidden></span></button>
+          <div id="filter-more" class="filter-more">
+            <select id="group" class="input select-quiet" aria-label="Lọc theo nhóm"></select>
+            <label class="check inline toggle-test"><input type="checkbox" id="show-test"><span>Hiện profile TEST-<span id="hidden-test" class="count-inline"></span></span></label>
           </div>
-        </div>
-        <div id="bulk" class="bulk" hidden></div>
-        <div class="table-wrap">
-          <table class="grid" id="profiles-table">
-            <thead>
-              <tr>
-                <th class="col-check"><input type="checkbox" id="check-all" aria-label="Chọn tất cả"></th>
-                <th class="col-no">#</th>
-                <th>Profile</th>
-                <th>Proxy / IP</th>
-                <th>Trạng thái</th>
-                <th>Đăng nhập</th>
-                <th>Mở lần cuối</th>
-                <th class="col-actions"><span class="sr-only">Thao tác</span></th>
-              </tr>
-            </thead>
-            <tbody id="profiles"></tbody>
-          </table>
+          <div class="search-field"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14zM20 20l-4-4"/></svg><input id="q" class="input search" type="search" placeholder="Tìm email, tên, số, IP…" autocomplete="off" aria-label="Tìm tài khoản hoặc profile"></div>
         </div>
       </div>
-
-      <div id="tab-vault" class="tab-panel" hidden>
-        <div id="vault-head" class="vault-head"></div>
-        <div class="table-wrap">
-          <table class="grid">
-            <thead>
-              <tr><th class="col-check"><span class="sr-only">Chọn</span></th><th>Email</th><th>Profile</th><th>Proxy</th><th>Dữ liệu đã lưu</th><th>Đối chiếu lần cuối</th><th class="col-actions"><span class="sr-only">Thao tác</span></th></tr>
-            </thead>
-            <tbody id="vault"></tbody>
-          </table>
-        </div>
-        <details class="unlinked">
-        <summary class="sub-head">Profile chưa gắn email (<span id="vault-unlinked-count">0</span>): bấm để mở</summary>
-        <div class="table-wrap">
-          <table class="grid">
-            <thead><tr><th class="col-no">#</th><th>Tên / nhóm</th><th>Trạng thái</th><th>Dữ liệu đã lưu</th><th class="col-actions"><span class="sr-only">Thao tác</span></th></tr></thead>
-            <tbody id="vault-unlinked"></tbody>
-          </table>
-        </div>
+      <div id="tray-accounts" class="tray-slot">
+        <section id="tray" class="job" hidden aria-label="Hoạt động">
+          <div class="job-strip">
+            <button id="tray-pill" class="job-toggle" type="button" aria-expanded="false" aria-controls="tray-panel"></button>
+            <span id="tray-chip" class="job-chips"></span>
+            <button id="btn-follow" class="link-btn" type="button" hidden></button>
+            <button id="btn-tray-close" class="icon-btn" type="button" aria-label="Ẩn tới khi có việc mới" title="Ẩn"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+          </div>
+          <progress id="tray-prog" class="line" max="1" value="0" aria-hidden="true"></progress>
+          <div id="tray-panel" class="job-body" hidden>
+            <div id="activity"></div>
+            <details class="log-panel" id="log-panel">
+              <summary>Log</summary>
+              <div id="log" class="log" role="log" aria-live="off" tabindex="0" aria-label="Log"></div>
+            </details>
+          </div>
+        </section>
+      </div>
+      <div id="bulk" class="bulk" hidden></div>
+      <div class="list-wrap">
+        <table class="grid accounts">
+          <colgroup><col class="c-check"><col class="c-no"><col class="c-gr"><col class="c-who"><col class="c-px"><col class="c-lo"><col class="c-nt"><col class="c-sc"><col class="c-lg"><col class="c-sv"><col class="c-ac"></colgroup>
+          <thead>
+            <tr>
+              <th class="col-check"><input type="checkbox" id="check-all" aria-label="Chọn tất cả dòng đang hiện"></th>
+              <th class="col-no" data-sort-col="no"><button class="th-sort" type="button" data-sort="no" title="Sắp xếp theo số">Số<svg class="ico sort-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M7 14l5 5 5-5"/></svg></button></th>
+              <th class="col-gr">Nhóm</th>
+              <th class="col-account" data-sort-col="account"><button class="th-sort" type="button" data-sort="account" title="Sắp xếp theo tên">Tên<svg class="ico sort-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M7 14l5 5 5-5"/></svg></button></th>
+              <th class="col-px" data-sort-col="proxy"><button class="th-sort" type="button" data-sort="proxy" title="Sắp xếp theo proxy">Proxy<svg class="ico sort-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M7 14l5 5 5-5"/></svg></button></th>
+              <th class="col-lo" data-sort-col="opened"><button class="th-sort" type="button" data-sort="opened" title="Sắp xếp theo mở lần cuối">Mở lần cuối<svg class="ico sort-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M7 14l5 5 5-5"/></svg></button></th>
+              <th class="col-nt">Ghi chú</th>
+              <th class="col-sc r" data-sort-col="score"><button class="th-sort" type="button" data-sort="score" title="Sắp xếp theo điểm">Điểm<svg class="ico sort-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M7 14l5 5 5-5"/></svg></button></th>
+              <th class="col-lg" data-sort-col="login"><button class="th-sort" type="button" data-sort="login" title="Sắp xếp theo đăng nhập">Đăng nhập<svg class="ico sort-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M7 14l5 5 5-5"/></svg></button></th>
+              <th class="col-sv" data-sort-col="saved"><button class="th-sort" type="button" data-sort="saved" title="Sắp xếp theo đã lưu">Đã lưu<svg class="ico sort-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M7 14l5 5 5-5"/></svg></button></th>
+              <th class="col-actions">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="rows"><tr><td colspan="11" class="empty"><div class="skeleton" role="status"><span class="sr-only">Đang tải</span><span class="sk-line"></span><span class="sk-line"></span><span class="sk-line"></span></div></td></tr></tbody>
+        </table>
+      </div>
+      <div class="folds">
+        <details class="fold" id="removed-box" hidden>
+          <summary>Email đã xóa <span class="count" id="removed-count">0</span></summary>
+          <div class="table-wrap">
+            <table class="grid cards removed">
+              <thead><tr><th>Email</th><th>Xóa lúc</th><th>Proxy đã dùng</th><th>Dữ liệu đã lưu</th><th class="col-actions"><span class="sr-only">Thao tác</span></th></tr></thead>
+              <tbody id="removed"></tbody>
+            </table>
+          </div>
         </details>
-        <details class="unlinked" id="vault-removed-box" hidden>
-        <summary class="sub-head">Email đã xóa (<span id="vault-removed-count">0</span>): bấm để mở</summary>
-        <div class="table-wrap">
-          <table class="grid">
-            <thead><tr><th>Email</th><th>Xóa lúc</th><th>Proxy đã dùng</th><th>Dữ liệu đã lưu</th><th class="col-actions"><span class="sr-only">Thao tác</span></th></tr></thead>
-            <tbody id="vault-removed"></tbody>
-          </table>
-        </div>
-        </details>
-        <p class="hint vault-hint">Dữ liệu được lưu từ lúc <strong>gắn email</strong> cho profile, cookie tự cập nhật khi đổi. <strong>Xóa trình duyệt</strong> lưu dữ liệu rồi xóa profile (thùng rác 30 ngày, không chiếm chỗ), email vẫn giữ. <strong>Khôi phục</strong> lấy lại đúng profile cũ; quá 30 ngày thì tạo mới từ dữ liệu đã lưu (trên macOS dữ liệu đó phải có đo fingerprint). <strong>Gia hạn</strong> để tính lại 30 ngày. <strong>Xóa email</strong> là bỏ hẳn tài khoản: xóa cả profile, dữ liệu bị xóa hẳn sau 7 ngày.</p>
       </div>
+    </div>
 
-      <div id="tab-bundles" class="tab-panel" hidden>
-        <p class="hint">Dữ liệu đã lưu của từng profile.</p>
-        <div class="table-wrap">
-          <table class="grid">
-            <thead>
-              <tr><th>Nguồn</th><th>Xuất lúc</th><th>Cookie</th><th>Dữ liệu</th><th>Profile nguồn</th><th class="col-actions"><span class="sr-only">Thao tác</span></th></tr>
-            </thead>
-            <tbody id="bundles"></tbody>
-          </table>
-        </div>
-      </div>
+    <div id="tab-quality" class="tab-panel" hidden><div id="quality"></div></div>
 
-      <div id="tab-history" class="tab-panel" hidden>
-        <div class="table-wrap">
-          <table class="grid">
-            <thead><tr><th>Bắt đầu</th><th>Việc</th><th>Kết quả</th><th>Thời lượng</th><th>Trạng thái</th></tr></thead>
-            <tbody id="history"></tbody>
-          </table>
-        </div>
+    <div id="tab-bundles" class="tab-panel" hidden>
+      <div id="bundles-state"></div>
+      <div class="table-wrap" id="bundles-wrap">
+        <table class="grid cards bundles">
+          <colgroup><col class="b-src"><col class="b-at"><col class="b-ck"><col class="b-data"><col class="b-st"><col class="c-ac"></colgroup>
+          <thead>
+            <tr><th>Nguồn</th><th>Xuất lúc</th><th class="r">Cookie</th><th>Dữ liệu</th><th>Gốc</th><th class="col-actions"><span class="sr-only">Thao tác</span></th></tr>
+          </thead>
+          <tbody id="bundles"></tbody>
+        </table>
       </div>
-    </section>
+    </div>
 
-    <aside class="side-col" aria-label="Hoạt động">
-      <div class="panel">
-        <div class="panel-head">
-          <h2>Hoạt động</h2>
-          <button id="btn-follow" class="link-btn" type="button"></button>
-        </div>
-        <div id="activity"></div>
+    <div id="tab-history" class="tab-panel" hidden>
+      <div id="history-state"></div>
+      <div class="table-wrap" id="history-wrap">
+        <table class="grid cards history">
+          <colgroup><col class="h-c-when"><col class="h-c-title"><col class="h-c-result"><col class="h-c-dur"><col class="h-c-st"></colgroup>
+          <thead><tr><th>Bắt đầu</th><th>Việc</th><th>Kết quả</th><th class="r">Thời lượng</th><th>Trạng thái</th></tr></thead>
+          <tbody id="history"></tbody>
+        </table>
       </div>
-      <div class="panel">
-        <div class="panel-head">
-          <h2>Log</h2>
-          <span id="log-scope" class="muted small"></span>
-        </div>
-        <div id="log" class="log" role="log" aria-live="off"></div>
-      </div>
-    </aside>
+    </div>
   </main>
 
+  <div id="scrim" class="scrim" hidden></div>
   <div id="menu" class="menu" role="menu" hidden></div>
   <dialog id="dlg" class="dialog"></dialog>
   <div id="toasts" class="toasts" aria-live="polite"></div>
 
+  <script src="/sheet.js"></script>
+  <script src="/views.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

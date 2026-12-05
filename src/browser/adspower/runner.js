@@ -79,7 +79,7 @@ export function runCli(cfg, command, params) {
 
     child.on('error', (err) => {
       clearTimeout(timer);
-      reject(new AdsCliError(command, err.message));
+      reject(new AdsCliError(command, `could not start the CLI (${err.code ?? 'spawn failed'})`)); // err.message holds a full path
     });
     child.on('close', () => {
       clearTimeout(timer);
@@ -87,7 +87,8 @@ export function runCli(cfg, command, params) {
       const err = clean(stderr);
       const json = parseJson(out);
       if (json !== undefined) return resolve(json);
-      if (err) return reject(new AdsCliError(command, err, { stdout: out }));
+      // Only what the CLI said went wrong: its output can hold proxy logins (the lists, an echo of the parameters).
+      if (err) return reject(new AdsCliError(command, err));
       if (out) return resolve(out); // plain-text success message
       reject(new AdsCliError(command, 'no output from CLI'));
     });

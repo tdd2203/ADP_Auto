@@ -17,7 +17,8 @@ const CREATED = {
   languages: ['vi-VN'], country: 'VN', screen_resolution: '1920_1080',
 };
 
-process.env.UI_NEW_PROFILE_COUNTRY = 'VN';
+// No country from .env or the page: it comes from the proxy (ads.proxyCountries).
+delete process.env.UI_NEW_PROFILE_COUNTRY;
 
 function setup({ result = PASS, refuse = null, stuck = false, state = {}, profiles = [], createError = null, listed = [], duringGate = () => {} } = {}) {
   profiles = profiles.map((p) => ({ proxy: {}, ...p }));
@@ -25,9 +26,9 @@ function setup({ result = PASS, refuse = null, stuck = false, state = {}, profil
   const rec = (name) => async (...a) => { t.calls.push([name, ...a]); return {}; };
   const persist = () => {};
   persist.flush = () => { t.flushes++; };
-  t.actions = createActions({
-    ads: {
-      call: async () => ({ list: [{ proxy_id: '7' }] }), cfg: { testProxyIds: [] },
+  t.actions = createActions({ reachOf: async () => ({ ok: true, ms: 1 }) /* never a real proxy */, listMailboxes: async () => null, /* never the real email system */ proxyBook: false, ads: {
+      call: async () => ({ list: [{ proxy_id: '7', type: 'http' }] }), cfg: { testProxyIds: [] },
+      proxyCountries: async () => new Map([['7', { country: 'VN', source: 'profiles', measuredAt: null }]]),
       listProfiles: async () => listed,
       createProfile: async (...a) => { t.calls.push(['create', ...a]); if (createError) throw createError; return CREATED; },
       closeAndConfirm: async (id) => { t.calls.push(['close', id]); if (stuck) throw new Error('still open'); },
@@ -69,20 +70,34 @@ test('created empty ("fresh"), gated, and only then linked; pass shows in the ro
   assert.equal(t.calls.at(-1)[2].remark, 'Tạo từ kho tài khoản (dashboard)');
   assert.ok(t.jobs[0].claims.includes('p1'), 'released with the job');
   assert.deepEqual(t.links, [['a@x.com', 'p1', '7']]);
-  assert.match(t.row()[2], /cổng kiểm đạt 21\/21/);
+  assert.ok(t.seen.some((s) => s[0] === 'Kiểm tra đạt 21/21'), 'said in the job log');
+  assert.deepEqual(t.row().slice(1), ['warn', 'CHƯA lưu được dữ liệu'], 'the row says what is missing, in one sentence');
   assert.equal(t.state.gate.p1.status, 'pass');
   assert.equal(gateProblem(t.state.gate, 'p1'), null);
 });
 
-test('fail: the empty profile is deleted directly, never linked, the failing checks are named', async () => {
+/** What the server log got while fn ran (technical detail goes there, not to the page). */
+async function serverLog(fn) {
+  const said = [];
+  const was = console.warn;
+  console.warn = (x) => said.push(String(x));
+  try {
+    await fn();
+  } finally {
+    console.warn = was;
+  }
+  return said.join('\n');
+}
+
+test('fail: the empty profile is deleted directly, never linked; the failing checks go to the server log', async () => {
   const t = setup({ result: FAIL });
-  assert.equal((await t.create()).failed, 1);
+  const said = await serverLog(async () => assert.equal((await t.create()).failed, 1));
   assert.deepEqual(t.names(), ['create', 'gate', 'close', 'deleteFresh']);
   assert.deepEqual([t.links, t.state.gate], [[], {}]);
   const [, status, text] = t.row();
   assert.equal(status, 'gate-failed');
-  for (const f of FAIL.fails) assert.ok(text.includes(f));
-  assert.match(text, /19\/21.*đã xóa/);
+  for (const f of FAIL.fails) assert.ok(said.includes(f) && !text.includes(f));
+  assert.match(text, /19\/21.*đã xóa profile/);
 });
 
 test('fail and rule 1 does not allow the direct delete: kept, linked, marked, locked; no other delete is tried', async () => {
@@ -94,12 +109,14 @@ test('fail and rule 1 does not allow the direct delete: kept, linked, marked, lo
   assert.deepEqual(t.links, [['a@x.com', 'p1', '7']]);
   const [, status, text] = t.row();
   assert.equal(status, 'gate-failed');
-  assert.match(text, /KHÔNG xóa được.*giữ lại và bị khóa/);
+  assert.match(text, /^Không đạt 19\/21, bị khóa$/);
+  assert.ok(t.seen.some((s) => s[0] === '#9: bấm "Xóa profile"'), 'said in the job log');
+  assert.deepEqual(t.state.gate.p1.fails, FAIL.fails, 'the reasons stay with the row details');
   assert.equal(t.state.gate.p1.status, 'fail');
   for (const use of [
     () => t.actions.open({ profileIds: ['p1'] }), () => t.actions.check({ profileIds: ['p1'] }),
     () => t.actions.check({ profileIds: ['p1'], login: true }), () => t.actions.export({ profileIds: ['p1'] }),
-  ]) assert.throws(use, (e) => e.status === 409 && /cores=4!=8/.test(e.message));
+  ]) assert.throws(use, (e) => e.status === 409 && e.message === '#9 bị khóa: xóa, tạo lại');
   assert.equal(t.actions.saveFirst({ profileId: 'p1' }), null);
 });
 
@@ -114,15 +131,15 @@ test('a create cut off before its gate: locked, not made twice', async () => {
   const t = setup({ listed: [{ profile_id: 'p0', name: 'a@x.com' }], state: { gate: { p0: { status: 'pending', email: 'a@x.com', fails: [] } } }, profiles: [{ id: 'p0', no: '8', name: 'a@x.com' }] });
   await t.create();
   assert.deepEqual(t.names(), []);
-  assert.match(t.row()[2], /p0.*chưa chạy xong/);
-  assert.throws(() => t.actions.open({ profileIds: ['p0'] }), /chưa chạy xong/);
+  assert.match(t.row()[2], /^Còn trong AdsPower: đã khóa$/);
+  assert.throws(() => t.actions.open({ profileIds: ['p0'] }), /#8 bị khóa/);
 });
 
 test('a create that reported an error, or a kill before the record was written: the remark alone locks it', async () => {
   const remark = 'CHƯA QUA CỔNG KIỂM, đừng dùng (đang tạo từ dashboard)';
   const t = setup({ createError: new Error('timed out'), listed: [], profiles: [{ id: 'p0', no: '8', name: 'a@x.com', remark, isTest: true }] });
   await t.create();
-  for (const use of [() => t.actions.open({ profileIds: ['p0'] }), () => t.actions.check({ profileIds: ['p0'] }), () => t.actions.fidelity({ profileIds: ['p0'] })]) assert.throws(use, /chưa qua cổng kiểm/);
+  for (const use of [() => t.actions.open({ profileIds: ['p0'] }), () => t.actions.check({ profileIds: ['p0'] }), () => t.actions.fidelity({ profileIds: ['p0'] })]) assert.throws(use, /#8 bị khóa/);
   const again = setup({ listed: [{ profile_id: 'p0', name: 'a@x.com', remark }] });
   await again.create();
   assert.deepEqual(again.names(), [], 'no twin');
@@ -135,7 +152,7 @@ test('a job that waited while the profile failed refuses at run time', async () 
   t.state.gate.p1 = { status: 'fail', fails: ['cores=4!=8'] };
   const r = await t.run();
   assert.equal(r.failed, 1);
-  assert.match(t.row('p1')[2], /cores=4!=8/);
+  assert.match(t.row('p1')[2], /#9 bị khóa/);
 });
 
 test('state.json that cannot be read never becomes "no locks"', () => {
@@ -166,8 +183,7 @@ test('import: the rebuilt profile is gated and reported; a failed source passes 
     let job;
     const claims = new Map();
     const ads = { getKernelSettings: () => ({ versions: [{ version: '155', weight: 1 }] }), testProxy: () => ({ proxyid: '1' }), createProfile: async (p) => { remarks.push(p.remark); return { profile_id: 'new1', profile_no: '3', chrome_version: '155' }; }, getCookies: async () => [] };
-    const actions = createActions({
-      ads, state, persist: () => {}, monitor: { profiles: [], openIds: new Set(), profile: () => null, tick: () => {} }, store: { byProfile: () => null },
+    const actions = createActions({ reachOf: async () => ({ ok: true, ms: 1 }) /* never a real proxy */, listMailboxes: async () => null, /* never the real email system */ proxyBook: false,   ads, state, persist: () => {}, monitor: { profiles: [], openIds: new Set(), profile: () => null, tick: () => {} }, store: { byProfile: () => null },
       jobs: { create: (j) => { job = j; return {}; }, claims }, runRebuiltGate: async (a, id) => { asked.push(id, claims.has(id)); return gate; },
     });
     actions.import({ files: [file], test: true });
@@ -179,10 +195,11 @@ test('import: the rebuilt profile is gated and reported; a failed source passes 
     const pass = await run({ verdict: 'pass', passed: 21, total: 21, fails: [] });
     assert.deepEqual([pass.last[1], pass.asked, pass.state.gate], ['done', ['new1', true], {}]);
     assert.match(pass.remark, /^Restored from src1/);
-    assert.match(pass.last[2], /cổng kiểm đạt 21\/21/);
+    assert.match(pass.last[2], /kiểm tra đạt 21\/21/);
     const fail = await run({ verdict: 'fail', passed: 20, total: 21, fails: ['cores=4!=8'] });
     assert.equal(fail.last[1], 'warn');
-    assert.match(fail.last[2], /cores=4!=8.*giữ nguyên/);
+    assert.match(fail.last[2], /Không đạt kiểm tra 20\/21/);
+    assert.doesNotMatch(fail.last[2], /cores/);
     assert.deepEqual(fail.state.gate, {}, 'a rebuilt profile is reported, never locked by its own gate');
     const locked = await run({ verdict: 'pass', passed: 21, total: 21, fails: [] }, { gate: { src1: { status: 'fail', fails: ['cores=4!=8'] } } });
     assert.deepEqual([locked.last[1], locked.state.gate.new1.status], ['gate-failed', 'fail']);
@@ -192,7 +209,7 @@ test('import: the rebuilt profile is gated and reported; a failed source passes 
     assert.equal((await run({ verdict: 'pass', passed: 1, total: 1, fails: [] })).state.gate.new1.status, 'fail');
     const cleared = await run({ verdict: 'pass', passed: 1, total: 1, fails: [] }, { gate: { src1: { status: 'pass' } } });
     assert.match(cleared.remark, /^Restored from/, 'a source known to have passed is not marked by a stale remark');
-    assert.match(locked.last[2], /cổng kiểm đạt 21\/21/, 'a locked rebuild still gets its gate report');
+    assert.match(locked.last[2], /kiểm tra đạt 21\/21/, 'a locked rebuild still gets its gate report');
   } finally {
     fs.rmSync(target, { force: true });
   }
@@ -202,7 +219,8 @@ test('half-made profile (settings not stored): linked, and locked as not checked
   const t = setup({ createError: Object.assign(new Error('boom'), { profile: { profile_id: 'p1' } }), profiles: [{ id: 'p1', no: '9', name: 'x' }] });
   await t.create();
   assert.deepEqual(t.links, [['a@x.com', 'p1', '7']]);
-  assert.throws(() => t.actions.open({ profileIds: ['p1'] }), /chưa lưu đủ cài đặt/);
+  assert.throws(() => t.actions.open({ profileIds: ['p1'] }), /#9 bị khóa/);
+  assert.match(t.state.gate.p1.fails[0], /chưa lưu đủ cài đặt/);
 });
 
 test('linking a profile that failed saves nothing and does not log in', async () => {
@@ -217,6 +235,17 @@ test('profiles without a record are not affected; profiles that passed are usabl
   const t = setup({ state: { gate: { ok1: { status: 'pass' } } }, profiles: [{ id: 'ok1', no: '1', name: 'a' }, { id: 'old', no: '2', name: 'b' }] });
   t.actions.open({ profileIds: ['ok1', 'old'] });
   assert.equal(t.jobs.length, 1);
+});
+
+test('job titles name the profile by number only, in the dashboard\'s words', () => {
+  const t = setup({ profiles: [{ id: 'x1', no: '886', name: 'TEST-auto-xoa-duoc-abc' }, { id: 'x2', no: '887', name: 'b' }] });
+  t.actions.open({ profileIds: ['x1'] });
+  t.actions.open({ profileIds: ['x1'], show: false });
+  t.actions.open({ profileIds: ['x1', 'x2'] });
+  t.actions.check({ profileIds: ['x1'] });
+  t.actions.export({ profileIds: ['x1'] });
+  assert.deepEqual(t.jobs.map((j) => j.title), ['Mở profile #886', 'Mở profile #886 chạy ngầm', 'Mở 2 profile', 'Kiểm tra đăng nhập profile #886 · claude.ai', 'Xuất dữ liệu profile #886']);
+  assert.ok(t.jobs.every((j) => !j.title.includes('TEST-auto')));
 });
 
 test('runNewProfileGate: the same measurement and rules as ads:batch; whatever goes wrong is a fail', async () => {
@@ -251,7 +280,7 @@ test('dedup covers earlier profiles of the dashboard, and the page never gets th
 });
 
 test('rebuilt profile: the gate line names pass, fail (kept) or not measured', () => {
-  assert.equal(gateText({ verdict: 'pass', passed: 21, total: 21 }), 'cổng kiểm đạt 21/21');
-  assert.match(gateText({ verdict: 'fail', passed: 20, total: 21, fails: ['cores'] }), /TRƯỢT.*20\/21.*cores.*giữ nguyên/);
-  assert.match(gateText({ verdict: 'not-measured', error: 'no' }), /chưa đo được.*no/);
+  assert.equal(gateText({ verdict: 'pass', passed: 21, total: 21 }), 'kiểm tra đạt 21/21');
+  assert.equal(gateText({ verdict: 'fail', passed: 20, total: 21, fails: ['cores'] }), 'Không đạt kiểm tra 20/21');
+  assert.equal(gateText({ verdict: 'not-measured', error: 'no' }), 'Chưa kiểm tra được');
 });

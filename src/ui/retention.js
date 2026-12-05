@@ -12,6 +12,7 @@ import { exportProfile, saveBundle, loadBundle, BUNDLE_DIR, CACHE_BACKUP_DIR } f
 import { storePath, sessionsFilePath, SESSION_SEP } from '../tasks/claude/cookie-store.js';
 import { listBundles } from './bundles.js';
 import { baselineBundles } from './vault.js';
+import { profileNameFor } from './accounts.js';
 import { hostNeedsMeasuredBundle } from './host-needs.js';
 
 const SYNC_EVERY_MS = (Number(process.env.UI_COOKIE_SYNC_MIN) || 30) * 60_000;
@@ -87,9 +88,15 @@ export function purgeSavedData(tomb, { state, persist }) {
     delete state.login[id];
     delete state.fidelity[id];
     delete state.emails[id];
+    // Score records carry the profile name, which is the email.
+    if (state.scores) state.scores = state.scores.filter((r) => r.profileId !== id);
     // The recycle bin keeps the profile longer than this: a lock must still be there if it comes back.
     if (state.gate?.[id]?.status === 'pass') delete state.gate[id];
+    delete state.opens?.[id];
   }
+  // An attempt that failed the gate and was deleted was never linked, but its score carries the email as its name.
+  const named = profileNameFor(tomb.email).toLowerCase();
+  if (state.scores) state.scores = state.scores.filter((r) => String(r.name).toLowerCase() !== named);
   const sessions = sessionsFilePath();
   if (fs.existsSync(sessions)) {
     const lines = fs.readFileSync(sessions, 'utf8').split(/\r?\n/).filter(Boolean);

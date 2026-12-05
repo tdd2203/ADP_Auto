@@ -508,6 +508,7 @@ class FakeAds extends AdsPower {
       kernelBuild: (version) => `${version}.0.8059.40`, // a Mac profile pins its UA to the kernel's build
       kernelSettingsFile: path.join(os.tmpdir(), `ks-${process.pid}.json`),
       kernelLedgerFile: path.join(os.tmpdir(), `kl-${process.pid}.jsonl`),
+      newProfileSettingsFile: path.join(os.tmpdir(), `np-${process.pid}-none.json`), // never the person's saved settings
     });
     this.profiles = [];
     this.log = [];
@@ -538,6 +539,7 @@ class FakeAds extends AdsPower {
       return {};
     }
     if (command === 'open-browser') { this.lastOpen = params; return { ws: { puppeteer: 'ws://x' } }; }
+    if (command === 'get-browser-active') return { status: 'Inactive' };
     if (command === 'get-kernel-list') return { list: [{ kernel_type: 'Chrome', kernel: '155', is_downloaded: true }] };
     throw new Error(`unexpected command ${command}`);
   }
@@ -740,7 +742,7 @@ test('TEST profiles are created, written and deleted on the test account, real o
     assert.equal(ads.direct[0].key, 'Bearer t');
     ads.log = [];
     await ads.deleteFreshProfiles([t.profile_id]);
-    assert.deepEqual(ads.log.map(([c, a]) => `${c} ${a}`), ['get-opened-browser test', 'get-browser-list test', 'delete-browser test']);
+    assert.deepEqual(ads.log.map(([c, a]) => `${c} ${a}`), ['get-opened-browser test', 'get-browser-list test', 'get-browser-active test', 'delete-browser test']);
     const r = await freshCreate(ads, 'real-x');
     assert.equal(ads.direct[1].key, 'Bearer k');
     ads.loggedIn = 'test'; // the other account is logged in now: nothing may be deleted

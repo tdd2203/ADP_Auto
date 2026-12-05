@@ -14,6 +14,7 @@
 // deleted for good (retention.js) and only the history line stays. The proxy it ran on is flagged
 // "needs changing" and is not handed to a new account until the owner says it was changed (or
 // its host:port changes).
+import { learnSecrets, logDetail } from './error-reply.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PROJECT_ROOT } from '../browser/adspower/index.js';
@@ -21,7 +22,8 @@ import { HttpError } from './jobs.js';
 
 const FILE = path.join(PROJECT_ROOT, 'data', 'ui', 'accounts.json');
 export const REMOVE_GRACE_DAYS = 7;
-export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Strict: "a@x.com:password" or "a@x.com|password" is not an email (it must never become a name or a log line).
+export const EMAIL_RE = /^[^\s@:;,|<>()\\\/"=]+@(?:[^\s@:;,|<>()\\\/"'=.]+\.)+(?:\p{L}{2,24}|xn--[a-z0-9-]{2,})$/iu;
 export const isTestEmail = (email) => /^TEST/i.test(email);
 /**
  * Profile name for an account: the email itself. TEST accounts get an upper-case "TEST" prefix,
@@ -109,6 +111,15 @@ export function createAccountStore() {
       return acc;
     },
 
+    /** The saved proxy an account holds from now on (its profile was moved to it). */
+    setProxy(email, proxyId) {
+      const acc = this.find(email);
+      if (!acc) throw new HttpError(404, `Không có ${email} trong kho`);
+      acc.proxyId = String(proxyId);
+      save();
+      return acc;
+    },
+
     unlink(email) {
       const acc = this.find(email);
       if (!acc) throw new HttpError(404, `Không có ${email} trong kho`);
@@ -180,9 +191,15 @@ export function createAccountStore() {
       return n;
     },
 
+    /** Start pages saved for the next "Tạo profile" (owner 2026-12-03); the caller has cleaned them. */
+    setStartTabs(tabs) {
+      data.settings.startTabs = [...tabs];
+      save();
+    },
+
     setProxyLimit(n) {
       const v = Number(n);
-      if (!Number.isInteger(v) || v < 1 || v > 50) throw new HttpError(400, 'Giới hạn proxy phải là số nguyên 1-50');
+      if (!Number.isInteger(v) || v < 1 || v > 50) throw new HttpError(400, 'Giới hạn proxy: 1 đến 50');
       data.settings.proxyLimit = v;
       save();
     },
@@ -199,13 +216,30 @@ export async function savedProxies(ads) {
   for (let page = 1; page < 50; page++) {
     const data = await ads.call('get-proxy-list', { page, limit: 200 });
     const list = data?.list ?? (Array.isArray(data) ? data : []);
+    learnSecrets(list); // saved proxy passwords: masked wherever they show up in text (error-reply.js)
     for (const x of list) {
       const id = String(x.proxy_id ?? x.id);
-      out.push({ id, type: String(x.type ?? ''), host: String(x.host ?? ''), port: String(x.port ?? ''), remark: String(x.remark ?? ''), test: ads.cfg.testProxyIds.includes(id) });
+      const proxy = { id, type: String(x.type ?? ''), host: String(x.host ?? ''), port: String(x.port ?? ''), remark: String(x.remark ?? ''), test: ads.cfg.testProxyIds.includes(id) };
+      // The login, for proxy-reach.js only: not enumerable, so no JSON, spread or log of a proxy carries it.
+      Object.defineProperty(proxy, 'login', { value: { user: String(x.user ?? ''), password: String(x.password ?? '') }, enumerable: false });
+      out.push(proxy);
     }
     if (list.length < 200) break;
   }
   return out.sort((a, b) => Number(a.id) - Number(b.id));
+}
+
+/**
+ * Read the saved proxies once, at server start, so their passwords are known (and masked) before anything is answered.
+ * @returns {() => Promise<void>} resolves when that read ended, or after `ms`: a dead AdsPower never blocks the page
+ */
+export function readSecretsFirst(ads, { ms = 8_000, read = savedProxies } = {}) {
+  let timer;
+  const done = Promise.race([
+    Promise.resolve().then(() => read(ads)).catch((err) => logDetail(err, 'đọc proxy lúc khởi động')),
+    new Promise((r) => { timer = setTimeout(r, ms); }),
+  ]).then(() => clearTimeout(timer));
+  return () => done;
 }
 
 /**

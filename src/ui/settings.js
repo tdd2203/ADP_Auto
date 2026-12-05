@@ -6,6 +6,7 @@ import path from 'node:path';
 import { PROJECT_ROOT } from '../browser/adspower/index.js';
 import { EmailClient } from '../tasks/claude/email-client.js';
 import { HttpError } from './jobs.js';
+import { safeText } from './error-reply.js';
 import { resetMailClient, getMailClient, mailStatus } from './login-runner.js';
 import { EMAIL_RE } from './accounts.js';
 
@@ -28,7 +29,7 @@ export async function setEmailApiKey(key) {
   try {
     domains = (await new EmailClient({ apiKey: key }).domains())?.domains ?? [];
   } catch (err) {
-    throw new HttpError(400, `Key không dùng được: ${err.message}`);
+    throw new HttpError(400, `Key không dùng được: ${safeText(err.message, { secrets: [key] })}`);
   }
   writeEnvVar('EMAIL_API_KEY', key);
   process.env.EMAIL_API_KEY = key;
@@ -62,6 +63,89 @@ export async function mailboxes({ fresh = false } = {}) {
       .filter((m) => EMAIL_RE.test(m.email)),
   };
   return cache.list;
+}
+
+// ---- mail domains -------------------------------------------------------------------------
+
+/**
+ * The domains of the email system as the hostmail page picks them (owner 2026-12-03: «cho chọn domain như trong dự án
+ * hostmail»): a root is a domain with no parent in the list; its subdomains are those with a letters-only label.
+ * warn: the email system flags the domain (still usable). The flag's text stays here.
+ * @param {{domains?:string[], flags?:object}} raw
+ * @returns {{roots:{name:string, warn:boolean, subs:string[]}[]}}
+ */
+export function domainView(raw) {
+  const all = [...new Set((raw?.domains ?? []).map((d) => String(d).trim().toLowerCase()).filter((d) => /^[a-z0-9.-]{3,253}$/.test(d)))];
+  const roots = all.filter((d) => !all.some((o) => o !== d && d.endsWith(`.${o}`)));
+  return {
+    roots: roots.sort((a, b) => a.localeCompare(b)).map((name) => ({
+      name,
+      warn: Boolean(raw?.flags?.[name]),
+      subs: all.filter((d) => d !== name && d.endsWith(`.${name}`) && /^[a-z]+$/.test(d.slice(0, -name.length - 1))).sort((a, b) => a.localeCompare(b)),
+    })),
+  };
+}
+
+let domainCache = { at: 0, view: null };
+
+/** Domains of the configured key (cached 5 minutes), or null when there is no key. */
+export async function mailDomains({ fresh = false } = {}) {
+  const mail = getMailClient();
+  if (!mail) return null;
+  if (!fresh && domainCache.view && Date.now() - domainCache.at < 300_000) return domainCache.view;
+  let raw;
+  try {
+    raw = await mail.domains();
+  } catch (err) {
+    console.error(`[ui] tên miền email: ${safeText(err.message).slice(0, 200)}`);
+    throw new HttpError(502, 'Chưa đọc được tên miền');
+  }
+  domainCache = { at: Date.now(), view: domainView(raw) };
+  return domainCache.view;
+}
+
+/**
+ * New mailboxes from the email system, for "Tạo email mới" in the "Tạo profile" dialog (owner 2026-12-03). As the
+ * hostmail page does: no domain = the system rotates one; `domain` pins it; `subs` (the subdomains of the chosen root)
+ * = one of them at random for each mailbox. localParts[i]: the name before @ ('' = a random one). `tag` is optional.
+ * meta: what the answer said of each new mailbox, so the vault needs no second read after they exist.
+ * @param {number} n
+ * @returns {Promise<{emails:string[], tagIgnored:boolean, meta:object, made:number[]}>} made: which asked position each email is
+ */
+export async function createMailboxes(n, { tag = '', domain = '', subs = null, localParts = [] } = {}, { mail = getMailClient(), pick = (list) => list[Math.floor(Math.random() * list.length)] } = {}) {
+  if (!mail) throw new HttpError(400, 'Chưa có API key email');
+  const emails = [];
+  const made = [];
+  const meta = {};
+  let tagIgnored = false;
+  try {
+    for (let i = 0; i < n; i++) {
+      const local = localParts[i] ?? '';
+      const at = subs?.length ? pick(subs) : domain;
+      const body = {
+        ...(local ? { local_part: local } : at ? { random_local_part: true } : {}),
+        ...(at ? { domain: at } : {}),
+        ...(tag ? { tag } : {}),
+      };
+      // A refusal of the email system: a short line on the page, its words in the log; what was made is kept and used.
+      const r = await mail.createMailbox(body).catch((err) => {
+        console.error(`[ui] tạo hộp thư: ${safeText(err.message).slice(0, 200)}`);
+        return null;
+      });
+      if (!r) break;
+      const m = r?.mailbox ?? r;
+      const email = String(m?.email ?? '').toLowerCase();
+      if (!EMAIL_RE.test(email)) break;
+      emails.push(email);
+      made.push(i);
+      meta[email] = { expiresAt: m.expires_at ? Date.parse(m.expires_at) || null : null, tag: m.tag ?? '', category: m.category ?? '' };
+      if (tag && m?.tag !== tag) tagIgnored = true;
+    }
+  } finally {
+    cache = { at: 0, list: null };
+  }
+  if (!emails.length) throw new HttpError(502, 'Không tạo được hộp thư nào');
+  return { emails, tagIgnored, meta, made };
 }
 
 export function settingsView(store) {

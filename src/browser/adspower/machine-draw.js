@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pickByShare } from './kernel.js';
+import { onDisk } from './kernel-settings.js';
 import { pickPreset } from './hardware-presets.js';
 
 export const machineLedgerFile = (kernelLedgerFile) => `${kernelLedgerFile.replace(/\.jsonl$/, '')}.machines.jsonl`;
@@ -16,7 +17,7 @@ export const machineLedgerFile = (kernelLedgerFile) => `${kernelLedgerFile.repla
 /** @returns {object[]} the ledger's entries, oldest first; a torn line is skipped */
 export function readMachineLedger(file) {
   if (!fs.existsSync(file)) return [];
-  return fs.readFileSync(file, 'utf8').split('\n').flatMap((line) => {
+  return onDisk(file, () => fs.readFileSync(file, 'utf8'), 'đọc').split('\n').flatMap((line) => {
     try {
       return line.trim() ? [JSON.parse(line)] : [];
     } catch {
@@ -26,8 +27,10 @@ export function readMachineLedger(file) {
 }
 
 export function appendMachineLedger(file, entry) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.appendFileSync(file, JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n');
+  onDisk(file, () => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n');
+  });
 }
 
 const signature = (rows) => rows.map((r) => `${r.version}=${r.weight}`).sort().join('|');

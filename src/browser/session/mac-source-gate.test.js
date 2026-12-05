@@ -42,7 +42,7 @@ const infoBundle = (screen, extra = {}) => {
   const s = parseScreenInfoArg(ARGS);
   return bundle({
     launch: { ...LAUNCH, screenSize: null },
-    switches: { scaleFactor: null, windowSize: arg(ARGS, 'window-size'), screenInfo: arg(ARGS, 'screen-info'), windowPosition: arg(ARGS, 'window-position'), colorProfile: arg(ARGS, 'force-color-profile') },
+    switches: { scaleFactor: null, windowSize: arg(ARGS, 'window-size'), screenInfo: arg(ARGS, 'screen-info'), windowPosition: arg(ARGS, 'window-position'), colorProfile: arg(ARGS, 'force-color-profile'), blinkOff: arg(ARGS, 'disable-blink-features') },
     screen: screen ?? `${s.width} ${s.height} ${s.width} ${s.availHeight} ${s.colorDepth} 2`,
     ...extra,
   });
@@ -70,7 +70,8 @@ function rebuilt({ version = '15.7.1', page = PAGE, switches = { scaleFactor: nu
 const ads = { getActive: async () => ({ active: false }), getProfile: async () => ({ ip_country: 'vn' }) };
 const gate = (b, m) => gateRebuilt(ads, 'new1', b, { os: 'mac', hostChip: 'Apple M4 Max', measure: async () => m });
 const failing = (r) => r.checks.filter((c) => c.enforced && !c.ok).map((c) => c.id).sort();
-const infoSwitches = { scaleFactor: null, windowSize: arg(ARGS, 'window-size'), screenInfo: arg(ARGS, 'screen-info'), blinkOff: arg(ARGS, 'disable-blink-features') };
+const infoSwitches = { scaleFactor: null, windowSize: arg(ARGS, 'window-size'), screenInfo: arg(ARGS, 'screen-info'),
+  windowPosition: arg(ARGS, 'window-position'), colorProfile: arg(ARGS, 'force-color-profile'), blinkOff: arg(ARGS, 'disable-blink-features') };
 
 test('a rebuild must report exactly the source\'s macOS version', async () => {
   // a --screen-info source, so that nothing about hole (b) is involved
@@ -128,9 +129,10 @@ test('pinned source without --screen-info: a --screen-info on the rebuilt proces
 test('pinned source that stored a scale factor and window size: both must reach the rebuilt process', async () => {
   const b = bundle({ switches: { scaleFactor: '1', windowSize: '1200,800' } });
   const ok = { scaleFactor: '1', windowSize: '1200,800', screenInfo: null };
-  assert.deepEqual(failing(await gate(b, rebuilt({ switches: ok }))), []);
+  const page = { ...PAGE, outerW: 1200, outerH: 800 };
+  assert.deepEqual(failing(await gate(b, rebuilt({ page, switches: ok }))), []);
   for (const bad of [{ ...ok, scaleFactor: null }, { ...ok, windowSize: '1512,982' }]) {
-    assert.deepEqual(failing(await gate(b, rebuilt({ switches: bad }))), ['launchArgs']);
+    assert.deepEqual(failing(await gate(b, rebuilt({ page, switches: bad }))), ['launchArgs']);
   }
 });
 

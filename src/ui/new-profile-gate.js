@@ -15,6 +15,7 @@ import { measureProfile, judge } from '../browser/adspower/batch-create.js';
 import { newSeen, addSeen } from '../browser/adspower/fingerprint-verify.js';
 import { markedUnchecked } from '../browser/adspower/gate-mark.js';
 import { startProbeServer } from '../browser/adspower/probe-server.js';
+import { scoreOfVerdict } from './scores.js';
 
 // A dedup failure names the seed it collided on. Seeds identify a fingerprint: they never reach the page, the log
 // or the remark.
@@ -32,7 +33,8 @@ export function seenIdentities(gate = {}, exists = () => true) {
  * Never throws: a profile that could not be measured has not passed.
  * @param {object} created createProfile's result
  * @param {{seen?:object, measure?:Function}} [options] measure: replaced in unit tests only
- * @returns {Promise<{ok:boolean, passed:number, total:number, fails:string[], reported:string[], identity:object|null}>}
+ * @returns {Promise<{ok:boolean, passed:number, total:number, fails:string[], reported:string[], identity:object|null,
+ *   score?:object, scoreError?:string}>} score: public part of scoreProfile (absent when nothing was measured)
  */
 export async function runNewProfileGate(ads, created, { seen, measure = measureProfile } = {}) {
   const failed = (why) => ({ ok: false, passed: 0, total: 0, fails: [why], reported: [], identity: null });
@@ -45,7 +47,10 @@ export async function runNewProfileGate(ads, created, { seen, measure = measureP
     const measured = await measure(ads, created.profile_id, { url: server.url, os, headless: true, launchArgs: created.launch_args });
     const verdict = judge({ os, measured, created, preset, allowedVersions: ads.newProfileVersions(), seen, headless: true, noise: true });
     const enforced = verdict.checks.filter((c) => c.enforced);
+    const { score, error } = scoreOfVerdict(verdict);
     return {
+      ...(score ? { score } : {}),
+      ...(error ? { scoreError: error } : {}),
       ok: verdict.ok,
       passed: enforced.filter((c) => c.ok).length,
       total: enforced.length,
@@ -79,11 +84,11 @@ export async function deleteFailed(ads, profileId) {
 export function gateProblem(gate, profileId, profile = null) {
   const r = gate?.[profileId];
   if (r?.status === 'pass') return null;
-  if (!r) return markedUnchecked(profile) ? 'profile chưa qua cổng kiểm (ghi chú trong AdsPower)' : null;
-  return r.status === 'pending' ? 'cổng kiểm chưa chạy xong' : `trượt cổng kiểm: ${r.fails.join('; ')}`;
+  if (!r) return markedUnchecked(profile) ? 'profile chưa kiểm tra sau khi tạo (ghi chú trong AdsPower)' : null;
+  return r.status === 'pending' ? 'kiểm tra sau khi tạo chưa chạy xong' : `không đạt kiểm tra: ${r.fails.join('; ')}`;
 }
 
-/** The part of a record the page may see. */
+/** The part of a record the page may see. The score is sent apart (monitor.js, state.scores). */
 export function publicGate(r, profile = null) {
   if (!r && markedUnchecked(profile)) return { status: 'pending', at: null, passed: 0, total: 0, fails: [], reported: [] };
   return r ? { status: r.status, at: r.at, passed: r.passed, total: r.total, fails: r.fails ?? [], reported: r.reported ?? [] } : null;

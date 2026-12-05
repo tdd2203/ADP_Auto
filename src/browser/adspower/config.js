@@ -57,7 +57,7 @@ function normalizeAccount(value) {
 
 /**
  * @param {object} [overrides] values that win over .env
- * @returns {{port:string, apiKey:string, testApiKey:string, defaultAccount:'real'|'test', cliPath:string, minGapMs:number, slowGapMs:number, timeoutMs:number, headless:'0'|'1', testProxyIds:string[], kernelSettingsFile:string, kernelLedgerFile:string}}
+ * @returns {{port:string, apiKey:string, testApiKey:string, defaultAccount:'real'|'test', cliPath:string, minGapMs:number, slowGapMs:number, timeoutMs:number, headless:'0'|'1', testProxyIds:string[], kernelSettingsFile:string, kernelLedgerFile:string, proxyCountryFile:string, newProfileSettingsFile:string, proxyMetaFile:string}}
  */
 export function loadConfig(overrides = {}) {
   loadDotEnv();
@@ -88,6 +88,10 @@ export function loadConfig(overrides = {}) {
     // Edited through getKernelSettings / saveKernelSettings (dashboard), not by hand.
     kernelSettingsFile: overrides.kernelSettingsFile ?? path.join(PROJECT_ROOT, 'data', 'kernel-settings.json'),
     kernelLedgerFile: overrides.kernelLedgerFile ?? path.join(PROJECT_ROOT, 'data', 'kernel-ledger.jsonl'),
+    proxyCountryFile: overrides.proxyCountryFile ?? path.join(PROJECT_ROOT, 'data', 'proxy-country.json'),
+    newProfileSettingsFile: overrides.newProfileSettingsFile ?? path.join(PROJECT_ROOT, 'data', 'new-profile-settings.json'),
+    // Tags the person gives saved proxies (proxy-book.js): proxy ids and endpoint digests, no logins.
+    proxyMetaFile: overrides.proxyMetaFile ?? path.join(PROJECT_ROOT, 'data', 'proxy-meta.json'),
   };
   return cfg;
 }

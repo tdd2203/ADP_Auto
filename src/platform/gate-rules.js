@@ -26,15 +26,22 @@ export function screenOfProbe(text) {
 }
 
 /**
- * macOS, a profile REBUILT from a bundle: a failed osVersion names the source's version, and its screen must be the one the source reported, however the source set it.
+ * macOS, a profile REBUILT from a bundle: a failed osVersion names the source's version, and its screen and window
+ * must be the ones the source reported, however the source set them.
  * The rules of a new profile only know --screen-info; a source with a pinned screen_resolution and no --screen-info
- * reports dpr 1, no menu bar and no P3 (measured 2026-12-03, round 6), and its faithful rebuild failed them.
+ * reports dpr 1, no menu bar and no P3 (measured 2026-12-03, round 6), and its faithful rebuild failed them. With a
+ * stored scale factor s such a source reports screen = pin / s in JS while CSS keeps the pin, so CSS != JS exactly
+ * when s != 1, and the window (still the stored size) is larger than the JS screen (measured, round 7: s 1.5 and 2).
+ * The window ("outerWidth outerHeight innerWidth innerHeight") did not move by one pixel between two opens of a
+ * source, its export and two opens of its rebuild (round 7, five sources): compared exactly.
  * Pure. Returns only the checks it decides; the others keep the gate's own result.
  * @param {object} args
  * @param {object} args.gate           the gate probe of the rebuilt profile
  * @param {object|null} args.switches  launch switches of its process
  * @param {string|null} args.source    the source's measured `screen`; null when the rebuild's screen is not meant to
  *                                     equal it (drawn) or the source was measured in a shown window
+ * @param {string|null} [args.window]  the rebuilt profile's `window`
+ * @param {string|null} [args.sourceWindow] the source's, null under the same conditions as `source`
  * @param {[number,number]|null} args.pin  the pinned screen_resolution carried to the rebuilt profile
  * @param {string[]|null} args.launchArgs  the launch args carried to it
  * @param {{ok:boolean, detail:string}|undefined} args.screen  the gate's own `screen` check
@@ -43,37 +50,80 @@ export function screenOfProbe(text) {
  * @returns {Record<string, {ok:boolean, detail:string}>}
  */
 export function rebuiltMacChecks(args) {
-  const { osVersion, wantedVersion } = args;
+  const { osVersion, wantedVersion, switches } = args;
   const version = osVersion && !osVersion.ok && wantedVersion
     ? { osVersion: { ok: false, detail: `${osVersion.detail}; expected the source's ${wantedVersion}` } }
     : {};
-  return { ...version, ...rebuiltMacScreen(args) };
+  // Every Mac rebuild stores --screen-info or a pinned screen, and AdsPower gives a pinned one --window-size
+  // (measured, rounds 6 and 7): a process with none of the three was not read, and nothing about it is confirmed.
+  const unread = ['screenInfo', 'windowSize', 'scaleFactor'].every((key) => !switches?.[key])
+    ? { launchArgs: { ok: false, detail: 'launchArgs unreadable: no --screen-info, --window-size or --force-device-scale-factor was read from the process, nothing can be confirmed' } }
+    : {};
+  return { ...version, ...rebuiltMacScreen(args), ...unread };
 }
 
-function rebuiltMacScreen({ gate, switches, source, pin, launchArgs, screen }) {
+/** "--name=value" of the stored launch args, or null. */
+const storedArg = (launchArgs, name) => launchArgs?.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) ?? null;
+
+/**
+ * Is the rebuilt window the expected one? The source's own, all four numbers; where that cannot be compared, the
+ * outer size a hidden browser takes: the stored --window-size, else the pinned screen.
+ */
+function windowCheck({ gate, window, sourceWindow, pin, launchArgs }) {
+  const four = (text) => (/^[1-9]\d*( [1-9]\d*){3}$/.test(String(text ?? '').trim()) ? String(text).trim() : null);
+  const source = four(sourceWindow);
+  if (source) return { ok: four(window) === source, detail: `window="${window ?? ''}", expected as the source reported "${source}"` };
+  const size = storedArg(launchArgs, 'window-size')?.split(',').map(Number) ?? pin;
+  if (!size) return { ok: true, detail: '' };
+  return { ok: gate.outerW === size[0] && gate.outerH === size[1], detail: `window outer=${gate.outerW}x${gate.outerH}, expected ${size.join('x')}` };
+}
+
+function rebuiltMacScreen(input) {
+  const { gate, switches, source, pin, launchArgs, screen } = input;
   const want = screenOfProbe(source);
   const same = !want || Object.entries(want).every(([key, value]) => Number(gate[key]) === value);
+  const win = windowCheck(input);
   const seen = `screen=${gate.screenW}x${gate.screenH} dpr=${gate.dpr} css=${gate.cssScreenMatch} cssDpr=${gate.cssDprMatch} ` +
     `avail=${gate.availW}x${gate.availH} colorDepth=${gate.colorDepth} outer=${gate.outerW}x${gate.outerH}`;
   const wanted = want ? `expected as the source reported "${source}"` : `expected the pinned ${pin?.join('x')} (the source's own screen cannot be compared)`;
   if (parseScreenInfoArg(launchArgs)) {
-    // The gate's own check already holds the rebuild to the stored args; the source's report is one more condition.
-    return same || !screen ? {} : { screen: { ok: false, detail: `${screen.detail || seen}; ${wanted}` } };
+    // The gate's own check already holds the rebuild to the stored args; the source's report is one more condition,
+    // and the other stored switches must be on the process too. A scale factor that was not stored must not be there.
+    const out = {};
+    if (screen && !(same && win.ok)) {
+      out.screen = { ok: false, detail: [screen.detail || seen, same ? null : wanted, win.ok ? null : win.detail].filter(Boolean).join('; ') };
+    }
+    const rows = [['force-device-scale-factor', 'scaleFactor', true], ['screen-info', 'screenInfo', true], ['window-size', 'windowSize', true],
+      ['window-position', 'windowPosition', false], ['force-color-profile', 'colorProfile', false], ['blink-settings', 'blinkSettings', false]]
+      // AdsPower puts a colour profile and may put a position of its own: held only to what was stored.
+      .filter(([name, , always]) => always || storedArg(launchArgs, name) !== null);
+    if (rows.some(([name, key]) => (switches?.[key] ?? null) !== storedArg(launchArgs, name))) {
+      out.launchArgs = { ok: false, detail: `launchArgs on the process: ${rows.map(([, key]) => `${key}=${JSON.stringify(switches?.[key] ?? null)}`).join(' ')} stored=${launchArgs.join(' ')}` };
+    }
+    return out;
   }
   if (!pin) return {};
-  const sized = want ? same : gate.screenW === pin[0] && gate.screenH === pin[1];
-  const fits = gate.outerW > 0 && gate.outerH > 0 && gate.outerW <= gate.screenW && gate.outerH <= gate.screenH;
-  const headlessDefault = gate.screenW === 800 && gate.screenH === 600;
   // The source stored no --screen-info: the rebuilt process must have none, and every screen switch it did store.
-  const arg = (name) => launchArgs?.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) ?? null;
+  const scale = storedArg(launchArgs, 'force-device-scale-factor');
+  const factor = Number(scale ?? 1);
+  // The screen in CSS pixels of the pin: what the JS screen times the factor gives, up to the rounding of one pixel.
+  const unscaled = [gate.screenW * factor, gate.screenH * factor];
+  const sized = want ? same : unscaled.every((v, i) => Math.abs(v - pin[i]) < factor);
+  const css = gate.cssScreenMatch === (factor === 1);
+  // The window lies inside the screen CSS reports: the JS one at factor 1, else the pin (the JS one is rounded).
+  const room = factor === 1 ? unscaled : pin;
+  const fits = gate.outerW > 0 && gate.outerH > 0 && gate.outerW <= room[0] && gate.outerH <= room[1];
+  const headlessDefault = Math.round(unscaled[0]) === 800 && Math.round(unscaled[1]) === 600;
   // The scale factor must be the stored one, also "none"; a window size the source did not store is AdsPower's own.
-  const scale = arg('force-device-scale-factor');
   const args = Boolean(switches) && !switches.screenInfo && (switches.scaleFactor ?? null) === scale &&
-    (arg('window-size') === null || switches.windowSize === arg('window-size'));
+    (storedArg(launchArgs, 'window-size') === null || switches.windowSize === storedArg(launchArgs, 'window-size'));
   // Without the source's own values the dpr is still known: the stored scale factor, else 1 (a pinned hidden screen).
-  const dpr = Boolean(want) || Number(gate.dpr) === Number(scale ?? 1);
+  const dpr = Boolean(want) || Number(gate.dpr) === factor;
   return {
-    screen: { ok: gate.cssScreenMatch === true && gate.cssDprMatch === true && sized && dpr && fits && !headlessDefault, detail: `${seen}; ${wanted}` },
+    screen: {
+      ok: css && gate.cssDprMatch === true && sized && dpr && fits && win.ok && !headlessDefault,
+      detail: [seen, wanted, factor === 1 ? null : `css=false expected with the scale factor ${scale}`, win.ok ? null : win.detail].filter(Boolean).join('; '),
+    },
     launchArgs: {
       ok: args,
       detail: `launchArgs on the process: screenInfo=${JSON.stringify(switches?.screenInfo ?? null)} window=${JSON.stringify(switches?.windowSize ?? null)} ` +

@@ -1,4 +1,5 @@
 // Server-Sent Events: push snapshots, job progress and log lines to every open page.
+import { sseFrame } from './wire.js';
 
 export class Hub {
   constructor() {
@@ -26,7 +27,7 @@ export class Hub {
   }
 
   write(res, event, data) {
-    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    res.write(sseFrame(event, data));
   }
 
   send(event, data) {

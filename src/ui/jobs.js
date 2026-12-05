@@ -8,6 +8,7 @@
 // A job claims its profiles when it is created. A claimed profile cannot be used by another job
 // until the first one ends, so the dashboard never closes a browser another job is using.
 import { randomUUID } from 'node:crypto';
+import { maskLogins, logDetail } from './error-reply.js'; // a cycle (it takes HttpError from here): both are used inside calls only
 
 export class HttpError extends Error {
   constructor(status, message) {
@@ -15,6 +16,11 @@ export class HttpError extends Error {
     this.status = status;
   }
 }
+
+/** A row's failure whose message was written for the page. Any other error's text goes to the server log only. */
+export class RowError extends Error {}
+export const ROW_FAILED = 'Lỗi. Xem log máy chủ';
+export const pageText = (err) => (err instanceof HttpError || err instanceof RowError ? err.message : null);
 
 export class CancelledError extends Error {
   constructor() {
@@ -24,7 +30,11 @@ export class CancelledError extends Error {
 }
 
 const MAX_LOG = 400;
+/** A row whose command went out and whose answer never came. */
+export const SENT_UNKNOWN = 'Chưa rõ';
 const TERMINAL = new Set(['ok', 'logged-in', 'logged-out', 'login-failed', 'unknown', 'no-handler', 'skipped', 'error', 'done', 'warn', 'cancelled', 'match', 'known-diff', 'partial', 'mismatch', 'gate-failed']);
+
+const FAILED_ROW = new Set(['error', 'gate-failed', 'login-failed']);
 
 export class JobManager {
   /**
@@ -42,11 +52,17 @@ export class JobManager {
       // A job still queued/running in the file was cut off when the server stopped.
       if (['queued', 'running'].includes(j.status)) {
         j.status = 'interrupted';
-        for (const it of j.items ?? []) if (!TERMINAL.has(it.status)) it.status = 'cancelled';
+        // A row whose command had gone out may have been done: unknown, never "cancelled".
+        for (const it of j.items ?? []) {
+          if (TERMINAL.has(it.status)) continue;
+          if (it.sent) Object.assign(it, { status: 'unknown', detail: SENT_UNKNOWN });
+          else it.status = 'cancelled';
+        }
       }
       this.jobs.set(j.id, j);
     }
     this.onClaimsChange = () => {};
+    this.onEnded = () => {}; // a job reached its end (the proxy book's copy is old from then on)
   }
 
   /** profile id -> { jobId, title, status } for every claimed profile. */
@@ -81,13 +97,15 @@ export class JobManager {
    * @param {{key:string,label:string}[]} spec.items
    * @param {string[]} [spec.claims]
    * @param {(ctx:object)=>Promise<any>} spec.run
+   * @param {()=>void} [spec.forget] called when the job ends however it ends, also cancelled before it ran: drop what
+   *   its closure holds that should not stay in memory (a pasted proxy list)
    * @param {(job:object)=>void} [spec.after] called once the job is done and its claims are released (e.g. to start a follow-up job on the same profiles)
    */
-  create({ kind, title, lane = 'long', items, claims = [], run, after }) {
+  create({ kind, title, lane = 'long', items, claims = [], run, after, forget }) {
     const busy = claims.filter((k) => this.claims.has(k));
     if (busy.length) {
       const names = busy.map((k) => this.jobs.get(this.claims.get(k))?.title).filter(Boolean);
-      throw new HttpError(409, `Đang bận với việc khác (${[...new Set(names)].join('; ')}). Chờ việc đó xong hoặc hủy nó.`);
+      throw Object.assign(new HttpError(409, 'Đang bận: chờ hoặc hủy'), { busyWith: [...new Set(names)] });
     }
     const job = {
       id: randomUUID().slice(0, 8),
@@ -110,6 +128,7 @@ export class JobManager {
       _claims: { value: claims },
       _abort: { value: new AbortController() },
       _after: { value: after },
+      _forget: { value: forget },
     });
     for (const k of claims) this.claims.set(k, job.id);
     this.jobs.set(job.id, job);
@@ -134,7 +153,7 @@ export class JobManager {
       this.queue.splice(qi, 1);
       this.finish(job, 'cancelled');
     } else {
-      this.addLog(job, 'Yêu cầu hủy: dừng sau bước đang chạy (profile đang mở sẽ được đóng).', { level: 'warn' });
+      this.addLog(job, 'Đang hủy. Dừng sau bước này', { level: 'warn' });
       this.emit(job);
     }
     return job;
@@ -165,41 +184,63 @@ export class JobManager {
       if (err instanceof CancelledError || job.cancelRequested) {
         this.finish(job, 'cancelled');
       } else {
-        job.error = err.message;
-        this.addLog(job, `Lỗi: ${err.message}`, { level: 'error' });
+        const said = pageText(err);
+        if (!said) logDetail(err, `việc ${job.kind}`);
+        job.error = maskLogins(said ?? ROW_FAILED);
+        this.addLog(job, job.error, { level: 'error' });
         this.finish(job, 'failed');
       }
     }
   }
 
   finish(job, status) {
-    job.status = status;
+    const completed = status === 'done';
     job.endedAt = Date.now();
+    try {
+      job._forget?.();
+    } catch (err) {
+      logDetail(err, `dọn việc ${job.kind}`);
+    }
     for (const it of job.items) {
       if (!TERMINAL.has(it.status)) {
-        it.status = status === 'cancelled' ? 'cancelled' : it.status === 'pending' ? 'skipped' : 'error';
+        if (it.sent) Object.assign(it, { status: 'unknown', detail: SENT_UNKNOWN });
+        else it.status = status === 'cancelled' ? 'cancelled' : it.status === 'pending' ? 'skipped' : 'error';
         it.endedAt = job.endedAt;
       }
     }
+    // A job that ran to the end but left a failed row is not "done".
+    const failedRows = job.items.filter((it) => FAILED_ROW.has(it.status)).length;
+    if (completed && failedRows) {
+      status = 'failed';
+      job.error ??= `${failedRows}/${job.items.length} dòng lỗi`;
+    }
+    job.status = status;
     for (const k of job._claims ?? []) if (this.claims.get(k) === job.id) this.claims.delete(k);
     this.emit(job);
     this.onClaimsChange();
-    const record = { ...job, log: job.log.slice(-MAX_LOG) };
-    const i = this.state.jobs.findIndex((j) => j.id === job.id);
-    if (i >= 0) this.state.jobs[i] = record;
-    else this.state.jobs.push(record);
+    this.record(job);
     this.persist();
-    if (status === 'done' && job._after) {
+    // The follow-up belongs to a run that reached its end, failed rows or not (it skips what it cannot use).
+    if (completed && job._after) {
       try {
         job._after(job);
       } catch (err) {
-        this.addLog(job, `Không bắt đầu được bước tiếp theo: ${err.message}`, { level: 'error' });
+        logDetail(err, `bước tiếp theo của ${job.kind}`);
+        this.addLog(job, 'Chưa chạy được bước tiếp', { level: 'error' });
       }
     }
   }
 
+  /** Put the job as it is now into the history that is saved. */
+  record(job) {
+    const record = { ...job, log: job.log.slice(-MAX_LOG) };
+    const i = this.state.jobs.findIndex((j) => j.id === job.id);
+    if (i >= 0) this.state.jobs[i] = record;
+    else this.state.jobs.push(record);
+  }
+
   addLog(job, msg, { level = 'info', key = null } = {}) {
-    const entry = { t: Date.now(), level, msg: String(msg), key, jobId: job.id };
+    const entry = { t: Date.now(), level, msg: maskLogins(msg), key, jobId: job.id };
     job.log.push(entry);
     if (job.log.length > MAX_LOG * 2) job.log.splice(0, job.log.length - MAX_LOG);
     this.hub.send('log', entry);
@@ -207,6 +248,7 @@ export class JobManager {
 
   emit(job) {
     this.hub.send('job', this.summary(job));
+    if (['done', 'failed', 'cancelled', 'interrupted'].includes(job.status)) this.onEnded(job);
   }
 
   context(job) {
@@ -219,10 +261,31 @@ export class JobManager {
         const it = items.get(key);
         if (!it) return;
         it.status = status;
-        if (detail !== undefined) it.detail = String(detail ?? '');
+        if (detail !== undefined) it.detail = maskLogins(detail);
         if (!it.startedAt && status !== 'pending') it.startedAt = Date.now();
         if (TERMINAL.has(status)) it.endedAt = Date.now();
         this.emit(job);
+      },
+      /**
+       * Call right before a command that changes something goes out for these rows: written to the history at once, so
+       * that a server that dies before the answer shows them as unknown.
+       */
+      sent: (keys) => {
+        for (const key of keys) {
+          const it = items.get(key);
+          if (it) it.sent = true;
+        }
+        this.record(job);
+        try {
+          (this.persist.flush ?? this.persist)();
+        } catch (err) {
+          logDetail(err, 'ghi lịch sử việc');
+        }
+      },
+      /** Short facts of a row for the page (kept with the history): never a login, a cookie or a setting. */
+      info: (key, facts) => {
+        const it = items.get(key);
+        if (it) it.info = { ...it.info, ...facts };
       },
       checkCancel: () => {
         if (job.cancelRequested) throw new CancelledError();

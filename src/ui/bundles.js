@@ -1,5 +1,6 @@
 // Bundles saved by export / retire (data/bundles/*.json), summarised for the dashboard.
 // Summaries carry counts and cookie domains only: no cookie values, no proxy credentials.
+import { learnSecrets } from './error-reply.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BUNDLE_DIR, loadBundle } from '../browser/session/bundle.js';
@@ -16,6 +17,7 @@ export function hasClientHints(bundle) {
 
 function summarize(file) {
   const bundle = loadBundle(file);
+  learnSecrets(bundle);
   const domains = {};
   for (const c of bundle.cookies) {
     const d = String(c.domain ?? '').replace(/^\./, '');

@@ -385,3 +385,56 @@ Số thô: `out/score/round-16/REPORT.md`, patch `round16.diff` (chỉ áp nếu
 Lý lẽ duy nhất nghiêng về 158 là **tuổi bản** (số công khai bên ngoài, chưa kiểm phương pháp, không có riêng macOS): Chromium Dash Stable Mac — 159 ra 02/12, 158 ra 04/11, 155 ra ~15/10; hôm nay 155 cách bản mới nhất 4 bản lớn, 158 cách 1. Việc người dùng thật tự cập nhật không đo được trên máy này.
 
 `LanguageDetector` `unavailable` (vòng 13) cũng còn trên 158 (nhân AdsPower). Chưa chạy: `retire` → dựng lại trên 158, cửa sổ hiện trên 158, Chrome 155 bản thương hiệu, cổng đầy đủ với `round16.diff`. Chuyển sang 158 (nếu chủ dự án muốn) cần: áp `round16.diff` (`src/browser/adspower/gate-probe.js`, làm cổng canvas yếu đi — cân nhắc), đặt tỉ lệ 155:0/158:1 trên dashboard, chấp nhận thụt lùi `Summarizer`/`LanguageModel`, đo lại `retire`/hiện cửa sổ. Profile thật 17 → 17 (đối chiếu id), `TEST-` còn 0.
+
+Việc chờ làm — ghim sáng / tối cho profile tạo mới (phiên vòng 12 báo 2026-12-04: chủ dự án trả lời «Áp dụng» ở phiên đó cho câu «Có áp cách ghi cài đặt giao diện cho profile tạo mới không?»; phiên điều phối không thấy lời này trực tiếp). Cách làm đã đo trên `TEST-` (`out/score/round-12/REPORT.md` mục 10–12, `trial-day.mjs`, `trial-window.mjs`): ghi `browser.theme.color_scheme` và `color_scheme2` (1 sáng, 2 tối) vào `Default/Preferences` của thư mục dữ liệu, lúc profile đã đóng và SAU khi đạt cổng (ghi rồi thì không còn xóa thẳng được theo luật 1); thư mục lấy bằng `findCacheDir`; đọc lại Preferences sau khi ghi vì cổng không kiểm mục này. KHÔNG dùng cờ `--blink-settings=preferredColorScheme` (header vẫn theo máy, cổng `screen` trượt). Dựng lại / khôi phục không bốc lại. Tỉ lệ: phiên vòng 12 báo chủ dự án trả lời «luôn để sáng nếu để tối thì sẽ tuỳ chỉnh riêngt» → mọi profile tạo mới ghi giá trị 1 (sáng), không bốc ngẫu nhiên; tối chỉ khi chỉnh riêng từng profile (chưa rõ "chỉnh riêng" là tự đổi trong Chrome hay cần tùy chọn trong tool: chưa được yêu cầu, không tự thêm). Dựng lại không được ghi đè cài đặt đã theo bản sao thư mục. Đã đo: ép sáng trên máy tối 2/2 (ẩn). Chưa đo: hộp thoại cài đặt của Chrome, người dùng tự đổi giao diện, `retire` profile thật, Windows. Chưa giao cho phiên nào.
+
+## Vòng 17: trang thật đối xử với profile mới thế nào, so với Chrome thật (2026-12-04)
+
+Số thô: `out/score/round-17/REPORT.md`; dựng lại bảng: `node out/score/round-17/table.mjs 1 2 --proxy` (phiên điều phối đã chạy lại, khớp báo cáo từng ô). Không sửa code. Chấm độc lập (Sonnet 5.5 của phiên vòng 17): vòng 1 đạt 51/62 (số đếm và bảng 39/40; lỗi chủ yếu ở câu kết luận nói quá), vòng 2 đạt 16/19, ba lỗi câu chữ còn lại đã sửa và không chấm lại. Lý do có vòng này: chủ dự án nói điểm trang chấm chưa đủ cơ sở, nên đo kết quả trên trang đích. Chỉ chạy ẩn, không đăng nhập, không bấm hay giải CAPTCHA, 3 proxy thử VN, một buổi chiều.
+
+Bốn nhánh: A = profile `TEST-` mới nhân 155 (3 profile, cổng ẩn 26/26); B = Chrome 158 đã cài; C = Chrome for Testing 155; D = Chrome 158 không proxy. B, C, D là headless đã che chữ `HeadlessChrome` trong User-Agent (mất client hint độ chính xác cao), **không phải Chrome như người dùng thấy**. A, B, C cùng IP ra ở từng proxy.
+
+**Kết luận: không thấy trang nào đối xử với profile mới tệ hơn cả hai chuẩn Chrome quá một lượt. Đây không phải bằng chứng "bằng nhau"** (mỗi ô tối đa 6 lượt = 3 IP × 2 đợt; 6/6 so 6/6 không loại được chênh lệch vài chục phần trăm).
+
+| Trang (hệ bảo vệ) | A profile | B Chrome 158 | C CfT 155 | D không proxy |
+|---|---|---|---|---|
+| Google search | **0/4** | **2/4** | 0/4 | 4/4 |
+| YouTube | 6/6 | 6/6 | 6/6 | 4/4 |
+| reCAPTCHA v3 (điểm 0,9) | 6/6 | 6/6 | 6/6 | 4/4 |
+| Stack Overflow (Cloudflare, tự qua) | 6/6 | 6/6 | 6/6 | 4/4 |
+| Turnstile managed (có token) | 0/3 | 0/3 | 0/3 | 0/2 |
+| Etsy (DataDome) | 4/5 | 4/5 | 4/5 | 4/4 |
+| Walmart (HUMAN) | 5/6 | 5/6 | 6/6 | 4/4 |
+| realestate.com.au (Kasada) | 6/6 | 6/6 | 6/6 | 4/4 |
+| Home Depot (Akamai) | 0/3 | 0/3 | 0/3 | 0/2 |
+| Amazon | 6/6 | 6/6 | 6/6 | 4/4 |
+| Reddit | 3/5 | 4/5 | 4/5 | 4/4 |
+
+- **Google là chênh lệch duy nhất chưa giải thích:** hai lượt được của B đều ở proxy 1 (B 2/2, A 0/2, C 0/2). Kết luận: không biết (2 so 0 trên một IP không đủ để nói A kém B; A và C cùng chạm sàn nên cũng không biết A có bằng C). Giả thuyết chưa thử: header `x-browser-*` (vòng 15), bản 158 so 155, hoặc ngẫu nhiên.
+- **IP ra có vẻ ảnh hưởng, nhưng chưa tách được:** cùng Chrome 158, Google 4/4 không proxy và 2/4 qua proxy (chênh cùng cỡ với chênh "không biết" ở trên; nhánh không proxy còn khác giờ chạy và cờ WebRTC). Proxy 0 bị Google, Etsy, Reddit từ chối ở cả ba nhánh (một lượt mỗi nhánh), sau lượt thăm dò `HeadlessChrome` của chính vòng này trên IP đó.
+- **Chưa đo được:** Turnstile và Akamai (mọi nhánh ẩn đều trượt, kể cả IP máy).
+- Cách lái bằng CDP không đổi kết quả ở Etsy và Reddit (16 lượt), nhưng hai trang này không cho kết quả lẫn lộn.
+- YouTube, reCAPTCHA v3 demo, Amazon không từ chối cả trình duyệt tự xưng `HeadlessChrome` ⇒ ba hàng này không phân biệt được gì.
+
+Việc đáng làm kế (cần chủ dự án đồng ý): đo lại ở **cửa sổ hiện** (B, C không cần che User-Agent; 1 đợt = 11 lượt mở, khoảng 1 giờ); Google trên proxy chưa bị gắn cờ; tài khoản đã đăng nhập; proxy nước khác.
+
+Profile thật 16 → 15 (đối chiếu id): mất `k1jgiael`, `delete_time` 15:42:02 +07, đang trong thùng rác AdsPower. Không do vòng 17 (lệnh xóa duy nhất của vòng chạy khoảng 17:58 với 3 id `TEST-`). Dashboard 8790 không có việc xóa nào cho id này (`data/ui/state.json`, 15 việc gần nhất); thư mục dữ liệu của nó không còn; `data/bundles` không có gói. **Ai xóa: chưa biết.** `TEST-score17` còn 0.
+
+### Vòng 17b: nhân AdsPower 158 so với Google Chrome 158 trên trang đích (2026-12-04)
+
+Chủ dự án yêu cầu: «đo thêm nhân 158 của ads so với chrome 158 google». Số thô: `out/score/round-17/REPORT-17b.md`, `out/score/round-17b/` (phiên điều phối chạy lại `table.mjs`, khớp từng ô). Ba nhánh cùng IP ra, cùng 11 trang, hai đợt (20:04–21:17 +07), chạy ẩn và tắt tiếng: A155 và A158 = profile `TEST-` mới nhân AdsPower 155.0.8059.40 / 158.0.8127.37 (3 cặp, khác nhau chỉ ở nhân; cổng ẩn 26/26 và 25/26 với trượt giả canvas đã biết); B = Google Chrome 158.0.8127.108 đã cài (headless, che User-Agent). Chấm độc lập (Sonnet 5.5 của phiên vòng 17): đạt 49/54 (số liệu 36/37), sáu lỗi câu chữ đã sửa, không chấm lại.
+
+| Trang | A155 | A158 | B Chrome 158 |
+|---|---|---|---|
+| Google search | 0/2 | 0/2 | 0/2 |
+| YouTube | 5/6 | 6/6 | 6/6 |
+| Walmart | 5/6 | 6/6 | 6/6 |
+| reCAPTCHA v3, Stack Overflow, Etsy, realestate.com.au, Amazon, Reddit | 6/6 mỗi trang | 6/6 | 6/6 |
+| Turnstile, Home Depot | 0/1 mỗi trang | 0/1 | 0/1 |
+
+- **A158 so với Chrome 158:** cùng loại kết quả ở 52/52 cặp lượt (48 cùng được, 4 cùng bị từ chối). Không trang nào tách được hai bên; không phải bằng chứng được đối xử như nhau.
+- **A158 so với A155:** khác 2/52 cặp, cả hai trong cùng một lượt mở (đợt 2, proxy 2, A155 đi cuối) nên không độc lập. Không kết luận được 158 hơn 155.
+- **Google:** không biết; cả ba bị `/sorry`, kể cả Chrome 158 (chiều cùng ngày nó được 2/4).
+- **Header:** trên document Google / YouTube chỉ Chrome 158 gửi `x-browser-*` (22/22; A155 0/23, A158 0/21). Lên nhân 158 không bù được. `x-client-data` có ở profile từ đợt 2 (cả hai nhân).
+
+Khuyến nghị giữ 155 của vòng 16 không đổi: vòng này không đưa thêm lý do nào để chuyển. Profile thật 15 → 15 (đối chiếu id), `TEST-` còn 0, `data/kernel-settings.json` không đổi.

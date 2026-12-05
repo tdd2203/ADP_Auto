@@ -88,7 +88,7 @@ class FakeAds extends AdsPower {
   direct = [];
   constructor(options = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ads-mac-'));
-    super({ apiKey: 'k', testApiKey: 't', testProxyIds: ['1'], minGapMs: 0, slowGapMs: 0, kernelSettingsFile: path.join(dir, 's.json'), kernelLedgerFile: path.join(dir, 'l.jsonl'), kernelBuild: () => BUILD, ...options });
+    super({ apiKey: 'k', testApiKey: 't', testProxyIds: ['1'], minGapMs: 0, slowGapMs: 0, kernelSettingsFile: path.join(dir, 's.json'), kernelLedgerFile: path.join(dir, 'l.jsonl'), newProfileSettingsFile: path.join(dir, 'p.json'), kernelBuild: () => BUILD, ...options });
   }
   async assertAccount() {}
   async assertChromeKernelDownloaded() {}

@@ -9,6 +9,8 @@
 // Order matters: cookies are read before the profile is opened (opening lets sites refresh them),
 // the data folder after it is closed (that is when a wrong kernel would have discarded it).
 // The report holds no cookie values, proxy credentials or account passwords.
+import { RowError } from './jobs.js';
+import { maskProxyText } from './error-reply.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PROJECT_ROOT } from '../browser/adspower/index.js';
@@ -138,7 +140,7 @@ function rowsFrom(section, pairs) {
 
 async function checkSettings(ads, profileId, bundle, recreated) {
   const profile = await ads.getProfile(profileId);
-  if (!profile) throw new Error(`Không thấy profile ${profileId} trong AdsPower`);
+  if (!profile) throw new RowError(`Không thấy profile ${profileId}`);
   const ua = await ads.getUAString(profileId);
   const src = bundle.source;
   const now = pickProxyConfig(profile.user_proxy_config);
@@ -148,7 +150,7 @@ async function checkSettings(ads, profileId, bundle, recreated) {
     { field: 'profile_id', label: 'Profile ID', expected: src.profile_id, actual: profileId, known: recreated, note: recreatedNote },
     { field: 'name', label: 'Tên', expected: src.name, actual: str(profile.name) },
     { field: 'group', label: 'Nhóm', expected: `${src.group_name || 'Chưa nhóm'} (${src.group_id})`, actual: `${profile.group_name || 'Chưa nhóm'} (${profile.group_id})` },
-    { field: 'remark', label: 'Ghi chú', expected: str(src.remark), actual: str(profile.remark), known: recreated, note: recreated ? 'Tạo lại ghi nguồn vào ghi chú' : '' },
+    { field: 'remark', label: 'Ghi chú', expected: maskProxyText(str(src.remark)), actual: maskProxyText(str(profile.remark)), known: recreated, note: recreated ? 'Tạo lại ghi nguồn vào ghi chú' : '' },
     { field: 'ua', label: 'User-Agent (API)', expected: str(bundle.config.ua), actual: str(ua) },
     ...PROXY_SHOWN.map((k) => ({ field: `proxy.${k}`, label: `Proxy ${k.replace('proxy_', '')}`, expected: str(was[k]), actual: str(now[k]) })),
     ...PROXY_SECRET.map((k) => ({ field: `proxy.${k}`, label: `Proxy ${k.replace('proxy_', '')} (không hiện)`, expected: str(was[k]), actual: str(now[k]), secret: true })),
@@ -195,7 +197,7 @@ async function checkFingerprint(ads, profileId, bundle, recreated, hintsWritten)
       rows: rowsFrom('fingerprint', [{ field: 'all', label: 'Fingerprint', expected: '', actual: '', skip: true, note: 'Dữ liệu đã lưu không có fingerprint để so' }]),
     };
   }
-  if ((await ads.getActive(profileId)).active) throw new Error('Profile đang mở: đóng nó rồi đối chiếu lại (cần mở đúng chế độ như lúc cất)');
+  if ((await ads.getActive(profileId)).active) throw new RowError('Đóng profile rồi đối chiếu lại');
   const mode = base.mode === 'visible' ? 'visible' : 'hidden';
   const now = await ads.withProfile(profileId, ({ ws }) => probeFingerprint(ws), { headless: mode === 'visible' ? '0' : '1' });
   const a = flattenFingerprint(base);
