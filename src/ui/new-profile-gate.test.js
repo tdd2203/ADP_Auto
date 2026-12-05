@@ -30,6 +30,7 @@ function setup({ result = PASS, refuse = null, stuck = false, state = {}, profil
       call: async () => ({ list: [{ proxy_id: '7', type: 'http' }] }), cfg: { testProxyIds: [] },
       proxyCountries: async () => new Map([['7', { country: 'VN', source: 'profiles', measuredAt: null }]]),
       listProfiles: async () => listed,
+      setNewProfileAppearance: async () => ({}),
       createProfile: async (...a) => { t.calls.push(['create', ...a]); if (createError) throw createError; return CREATED; },
       closeAndConfirm: async (id) => { t.calls.push(['close', id]); if (stuck) throw new Error('still open'); },
       updateProfile: rec('update'), deleteProfiles: rec('deleteProfiles'), deleteTestProfiles: rec('deleteTest'),
@@ -182,7 +183,7 @@ test('import: the rebuilt profile is gated and reported; a failed source passes 
     const remarks = [];
     let job;
     const claims = new Map();
-    const ads = { getKernelSettings: () => ({ versions: [{ version: '155', weight: 1 }] }), testProxy: () => ({ proxyid: '1' }), createProfile: async (p) => { remarks.push(p.remark); return { profile_id: 'new1', profile_no: '3', chrome_version: '155' }; }, getCookies: async () => [] };
+    const ads = { getKernelSettings: () => ({ versions: [{ version: '155', weight: 1 }] }), testProxy: () => ({ proxyid: '1' }), setNewProfileAppearance: async () => ({}), createProfile: async (p) => { remarks.push(p.remark); return { profile_id: 'new1', profile_no: '3', chrome_version: '155' }; }, getCookies: async () => [] };
     const actions = createActions({ reachOf: async () => ({ ok: true, ms: 1 }) /* never a real proxy */, listMailboxes: async () => null, /* never the real email system */ proxyBook: false,   ads, state, persist: () => {}, monitor: { profiles: [], openIds: new Set(), profile: () => null, tick: () => {} }, store: { byProfile: () => null },
       jobs: { create: (j) => { job = j; return {}; }, claims }, runRebuiltGate: async (a, id) => { asked.push(id, claims.has(id)); return gate; },
     });

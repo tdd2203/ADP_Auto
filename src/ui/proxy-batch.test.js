@@ -366,6 +366,7 @@ function creating({ proxies, accounts = [], fail } = {}) {
     w.ads.releaseProxies([body.proxyid]);
     return { profile_id: `n${made.length}`, profile_no: String(made.length), chrome_version: '155' };
   };
+  w.ads.setNewProfileAppearance = async () => ({}); // its createProfile is faked, so there is no new profile or data folder to write (appearance.test.js)
   w.ads.probeUnmeasuredProxies = async ({ proxyIds }) => {
     const file = w.ads.cfg.proxyCountryFile;
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));

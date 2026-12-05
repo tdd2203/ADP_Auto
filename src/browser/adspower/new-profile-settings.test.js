@@ -9,7 +9,7 @@ import { AdsPower, SettingsError, PROJECT_ROOT } from './index.js';
 import { describeNewProfile } from './create-preview.js';
 import { parameterCatalog } from './param-catalog.js';
 import { forecastScore } from './score-forecast.js';
-import { EDITABLE, LOCKED, RATINGS, SOURCES, layoutFor, LAYOUT_UNMEASURED } from './setting-options.js';
+import { EDITABLE, LOCKED, RATINGS, SOURCES, layoutFor } from './setting-options.js';
 import { verifyProfile } from './fingerprint-verify.js';
 import { applySettings, writeNewProfileSettings, resetNewProfileSettings, NARROWED } from './new-profile-settings.js';
 import { WINDOWS_PRESETS, MAC_PRESETS, presetsForOs } from './hardware-presets.js';
@@ -164,7 +164,7 @@ test('what a person reads (reasons, lock reasons, labels, notes, score rows): sh
   const catalogs = [MAC, WIN].flatMap((ctx) => parameterCatalog({ ...ctx, country: 'VN' }));
   const score = [MAC, WIN].flatMap((ctx) => forecastScore({ country: 'VN', ...ctx, settings: { speech_switch: '1' } }).groups);
   const reasons = [...allOptions().map((o) => o.reason), ...Object.values(LOCKED), ...catalogs.map((c) => c.lockReason).filter(Boolean),
-    ...score.map((x) => x.reason), NARROWED, LAYOUT_UNMEASURED,
+    ...score.map((x) => x.reason), NARROWED,
     ...forecastScore({ country: 'VN', ...DESKTOP, hostLayout: THREE }).groups.map((x) => x.reason),
     ...[WIN, { ...MAC, kernelSettings: { versions: [{ version: '156', weight: 1 }] } }, { ...MAC, settings: { hardware_preset: ['mac_m3_8c'] } }].map((ctx) => forecastScore({ country: 'VN', ...ctx }).reason),
     ...forecastScore({ country: 'VN', ...MAC, settings: { hardware_preset: ['mac_m4_max_16c'] } }).groups.map((x) => x.reason)];
@@ -285,9 +285,7 @@ test('windows: a screen choice alone takes out the machines that have none of th
 const LAPTOP = 'mac_m4_max_16c';
 const STUDIO = 'mac_studio_m4_max_16c';
 const LAPTOP_SCREENS = ['1512x982', '1728x1117'];
-const MEASURED_STUDIO = ['3840x2160', '2560x1440']; // the two monitors of the measuring computer
-const UNSEEN_STUDIO = ['1920x1080', '3440x1440', '1920x1200', '2560x1080']; // derived, no monitor of these measured
-const STUDIO_SCREENS = [...MEASURED_STUDIO, ...UNSEEN_STUDIO];
+const STUDIO_SCREENS = ['2560x1440', '3840x2160']; // both are monitors of the measuring computer
 const entry = (settings, key) => parameterCatalog({ ...MAC, country: 'VN', settings }).find((c) => c.key === key);
 
 test('choosing a machine is enough: its screens follow, offered and drawn', async () => {
@@ -597,19 +595,15 @@ test('a changed setting never adds points: its groups go unmeasured, a rejected 
 
 test('the Mac Studio: rated from the round that measured it, its items outside the gate only where measured', () => {
   const of = (key, value) => EDITABLE[key].options({ ...MAC, country: 'VN' }).find((o) => o.value === value);
-  for (const [key, value] of [['hardware_preset', STUDIO], ...MEASURED_STUDIO.map((s) => ['screens', s])]) {
+  for (const [key, value] of [['hardware_preset', STUDIO], ...STUDIO_SCREENS.map((s) => ['screens', s])]) {
     assert.deepEqual([of(key, value).rating, of(key, value).basis], ['hop-ly', 'do'], value);
   }
-  for (const value of UNSEEN_STUDIO) assert.deepEqual([of('screens', value).rating, of('screens', value).source], ['chua-do', null], value);
-  // with every size drawn, some never measured: no score
-  const all = forecastScore({ country: 'VN', ...DESKTOP });
-  assert.deepEqual([all.score, all.reason], [null, 'Có cỡ màn hình được rút chưa đo']);
-  const f = forecastScore({ country: 'VN', ...DESKTOP, settings: { screens: MEASURED_STUDIO } });
+  const f = forecastScore({ country: 'VN', ...DESKTOP });
   assert.deepEqual([f.score, f.coveredWeight, f.reason], [93.3, 45, null]);
   assert.deepEqual(['webrtc', 'externalSites', 'automation', 'realChrome', 'screen', 'osVersion'].map((k) => state(f, k)),
     ['unmeasured', 'unmeasured', 'unmeasured', 'fail', 'pass', 'pass']);
   assert.equal(f.groups.find((x) => x.key === 'realChrome').source, SOURCES.studioRealChrome);
-  assert.deepEqual([forecastScore({ country: 'VN', ...NOTEBOOK }).score, forecastScore({ country: 'VN', ...MAC, settings: { screens: [...LAPTOP_SCREENS, ...MEASURED_STUDIO] } }).score], [93.8, 93.3]);
+  assert.deepEqual([forecastScore({ country: 'VN', ...NOTEBOOK }).score, forecastScore({ country: 'VN', ...MAC, settings: { screens: [...LAPTOP_SCREENS, ...STUDIO_SCREENS] } }).score], [93.8, 93.3]);
 });
 
 test('why there is no score: another computer, another Chrome, a machine never measured', () => {
@@ -649,56 +643,41 @@ test('the host form is read from this computer when none is given', () => {
   assert.deepEqual(own({ hostForm: null }), [LAPTOP, STUDIO]);
 });
 
-// ---- a desktop Mac that declares its monitors ----------------------------------------------------
+// ---- a desktop Mac that was read: one screen, completed from its own monitors ----------------------
 
 const monitor = (x, y, width, height) => Object.freeze({ x, y, width, height, dpr: 1, colorDepth: 24, p3: true, top: 30, bottom: 0, left: 0, right: 0 });
 const THREE = { monitors: [monitor(0, 0, 3840, 2160), monitor(0, 2160, 2560, 1440), monitor(-3840, 0, 3840, 2160)], classicScrollbars: false };
 const ONE_5K = { monitors: [monitor(0, 0, 5120, 2880)], classicScrollbars: true };
 const screensIn = (args) => parseScreenLayout(args).length;
 
-test('the preview shows what a profile declaring the monitors is sent, as createProfile sends it', async () => {
-  const note = (settings) => describeNewProfile({ country: 'VN', ...DESKTOP, hostLayout: THREE, settings }).find((i) => i.key === 'screen');
-  const all = note({});
-  assert.deepEqual([all.value, all.label], [STUDIO_SCREENS, 'Màn hình']);
-  // sizes this computer lacks are not called its own
-  assert.match(all.note, /Gửi bố cục 3 màn/);
-  assert.match(note({ screens: MEASURED_STUDIO }).note, /Gửi đủ 3 màn của máy này/);
+test('the preview shows what a new profile of a read computer is sent: one screen, as createProfile sends it', async () => {
+  const item = describeNewProfile({ country: 'VN', ...DESKTOP, hostLayout: THREE }).find((i) => i.key === 'screen');
+  assert.deepEqual([item.value, item.label], [STUDIO_SCREENS, 'Màn hình']);
+  assert.match(item.note, /Khai một màn/);
   const ads = new FakeAds({ hostForm: 'desktop', hostMonitors: () => THREE });
+  const drawn = new Set();
   for (let i = 0; i < 20; i++) {
     const made = await ads.create({ preset: undefined });
-    assert.equal(screensIn(made.launchArgs), 3);
+    assert.equal(screensIn(made.launchArgs), 1);
     const { width, height } = parseScreenInfoArg(made.launchArgs);
-    assert.ok(all.value.includes(`${width}x${height}`), `${width}x${height}`);
+    assert.ok(item.value.includes(`${width}x${height}`), `${width}x${height}`);
+    drawn.add(`${width}x${height}`);
   }
-  // without a layout: one screen, as before
-  assert.equal(screensIn((await new FakeAds({ hostForm: 'desktop' }).create({ preset: undefined })).launchArgs), 1);
+  assert.equal(drawn.size, 2);
 });
 
-test('screens of a computer that declares its monitors: the table is offered and drawn, and none is claimed measured', async () => {
+test('screens of a read computer: the two sizes are offered whatever it has, and a saved choice of one holds', async () => {
   const screens = (layout) => parameterCatalog({ ...DESKTOP, country: 'VN', hostLayout: layout }).find((c) => c.key === 'screens');
-  for (const layout of [THREE, ONE_5K]) {
-    assert.deepEqual(screens(layout).options.map((o) => [o.value, o.rating]), STUDIO_SCREENS.map((s) => [s, 'chua-do']));
-  }
-  assert.deepEqual(screens(null).options.map((o) => o.rating), ['hop-ly', 'hop-ly', 'chua-do', 'chua-do', 'chua-do', 'chua-do']);
-  // a chosen size is where the window goes, on a monitor the computer has and on one it lacks; all monitors are declared
-  for (const [size, width] of [['2560x1440', 2560], ['3440x1440', 3440]]) {
-    const ads = new FakeAds({ hostForm: 'desktop', hostMonitors: () => THREE });
+  for (const layout of [THREE, ONE_5K, null]) assert.deepEqual(screens(layout).options.map((o) => o.value), STUDIO_SCREENS);
+  for (const [size, width] of [['2560x1440', 2560], ['3840x2160', 3840]]) {
+    const ads = new FakeAds({ hostForm: 'desktop', hostMonitors: () => ONE_5K });
     await ads.setNewProfileSettings({ screens: [size] }, {});
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 6; i++) {
       const made = await ads.create({ preset: undefined, os: undefined });
-      assert.deepEqual([screensIn(made.launchArgs), parseScreenInfoArg(made.launchArgs).width], [3, width]);
+      assert.deepEqual([screensIn(made.launchArgs), parseScreenInfoArg(made.launchArgs).width], [1, width]);
     }
   }
-  // a size only this computer has is not in the table: not offered
-  await rejected(new FakeAds({ hostForm: 'desktop', hostMonitors: () => ONE_5K }).setNewProfileSettings({ screens: ['5120x2880'] }, {}), 'SETTING_VALUE');
-});
-
-test('forecast with the monitors declared: the groups that changes are not claimed', () => {
-  const f = forecastScore({ country: 'VN', ...DESKTOP, hostLayout: THREE, settings: { screens: MEASURED_STUDIO } });
-  assert.deepEqual([f.score, f.coveredWeight], [92.7, 41]);
-  for (const key of ['screen', 'launchArgs']) assert.deepEqual([state(f, key), f.groups.find((x) => x.key === key).reason], ['unmeasured', 'Chưa đo cách khai nhiều màn']);
-  const all = forecastScore({ country: 'VN', ...DESKTOP, hostLayout: THREE });
-  assert.deepEqual([all.score, all.reason], [null, 'Có cỡ màn hình được rút chưa đo']);
+  for (const size of ['5120x2880', '1920x1080']) await rejected(new FakeAds({ hostForm: 'desktop', hostMonitors: () => ONE_5K }).setNewProfileSettings({ screens: [size] }, {}), 'SETTING_VALUE');
 });
 
 test('the monitors are this computer\'s only when the arguments describe no other computer', () => {

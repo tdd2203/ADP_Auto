@@ -151,9 +151,10 @@ export function screenForRebuild(bundle, os) {
   const sameCores = sameChip.filter((p) => p.hardware_concurrency === String(measured.hardwareConcurrency));
   const machines = sameCores.length ? sameCores : sameChip;
   // Several machines carry one chip (a MacBook Pro and a Mac Studio): the one that has the source's screen.
-  const preset = machines.find((p) => p.screens.some(isSource)) ?? machines[0];
+  const screensOf = (p) => [...p.screens, ...(p.past_screens ?? [])];
+  const preset = machines.find((p) => screensOf(p).some(isSource)) ?? machines[0];
   if (!preset) return { ...carried, gap: 'screen: the bundle stored none and no screen of this GPU is known: nothing written, a hidden browser shows 800x600' };
-  const own = preset.screens.filter(isSource);
+  const own = screensOf(preset).filter(isSource);
   return {
     // Only the screen is drawn: the source stored no API switch, so the rebuild gets none (it shows what the source did).
     launch_args: macScreenLaunchArgs({ ...preset, screens: own.length ? own : preset.screens }, seededRandom(`${bundle.source?.profile_id}|${bundle.exported_at}`))

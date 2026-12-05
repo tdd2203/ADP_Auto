@@ -7,7 +7,7 @@
 // group, with that value's source. On a machine, version or screen never measured there is no score at all. The numbers go through scoreProfile, so the arithmetic is the one of a measured profile.
 import { SCORE_GROUPS, EXTRA_KEYS, scoreProfile } from './profile-score.js';
 import { validateOverrides, effectiveDraw } from './new-profile-settings.js';
-import { EDITABLE, SOURCES, MEASURED, listValue, layoutFor, declaresLayout } from './setting-options.js';
+import { EDITABLE, SOURCES, MEASURED, listValue, layoutFor } from './setting-options.js';
 import { COUNTRY_LANGUAGE_LISTS } from './languages.js';
 import { DEFAULT_KERNEL_VERSIONS } from './kernel-settings.js';
 import { detectHostOs, assertHostOs, hostGpuChip } from '../../platform/index.js';
@@ -46,9 +46,6 @@ const REJECTS = { hardware_preset: 'gpuLabel', speech_switch: 'voices', webgpu_s
 
 /** Groups outside the gate that depend on the claimed macOS version: not covered while one not visited can be drawn. */
 const BY_SYSTEM = ['externalSites'];
-/** Groups a profile that declares a layout of monitors changes: measured only with one screen. */
-const BY_LAYOUT = ['screen', 'launchArgs', 'externalSites'];
-
 /** Why there is no score, first reason that applies. */
 const NO_SCORE = {
   host: 'Máy đang chạy công cụ chưa được đo',
@@ -65,7 +62,6 @@ const TEXT = {
   never: 'Chưa từng đo mục này',
   elsewhere: 'Chưa đo trên máy hoặc nước này',
   system: 'Có bản macOS được rút chưa đo',
-  layout: 'Chưa đo cách khai nhiều màn',
 };
 
 /**
@@ -123,7 +119,6 @@ export function forecastScore({ country, os, hostChip, hostForm, hostLayout: giv
   const sameMachine = why === null;
   const newSystem = machines.some((p) => p.os === 'mac' && p.ua_system_version.some((s) => !MEASURED.outsideSystems.includes(s)));
   const evidence = evidenceFor(machines);
-  const layout = machines.some(declaresLayout);
   // Another country: what depends on it was not seen.
   const otherCountry = new Set(code === MEASURED.country && lists.length ? [] : ['languages', 'timezone', 'externalSites']);
 
@@ -132,7 +127,6 @@ export function forecastScore({ country, os, hostChip, hostForm, hostLayout: giv
     if (g.key === 'automation') return { g, ok: null, reason: TEXT.never, source: null };
     const seen = evidence.get(g.key);
     if (!seen || !sameMachine || otherCountry.has(g.key)) return { g, ok: null, reason: TEXT.elsewhere, source: null };
-    if (seen.ok && layout && BY_LAYOUT.includes(g.key)) return { g, ok: null, reason: TEXT.layout, source: null };
     if (seen.ok && newSystem && BY_SYSTEM.includes(g.key)) return { g, ok: null, reason: TEXT.system, source: null };
     if (seen.ok && changed.has(g.key)) return { g, ok: null, reason: TEXT.changed, source: null };
     return { g, ok: seen.ok, reason: seen.ok ? TEXT.pass : TEXT.fail, source: seen.source };

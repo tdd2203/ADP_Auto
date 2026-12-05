@@ -91,6 +91,7 @@ let created = 0;
 let failed = 0;
 let deleted = 0;
 let leftover = 0; // gate failures that could not be deleted
+let notLight = 0; // passed profiles whose light appearance could not be written
 let stopped = false; // ended with rows still to create
 let everPassed = false;
 let failStreak = 0;
@@ -103,6 +104,7 @@ const createEmpty = (task) => ads.createProfile(emptyCreateBody(task, groupId, f
 
 if (!args.verify) {
   console.log('no-verify: profiles are created with their data at once and are NOT checked.');
+  console.log('no-verify: the light appearance is NOT set (nothing is opened): these profiles follow the host.');
   for (const task of pending) {
     if ((await freeSlots()) < 1) { console.log('no free profile slot left: stopping.'); stopped = true; break; }
     try {
@@ -201,6 +203,13 @@ if (!args.verify) {
       }
       // 4. only passed profiles get their data
       for (const m of passed) {
+        // A new profile is light (owner 2026-12-04): written before its data, while it still counts as new.
+        let appearance = 'light';
+        try { await ads.setNewProfileAppearance(m.profile_id); } catch (e) {
+          appearance = `not set (${e.message})`;
+          notLight++;
+          console.log(`  APPEARANCE NOT SET ${m.profile_id} ${m.task.record.name}: ${e.message}. It follows the host: set Light in its Chrome settings.`);
+        }
         const fields = fillFields(m.task.record);
         let filled = 'none';
         if (Object.keys(fields).length) {
@@ -220,7 +229,7 @@ if (!args.verify) {
           cores: m.measured.probe.hardwareConcurrency, memory: m.measured.probe.deviceMemory,
           screen: `${m.measured.gate.screenW}x${m.measured.gate.screenH}@${m.measured.gate.dpr}`, webgpu: `${m.measured.gate.webgpuVendor}/${m.measured.gate.webgpuArch}`, launch_args: m.launch_args, screen_resolution: m.screen_resolution, voices_local: m.measured.gate.voicesLocal,
           languages: m.measured.probe.languages, timezone: m.measured.gate.timezone, identity: m.verdict.identity,
-          attempts: m.task.attempt, filled, reported,
+          attempts: m.task.attempt, filled, reported, appearance,
         });
         console.log(`  ok ${m.profile_id} ${m.task.record.name} | ${m.task.preset.key} | ${ua.architecture} ${ua.platformVersion} | ${m.measured.probe.hardwareConcurrency}C | filled=${filled}${reported.length ? ` | reported: ${reported.join('; ')}` : ''}`);
       }
@@ -231,7 +240,7 @@ if (!args.verify) {
   }
 }
 
-console.log(`\ndone in ${((Date.now() - t0) / 1000).toFixed(1)}s: created ${created}, skipped ${skipped.length}, failed ${failed}, deleted-and-recreated ${deleted}, incomplete ${incomplete.length}, leftover ${leftover}${stopped ? ', STOPPED with rows left' : ''}`);
+console.log(`\ndone in ${((Date.now() - t0) / 1000).toFixed(1)}s: created ${created}, skipped ${skipped.length}, failed ${failed}, deleted-and-recreated ${deleted}, incomplete ${incomplete.length}, leftover ${leftover}${notLight ? `, appearance not set ${notLight}` : ''}${stopped ? ', STOPPED with rows left' : ''}`);
 console.log(`report: ${path.relative(PROJECT_ROOT, reportPath)}`);
-// 0 all done | 2 a row failed or a leftover remains | 3 stopped early or an incomplete profile was found
-process.exit(failed || leftover ? 2 : stopped || incomplete.length ? 3 : 0);
+// 0 all done | 2 a row failed, a leftover remains or an appearance was not set | 3 stopped early or an incomplete profile was found
+process.exit(failed || leftover || notLight ? 2 : stopped || incomplete.length ? 3 : 0);

@@ -14,7 +14,7 @@ import { REMARK_UNCHECKED } from './gate-mark.js';
 import { DEFAULT_GROUP_ID, FRESH_FORBIDDEN, planNewProfile, createFingerprint, pinUserAgentBuild, newProfileLanguageFields } from './new-profile-plan.js';
 import { validateOverrides, applySettings, settingsPool, chosenLanguageLists, effectiveDraw, NARROWED } from './new-profile-settings.js';
 import { EDITABLE, layoutFor } from './setting-options.js';
-import { detectHostOs, assertHostOs, parseScreenInfoArg, parseScreenLayout, hostGpuChip, macHostLayoutPreset, macUiLanguageArgs, MAC_SCROLLBAR_ARG, MAC_API_SURFACE_ARG } from '../../platform/index.js';
+import { detectHostOs, assertHostOs, parseScreenInfoArg, hostGpuChip, macHostScreenPreset, macUiLanguageArgs, MAC_SCROLLBAR_ARG, MAC_API_SURFACE_ARG } from '../../platform/index.js';
 
 /** Points of [0,1) the random draws are run on: fine enough to reach every entry of every pool. */
 const DRAWS = Object.freeze(Array.from({ length: 60 }, (_, i) => (i + 0.5) / 60));
@@ -123,8 +123,7 @@ function described(key, meta, values, os) {
 }
 
 /** Screen, DPR and the stored launch args, read back from the args the planner built. */
-/** @param {{monitors:object[]}|null} hostLayout the computer's monitors, when the profile declares a layout */
-function screenItems(payloads, hostLayout) {
+function screenItems(payloads) {
   const args = payloads.map((p) => p.launchArgs ?? []);
   const nameOf = (a) => a.split('=')[0];
   const names = distinct(args.flat().map(nameOf));
@@ -149,12 +148,7 @@ function screenItems(payloads, hostLayout) {
   const out = [];
   if (screens.length) {
     const sizes = distinct(screens.map((s) => `${s.width}x${s.height}`));
-    const declared = Math.max(...args.map((list) => parseScreenLayout(list)?.length ?? 0));
-    // A drawn size no monitor of this computer has is declared as its main screen: not "the computer's own" then.
-    const own = new Set((hostLayout?.monitors ?? []).map((m) => `${m.width}x${m.height}`));
-    const note = declared <= 1 ? 'Mở hiện cửa sổ thì trang thấy màn hình thật của máy này'
-      : sizes.every((s) => own.has(s)) ? `Gửi đủ ${declared} màn của máy này; cỡ trên là màn chứa cửa sổ`
-        : `Gửi bố cục ${declared} màn; cỡ máy này không có thì đổi màn chính`;
+    const note = 'Khai một màn; mở hiện cửa sổ thì trang thấy màn hình thật của máy này';
     out.push(described('screen', item(G.screen, NAMES.screen, { note }), sizes));
   }
   if (dprs.length) out.push(described('dpr', item(G.screen, named(NAMES.dpr, 'devicePixelRatio'), screens.length ? { note: 'Khi mở ẩn' } : {}), dprs));
@@ -186,7 +180,7 @@ function screenItems(payloads, hostLayout) {
  */
 export function describeNewProfile({ country, os, kernelSettings, preset: named_, hostChip, hostForm, hostLayout: given, settings: overrides = {} } = {}) {
   const hostLayout = layoutFor({ os, hostChip, hostForm, hostLayout: given });
-  const here = (p) => macHostLayoutPreset(p, hostLayout);
+  const here = (p) => macHostScreenPreset(p, hostLayout);
   const preset = named_ ? here(named_) : named_;
   const hostOs = assertHostOs(os ?? detectHostOs());
   const set = Object.keys(overrides ?? {}).length > 0;
@@ -247,7 +241,7 @@ export function describeNewProfile({ country, os, kernelSettings, preset: named_
   ];
   afterGroup(items, G.noise, [plain('noise_seeds', G.noise, named('Số nhiễu của profile', Object.keys(NOISE_FIELDS).join(', ')),
     'AdsPower cấp riêng cho từng profile; khoảng giá trị: chưa xác định', 'random', 'Không gửi khi tạo mới')]);
-  afterGroup(items, G.screen, screenItems(payloads, hostLayout));
+  afterGroup(items, G.screen, screenItems(payloads));
   afterGroup(items, G.lang, [plain('timezone', G.lang, NAMES.timezone, zones, 'random', 'AdsPower đặt theo IP proxy')]);
   items.push(
     plain('proxy', G.profile, NAMES.proxy, 'Bắt buộc phải chọn proxy', 'on', 'Không có proxy mặc định', 'proxyid, user_proxy_config'),

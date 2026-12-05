@@ -47,7 +47,7 @@
 //                      the first part is only reported)
 //   noise + dedup      seeds present; canvas/audio SEEDS unique  seeds present; canvas HASH / audio VALUE
 //                                                                AND seeds unique
-import { assertHostOs, GATE_RULES, parseScreenInfoArg, parseScreenLayout, parseScreenPlace, macLayoutMismatch, MAC_SRGB_PROFILE_ARG, MAC_SCROLLBAR_ARG, macUiLanguageArgs } from '../../platform/index.js';
+import { assertHostOs, GATE_RULES, parseScreenInfoArg, parseScreenLayout, parseScreenPlace, macScreenMismatch, MAC_SRGB_PROFILE_ARG, MAC_SCROLLBAR_ARG, macUiLanguageArgs } from '../../platform/index.js';
 import { zoneIsInCountry, offsetsOfZone } from './timezones.js';
 import { DEVICE_MEMORY } from './hardware-presets.js';
 
@@ -124,9 +124,11 @@ const j = (v) => JSON.stringify(v ?? null);
  * @param {{width:number, height:number, dpr:number}|null} [args.hostScreen] host screen, for a 'none' profile
  * @param {string|null} [args.hostChip]   the host's GPU chip (macOS: hostGpu)
  * @param {{width:number, height:number, dpr:number}[]|null} [args.hostDisplays] the host's displays (macOS, shown window)
- * @param {{monitors:object[], classicScrollbars:boolean}|null} [args.hostLayout] the host's monitor layout (macOS
- *                                        hostMonitors): a NEW profile of a desktop Mac must declare it; {unreadable: reason} where it was needed and
- *                                        could not be read: the check then fails
+ * @param {{monitors:object[], classicScrollbars:boolean}|null} [args.hostLayout] the host's monitors (macOS
+ *                                        hostMonitors): a NEW profile of a desktop Mac must declare ONE screen,
+ *                                        completed from them; null: not asked (a rebuild, a profile made before);
+ *                                        {unreadable: reason} where they were needed and could not be read: the check
+ *                                        then fails
  * @returns {{ok:boolean, fails:string[], checks:{id:string, ok:boolean, enforced:boolean, detail:string}[]}}
  *   fails: one short string per ENFORCED check that failed (empty on pass). checks: every check that
  *   ran, enforced or only reported, with what was seen.
@@ -213,11 +215,11 @@ export function verifyProfile({
   const dprOk = wantDpr === null || Number(gate.dpr) === wantDpr;
   const menuBarOk = !rules.menuBarWhenShown || (headless && !rules.storedScreen) || Number(gate.availTop) > 0;
   const sameSize = (s) => s.width === gate.screenW && s.height === gate.screenH && s.dpr === Number(gate.dpr);
-  // A desktop Mac whose new profiles declare the computer's own monitors: its screens are the monitors, not the table's.
+  // A desktop Mac whose new profiles declare one screen: what the computer knows of a monitor of that size counts.
   const declared = rules.storedScreen ? parseScreenLayout(launchArgs) : null;
   const wantLayout = rules.hostLayoutRequired && preset?.form === 'desktop' && hostLayout?.monitors?.length && hostLayout.monitors.every((m) => m.dpr === 1) ? hostLayout : null;
   const place = rules.storedScreen ? parseScreenPlace(launchArgs) : null;
-  const monitor = wantLayout && stored ? wantLayout.monitors.find((m) => sameSize(m) && m.x + m.left === place?.availLeft) : null;
+  const monitor = wantLayout && stored ? wantLayout.monitors.find(sameSize) : null;
   const presetOk = !rules.screenFromPreset || !headless || Boolean(monitor) || Boolean(preset?.screens?.some(sameSize));
   const depthOk = !stored?.colorDepth || gate.colorDepth === stored.colorDepth;
   const cssDprOk = !rules.cssDprRequired || gate.cssDprMatch === true;
@@ -238,16 +240,36 @@ export function verifyProfile({
     const want = window && { isExtended: window.screens > 1, scrollbars: scrollbarsStored,
       screen: `${window.width}x${window.height}`, availLeft: window.availLeft, availTop: window.availTop, avail: `${window.availWidth}x${window.availHeight}` };
     // A shown window follows the computer, and the person's Dock may have moved since: the reserved sizes are not held then.
-    // A declared size this computer does not have cannot be what a shown window reports: that difference is known.
+    // A declared size this computer does not have cannot be what a shown window reports, and a computer with several
+    // monitors shows them all to a profile that declares one: those differences are known, not failures.
     const elsewhere = !headless && Boolean(window) && !hostDisplays?.some((d) => d.width === window.width && d.height === window.height);
-    const keys = want ? Object.keys(want).filter((k) => headless || !['avail', 'availLeft', 'availTop', ...(elsewhere ? ['screen'] : [])].includes(k)) : [];
+    const more = !headless && window?.screens === 1 && hostDisplays?.length > 1;
+    if (want && more) want.isExtended = true;
+    const keys = want ? Object.keys(want).filter((k) => headless || !['avail', 'availLeft', 'availTop', ...(elsewhere || more ? ['screen'] : [])].includes(k)) : [];
+    const accepted = more ? `shown on ${hostDisplays.length} monitors a one-screen profile reports them: isExtended true, the screen of any of them (declared ${window.width}x${window.height})` : null;
     const missing = !wantLayout ? [] : [
-      declared && window ? macLayoutMismatch(launchArgs.find((a) => a.startsWith('--screen-info=')), window, wantLayout, preset?.screens) : 'no --screen-info stored',
+      declared ? macScreenMismatch(launchArgs.find((a) => a.startsWith('--screen-info=')), wantLayout, preset) : 'no --screen-info stored',
       scrollbarsStored === wantLayout.classicScrollbars ? null : `scrollbar switch stored=${scrollbarsStored}, this computer shows scrollbars=${wantLayout.classicScrollbars}`,
     ].filter(Boolean);
     const off = keys.filter((k) => page[k] !== want[k]);
     const said = [...off.map((k) => `${k}=${j(page[k])}!=${j(want[k])}`), ...missing].join('; ');
-    one = { ok: Boolean(want) && !said, detail: ` oneMachine(${headless ? 'hidden' : 'shown'}): ${said || (want ? 'as declared' : 'no --screen-info stored')}` };
+    one = { ok: Boolean(want) && !said, detail: ` oneMachine(${headless ? 'hidden' : 'shown'}): ${said || (want ? accepted ?? 'as declared' : 'no --screen-info stored')}` };
+  }
+  // A new desktop profile on a computer whose monitors cannot be compared (a scale other than 1): one screen of the
+  // machine's list all the same, at scale 1, with one of its Docks, and hidden the page must show exactly that.
+  if (rules.hostLayoutRequired && preset?.form === 'desktop' && hostLayout && !hostLayout.unreadable && !wantLayout) {
+    const block = declared?.length === 1 ? declared[0] : null;
+    const screen = block && preset.screens?.find((s) => s.share > 0 && s.width === block.width && s.height === block.height && s.dpr === block.dpr);
+    const wrong = [
+      screen ? null : `declares ${declared?.length ?? 'no readable'} screens${block ? ` of ${block.width}x${block.height} at scale ${block.dpr}` : ''}, a new profile declares one of this machine's screens`,
+      screen && !(screen.docks ?? [0]).includes(block.bottom) ? `a Dock of ${block.bottom} is not one of this screen's` : null,
+    ];
+    if (screen && headless) {
+      const want = { isExtended: false, availLeft: 0, availTop: block.top, availW: block.width, availH: block.height - block.top - block.bottom };
+      wrong.push(...Object.entries(want).filter(([k, v]) => gate[k] !== v).map(([k, v]) => `${k}=${j(gate[k])}!=${j(v)}`));
+    }
+    const said = wrong.filter(Boolean).join('; ');
+    one = { ok: !said && one?.ok !== false, detail: `${one?.detail ?? ''} oneScreen: ${said || "one screen of the list; this computer's monitors cannot be compared with it"}` };
   }
   // The computer's monitors were needed and could not be read: nothing about the layout can be confirmed.
   if (rules.hostLayoutRequired && preset?.form === 'desktop' && hostLayout?.unreadable) {

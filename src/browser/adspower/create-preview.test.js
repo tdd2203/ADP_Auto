@@ -144,9 +144,9 @@ test('mac pool is limited to the host chip; its screens come from that machine',
   const items = byKey(describeNewProfile({ country: 'VN', os: 'mac', hostChip: 'Apple M4 Max', hostForm: null }));
   assert.deepEqual(items.get('hardware_preset').value.map((m) => m.key), ['mac_m4_max_16c', 'mac_studio_m4_max_16c']);
   const desktop = byKey(describeNewProfile({ country: 'VN', os: 'mac', hostChip: 'Apple M4 Max', hostForm: 'desktop' }));
-  assert.deepEqual([desktop.get('hardware_preset').value.map((m) => m.key), desktop.get('screen').value], [['mac_studio_m4_max_16c'], ['3840x2160', '2560x1440', '1920x1080', '3440x1440', '1920x1200', '2560x1080']]);
+  assert.deepEqual([desktop.get('hardware_preset').value.map((m) => m.key), desktop.get('screen').value], [['mac_studio_m4_max_16c'], ['2560x1440', '3840x2160']]);
   assert.match(desktop.get('hardware_preset').note, /cùng chip và cùng dạng/);
-  assert.deepEqual(items.get('screen').value, ['1512x982', '1728x1117', '3840x2160', '2560x1440', '1920x1080', '3440x1440', '1920x1200', '2560x1080']);
+  assert.deepEqual(items.get('screen').value, ['1512x982', '1728x1117', '2560x1440', '3840x2160']);
   assert.equal(items.get('client_hints.platform_version').state, 'random');
   assert.ok(items.get('client_hints.platform_version').value.every((v) => /^(15|26|27)\./.test(v)));
   assert.ok(!items.has('client_hints'));

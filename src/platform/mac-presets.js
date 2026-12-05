@@ -44,20 +44,20 @@ const PRO_SCREENS = Object.freeze([MBP14, MBP16]);
 // with a 56 px Dock (available height 1354). Dock height is the person's choice: 0 and 56 are measured, 70 and 80
 // are the MacBook list's. Their shares (0 two times in five, each other one in five) and the window shares are
 // INFERRED. Menu bar 30 was measured on macOS 27 only.
-// A desktop Mac drives any monitor, so new profiles are not held to those two sizes (owner, 2026-12-03): the other
-// sizes are common monitors macOS runs at scale 1. DERIVED, not measured on such a monitor: their menu bar (30) and
-// colorDepth (24) are the ones both measured monitors have at dpr 1 on macOS 27; their size is the panel's own; they
-// are declared sRGB, as monitors of these classes mostly are (the measured QHD one is sRGB; only the 4K one is P3).
-// Not listed: Retina screens (dpr 2, a 5K Studio Display): no menu bar or available height of one was measured.
-// share: of the Mac Studios, drawn by ratio (machine-draw.js). ALL INFERRED, no census of Mac monitors was found:
-// QHD, 4K and Full HD taken as the common ones, the ultrawide and 16:10 sizes as less common.
+// A new profile declares one of these two screens, 1 : 1 (owner, 2026-12-05: «không nhất thiết phải khai đến 3 màn, có
+// thể là 1 màn 2k hoặc 4k là được»). Both at scale 1, as this computer drives its own 2560x1440 and 3840x2160 monitors
+// and as real Chrome reports them there. A 4K monitor run as "looks like 1920x1080" (scale 2) is NOT declared: no real
+// browser of such a monitor was measured here (assumption of round 19). share: drawn by ratio (machine-draw.js).
+// PAST_SCREENS: the other sizes new profiles of rounds 9 to 18 could get (menu bar and colour depth derived, sRGB).
+// Never drawn for a new profile; kept so that a bundle of such a profile is still rebuilt with its own screen size.
 const external = (width, height, share, { p3 = false, measured = false } = {}) => Object.freeze({
   model: `external monitor ${width}x${height}${p3 ? '' : ' (sRGB)'}`, width, height, dpr: 1, menuBar: 30, colorDepth: 24, p3, internal: false, share, measured,
   docks: Object.freeze([0, 0, 56, 70, 80]), windowShares: Object.freeze([0.45, 0.55, 0.65, 0.75]),
 });
-const EXT_4K = external(3840, 2160, 25, { p3: true, measured: true });
-const EXT_QHD = external(2560, 1440, 30, { measured: true });
-const EXTERNAL_SCREENS = Object.freeze([EXT_4K, EXT_QHD, external(1920, 1080, 25), external(3440, 1440, 10), external(1920, 1200, 5), external(2560, 1080, 5)]);
+const EXT_4K = external(3840, 2160, 1, { p3: true, measured: true });
+const EXT_QHD = external(2560, 1440, 1, { measured: true });
+const EXTERNAL_SCREENS = Object.freeze([EXT_QHD, EXT_4K]);
+const PAST_SCREENS = Object.freeze([external(1920, 1080, 0), external(3440, 1440, 0), external(1920, 1200, 0), external(2560, 1080, 0)]);
 
 // navigator.deviceMemory of a real Chrome 155: RAM rounded to a power of two (a tie goes down), clamped to 2..32 on
 // desktop (Chromium 155.0.8059.39, approximated_device_memory.cc). Measured 2026-12-03 on a 64 GB Apple M4 Max: real
@@ -80,7 +80,7 @@ export const MAC_SYSTEM_WEIGHTS = Object.freeze({ 'Mac OS X 14': 5, 'Mac OS X 15
  */
 export const MAC_BUILD_WEIGHTS = Object.freeze({ 'Mac OS X 27': Object.freeze({ '27.0.1': 15, '27.2.0': 25, '27.2.1': 60 }) });
 
-function makeMacPreset(chip, { cores, minOs, uaSys, weight, form, screens, machine = '', name = '' }) {
+function makeMacPreset(chip, { cores, minOs, uaSys, weight, form, screens, pastScreens, machine = '', name = '' }) {
   return {
     key: `mac_${machine}${chip.toLowerCase().replace(/^apple /, '').replace(/\s+/g, '_')}_${cores}c`,
     label: `${name}${chip} · ${cores} cores`,
@@ -90,6 +90,7 @@ function makeMacPreset(chip, { cores, minOs, uaSys, weight, form, screens, machi
     gpu_vendor: 'apple',
     chip,
     screens: Object.freeze([...screens]),
+    ...(pastScreens ? { past_screens: pastScreens } : {}),
     ...(MAC_CHIP_CAPS[chip] ? { gpu_caps: MAC_CHIP_CAPS[chip] } : {}),
     min_os: minOs,
     ua_system_version: uaSys,
@@ -120,7 +121,7 @@ export const MAC_PRESETS = [
   // Mac Studio with an external monitor: the host's own kind of machine (round 8). On a desktop host it is the only
   // M4 Max drawn; the weights of the two M4 Max rows matter only where the host's form factor cannot be told.
   // No microphone and no camera is this machine's real state.
-  makeMacPreset('Apple M4 Max', { cores: '16', minOs: '15.3.0', uaSys: MAC_27, weight: 6, form: 'desktop', screens: EXTERNAL_SCREENS, machine: 'studio_', name: 'Mac Studio · ' }),
+  makeMacPreset('Apple M4 Max', { cores: '16', minOs: '15.3.0', uaSys: MAC_27, weight: 6, form: 'desktop', screens: EXTERNAL_SCREENS, pastScreens: PAST_SCREENS, machine: 'studio_', name: 'Mac Studio · ' }),
   makeMacPreset('Apple M3', { cores: '8', minOs: '14.1.0', uaSys: MAC_14_UP, weight: 13, form: 'laptop', screens: [MBA13, MBA15, MBP14] }),
   makeMacPreset('Apple M3 Pro', { cores: '12', minOs: '14.1.0', uaSys: MAC_14_UP, weight: 12, form: 'laptop', screens: PRO_SCREENS }),
   makeMacPreset('Apple M3 Max', { cores: '16', minOs: '14.1.0', uaSys: MAC_14_UP, weight: 9, form: 'laptop', screens: PRO_SCREENS }),
@@ -188,66 +189,32 @@ export const MAC_API_SURFACE_ARG = '--disable-blink-features=AdInterestGroupAPI,
 export const MAC_SCROLLBAR_ARG = '--blink-settings=hideScrollbars=false';
 
 /**
- * Round 9: on a desktop Mac a new profile declares as many monitors as this computer has. Where the drawn size is one
- * of the computer's monitors, it declares exactly those and puts the window on one of that size: hidden and shown are
- * the same screen. Any other size of the preset takes the primary monitor's place (macSyntheticLayout): hidden then differs
- * from a shown window in the screen's size, available area and colour gamut, and in nothing else of its screen readings.
- * A preset without screens of scale 1 or not of a desktop, a computer whose monitors are not all at scale 1 (not
- * measured) or a host without a layout: unchanged.
+ * On a desktop Mac a new profile declares one screen of its preset (round 19). What this computer knows of a monitor of
+ * that size is taken from it (menu bar, colour depth, gamut, name), and whether it shows classic scrollbars. A preset
+ * not of a desktop or with a screen of another scale, a computer whose monitors are not all at scale 1 (not measured) or
+ * a host that was not read: unchanged.
+ * A shown window is not covered: --screen-info acts on a hidden browser only, a shown one reports the computer's own
+ * monitors, all of them.
  * @param {object} preset  a machine of MAC_PRESETS
  * @param {{monitors:object[], classicScrollbars:boolean}|null} host  macos.js hostMonitors()
  */
-export function macHostLayoutPreset(preset, host) {
+export function macHostScreenPreset(preset, host) {
   const monitors = host?.monitors;
   if (preset?.os !== 'mac' || preset.form !== 'desktop' || !monitors?.length || !monitors.every((m) => m.dpr === 1)) return preset;
   if (!preset.screens?.every((s) => s.dpr === 1)) return preset;
   const screens = preset.screens.map((s) => {
-    const places = monitors.filter((m) => m.width === s.width && m.height === s.height);
-    const [own] = places;
+    const own = monitors.find((m) => m.width === s.width && m.height === s.height);
     return Object.freeze({
       ...s,
       ...(own ? { model: `monitor of this computer ${s.width}x${s.height}`, menuBar: own.top, colorDepth: own.colorDepth, p3: own.p3 } : {}),
-      places: Object.freeze(places), layout: Object.freeze(monitors), classicScrollbars: host.classicScrollbars,
+      label: own?.label ?? '', single: true, classicScrollbars: host.classicScrollbars,
     });
   });
   return { ...preset, screens: Object.freeze(screens) };
 }
 
-const shared = (a, b, at, size) => a[at] < b[at] + b[size] && b[at] < a[at] + a[size];
-const overlaps = (a, b) => shared(a, b, 'x', 'width') && shared(a, b, 'y', 'height');
-const touches = (a, b) => ((a.x + a.width === b.x || b.x + b.width === a.x) && shared(a, b, 'y', 'height')) ||
-  ((a.y + a.height === b.y || b.y + b.height === a.y) && shared(a, b, 'x', 'width'));
-
-/** Can macOS show these screens: none lies on another, and each is joined to the first along an edge (directly or not). */
-export function macLayoutIsWhole(screens) {
-  if (screens.some((a, i) => screens.some((b, k) => k > i && overlaps(a, b)))) return false;
-  const joined = new Set([screens[0]]);
-  for (const from of joined) for (const to of screens) if (touches(from, to)) joined.add(to);
-  return joined.size === screens.length;
-}
-
-/**
- * The monitors declared for a window on a screen the computer does not have: that screen as the primary one, the
- * computer's other monitors where they were, those right of or below the primary moved with its edge. Where the new
- * size leaves one lying on another or joined to none, the others stand in a row right of the primary instead. The
- * Dock is on one monitor only: a drawn one leaves the others without. The made-up screen has no monitor name.
- * @param {object} s          the preset's screen (width, height, menuBar, colorDepth, p3)
- * @param {number} dock       its Dock height
- * @param {object[]} monitors the computer's monitors, the primary first
- */
-export function macSyntheticLayout(s, dock, monitors) {
-  const [primary, ...others] = monitors;
-  const main = { x: 0, y: 0, width: s.width, height: s.height, dpr: 1, colorDepth: s.colorDepth, p3: s.p3, label: '', top: s.menuBar, bottom: dock, left: 0, right: 0 };
-  const kept = others.map((m) => ({ ...m, ...(dock ? { bottom: 0, left: 0, right: 0 } : {}) }));
-  const moved = kept.map((m) => ({ ...m, x: m.x >= primary.width ? m.x - primary.width + s.width : m.x, y: m.y >= primary.height ? m.y - primary.height + s.height : m.y }));
-  if (macLayoutIsWhole([main, ...moved])) return [main, ...moved];
-  let edge = s.width;
-  return [main, ...kept.map((m) => {
-    const at = { ...m, x: edge, y: 0 };
-    edge += m.width;
-    return at;
-  })];
-}
+/** The one monitor a screen of macHostScreenPreset declares, with this Dock height. */
+const singleMonitor = (s, dock) => ({ x: 0, y: 0, width: s.width, height: s.height, colorDepth: s.colorDepth, top: s.menuBar, bottom: dock, left: 0, right: 0, label: s.label ?? '' });
 
 /** The --screen-info switch that declares these monitors, the first as the primary one. Written to create and to check. */
 export function macScreenInfoSwitch(monitors) {
@@ -258,41 +225,34 @@ export function macScreenInfoSwitch(monitors) {
 }
 
 /**
- * Do the declared screens of a new desktop Mac profile belong to this computer? Where the window's size is one of its
- * monitors: exactly its monitors. Else: macSyntheticLayout of a screen of the preset, with one of that screen's Dock
- * heights. The whole switch is compared with the one that would be written, so no token can differ or be added. Pure.
+ * Does a new desktop Mac profile declare one screen of its machine, as this computer would write it? The whole switch is
+ * compared with the one that would be written (one of the screen's Dock heights), so no token can differ or be added. Pure.
  * @param {string} stored  the stored --screen-info switch
- * @param {{width:number, height:number}} window  the declared screen that holds the window
- * @param {{monitors:object[]}} host
- * @param {object[]} [screens] the preset's screens
+ * @param {{monitors:object[], classicScrollbars:boolean}} host
+ * @param {object} preset  the machine, as MAC_PRESETS or macHostScreenPreset gives it
  * @returns {string|null} what is wrong; null when nothing
  */
-export function macLayoutMismatch(stored, window, host, screens) {
-  const same = (m) => m.width === window.width && m.height === window.height;
-  let wanted = host.monitors;
-  if (!wanted.some(same)) {
-    const screen = screens?.find(same);
-    if (!screen) return `${window.width}x${window.height} is neither a monitor of this computer nor a screen of this machine`;
-    const dock = parseScreenLayout([stored])?.[0]?.bottom ?? 0;
-    if (!(screen.docks ?? [0]).includes(dock)) return `a Dock of ${dock} is not one of this screen's`;
-    wanted = macSyntheticLayout(screen, dock, host.monitors);
-  }
-  const want = macScreenInfoSwitch(wanted);
-  return stored === want ? null : `declared screens ${stored} are not ${want}`;
+export function macScreenMismatch(stored, host, preset) {
+  const declared = parseScreenLayout([stored]);
+  if (declared?.length !== 1) return `declares ${declared?.length ?? 'no readable'} screens, a new profile declares one`;
+  const [got] = declared;
+  const screen = macHostScreenPreset(preset, host).screens?.find((s) => s.share > 0 && s.width === got.width && s.height === got.height && got.dpr === s.dpr);
+  if (!screen) return `${got.width}x${got.height} is not a screen new profiles of this machine get`;
+  if (!(screen.docks ?? [0]).includes(got.bottom)) return `a Dock of ${got.bottom} is not one of this screen's`;
+  const want = macScreenInfoSwitch([singleMonitor(screen, got.bottom)]);
+  return stored === want ? null : `declared screen ${stored} is not ${want}`;
 }
 
-/** Launch args of a window on a desktop Mac that declares several monitors (see macHostLayoutPreset). */
-function layoutLaunchArgs(s, random) {
-  const layout = s.places.length ? s.layout : macSyntheticLayout(s, pickOf(s.docks, random), s.layout);
-  const place = s.places.length ? pickOf(s.places, random) : layout[0];
-  const availW = place.width - place.left - place.right;
-  const availH = place.height - place.top - place.bottom;
-  const w = evenDown(availW * pickOf(s.windowShares, random));
+/** Launch args of a window on the one screen a desktop Mac declares (see macHostScreenPreset). */
+function singleLaunchArgs(s, random) {
+  const m = singleMonitor(s, pickOf(s.docks, random));
+  const availH = m.height - m.top - m.bottom;
+  const w = evenDown(m.width * pickOf(s.windowShares, random));
   const h = evenDown(availH * pickOf([0.84, 0.9, 0.95, 1], random));
-  const x = place.x + place.left + evenDown((availW - w) * random());
-  const y = place.y + place.top + evenDown((availH - h) * random());
-  return [macScreenInfoSwitch(layout), `--window-size=${w},${h}`, `--window-position=${x},${y}`,
-    place.p3 ? MAC_COLOR_PROFILE_ARG : MAC_SRGB_PROFILE_ARG, MAC_API_SURFACE_ARG, ...(s.classicScrollbars ? [MAC_SCROLLBAR_ARG] : [])];
+  const x = evenDown((m.width - w) * random());
+  const y = m.top + evenDown((availH - h) * random());
+  return [macScreenInfoSwitch([m]), `--window-size=${w},${h}`, `--window-position=${x},${y}`,
+    s.p3 === false ? MAC_SRGB_PROFILE_ARG : MAC_COLOR_PROFILE_ARG, MAC_API_SURFACE_ARG, ...(s.classicScrollbars ? [MAC_SCROLLBAR_ARG] : [])];
 }
 
 /**
@@ -368,7 +328,7 @@ const evenDown = (n) => Math.floor(n / 2) * 2;
 export function macScreenLaunchArgs(preset, random = Math.random) {
   if (!preset?.screens?.length) throw new Error(`macScreenLaunchArgs: preset ${preset?.key ?? '?'} has no screen`);
   const s = pickOf(preset.screens, random);
-  if (s.layout) return layoutLaunchArgs(s, random);
+  if (s.single) return singleLaunchArgs(s, random);
   const dock = pickOf(s.docks ?? MAC_DOCK_HEIGHTS, random);
   const availH = s.height - s.menuBar - dock;
   const even = (n) => Math.floor(n / 2) * 2;

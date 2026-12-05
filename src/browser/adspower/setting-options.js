@@ -11,7 +11,7 @@
 //           'luat'       deduced from a gate rule, an owner rule, a note in the code or another host
 //           null         chua-do
 import { presetsForOs, screenPoolFor } from './hardware-presets.js';
-import { detectHostOs, hostMonitors, macHostLayoutPreset } from '../../platform/index.js';
+import { detectHostOs, hostMonitors, macHostScreenPreset } from '../../platform/index.js';
 import { COUNTRY_LANGUAGE_LISTS } from './languages.js';
 
 export const RATINGS = Object.freeze(['hop-ly', 'rui-ro', 'bi-cong-loai', 'chua-do']);
@@ -99,11 +99,8 @@ export function layoutFor({ os, hostChip, hostForm, hostLayout } = {}) {
   return detectHostOs() === 'mac' ? hostMonitors() : null;
 }
 
-/** The host's presets, a desktop Mac's screens replaced by the monitors of ctx.hostLayout. */
-export const presetsOn = (ctx) => presetsForOs(ctx.os, ctx).map((p) => macHostLayoutPreset(p, ctx.hostLayout ?? null));
-/** True for a preset whose screens are declared as a layout of several monitors, built on the computer's own. */
-export const declaresLayout = (preset) => Boolean(preset?.screens?.some((s) => s.layout));
-
+/** The host's presets, a desktop Mac's screens completed with what ctx.hostLayout's monitors of those sizes say. */
+export const presetsOn = (ctx) => presetsForOs(ctx.os, ctx).map((p) => macHostScreenPreset(p, ctx.hostLayout ?? null));
 /** The presets drawn without any setting: those with a weight on this host. */
 export const defaultPool = (ctx) => presetsOn(ctx).filter((p) => p.weight > 0);
 
@@ -129,14 +126,10 @@ const hardwareOptions = (ctx) => {
   });
 };
 
-export const LAYOUT_UNMEASURED = 'Cách khai nhiều màn chưa có số đo';
 const screenSource = (v) => Object.values(MEASURED.machines).find((m) => m.screens.includes(v))?.screen;
 const screenOptions = (ctx) => {
   const machines = machinesOf(ctx);
-  // The rounds in the doc measured a profile with one screen; declaring all the computer's monitors has no line yet.
-  const layout = machines.some(declaresLayout);
-  return distinct(machines.flatMap(screensOfPreset))
-    .map((v) => option(v, screenLabel(v), layout ? unknown(LAYOUT_UNMEASURED) : passedHere(ctx, screenSource(v))));
+  return distinct(machines.flatMap(screensOfPreset)).map((v) => option(v, screenLabel(v), passedHere(ctx, screenSource(v))));
 };
 
 const languageOptions = (ctx) => (COUNTRY_LANGUAGE_LISTS[countryCode(ctx.country)] ?? []).map((list) => option(listValue(list), list.join(', '),

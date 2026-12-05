@@ -49,7 +49,7 @@ test('a desktop host draws only the Mac Studio; the MacBook stays in the table w
   assert.equal(studio.webgl_config.unmasked_renderer, laptop.webgl_config.unmasked_renderer);
   assert.deepEqual(studio.ua_system_version, ['Mac OS X 27'], 'its menu bar was measured on 27 only');
   assert.deepEqual(studio.screens.filter((s) => s.measured).map((s) => [s.width, s.height, s.dpr, s.menuBar, s.colorDepth, s.p3]),
-    [[3840, 2160, 1, 30, 24, true], [2560, 1440, 1, 30, 24, false]]);
+    [[2560, 1440, 1, 30, 24, false], [3840, 2160, 1, 30, 24, true]]);
 });
 
 test('a Mac Studio screen: dpr 1, external, menu bar 30, a listed Dock, the monitor own colour gamut', () => {
@@ -111,7 +111,7 @@ test('ratio draw: lines of another table do not count; a forced machine is count
 
 test('Mac Studio fleet: screen and 27.x build each follow their shares, so it cannot collapse to one value', () => {
   const SCREEN_SHARES = Object.fromEntries(studio.screens.map((s) => [`${s.width}x${s.height}`, s.share]));
-  assert.deepEqual(SCREEN_SHARES, { '3840x2160': 25, '2560x1440': 30, '1920x1080': 25, '3440x1440': 10, '1920x1200': 5, '2560x1080': 5 });
+  assert.deepEqual(SCREEN_SHARES, { '2560x1440': 1, '3840x2160': 1 });
   assert.deepEqual({ ...MAC_BUILD_WEIGHTS['Mac OS X 27'] }, { '27.0.1': 15, '27.2.0': 25, '27.2.1': 60 });
   for (const seed of [3, 11, 4242]) {
     const random = seeded(seed);
@@ -123,16 +123,15 @@ test('Mac Studio fleet: screen and 27.x build each follow their shares, so it ca
       assert.deepEqual(preset.platform_versions, [record.build]);
       assert.equal(macClientHints(preset, random).platform_version, record.build);
       history.push(record);
-      for (const [field, shares] of [['screen', SCREEN_SHARES], ['build', MAC_BUILD_WEIGHTS['Mac OS X 27']]]) {
+      for (const [field, shares] of [['screen', { '2560x1440': 50, '3840x2160': 50 }], ['build', MAC_BUILD_WEIGHTS['Mac OS X 27']]]) {
         for (const [value, share] of Object.entries(shares)) {
           const got = history.filter((e) => e[field] === value).length;
-          // The ratio draw keeps two values within about 1.5 profiles of their shares; six screens within 2.5.
-          assert.ok(Math.abs(got - (n * share) / 100) < (field === 'screen' ? 2.5 : 1.5), `seed ${seed} n ${n} ${value}: ${got}`);
+          assert.ok(Math.abs(got - (n * share) / 100) < 1.5, `seed ${seed} n ${n} ${value}: ${got}`);
         }
       }
     }
-    assert.ok(Math.abs(history.filter((e) => e.screen === '2560x1440').length - 30) <= 2);
-    assert.equal(new Set(history.map((e) => e.screen)).size, 6);
+    assert.equal(history.filter((e) => e.screen === '2560x1440').length, 50);
+    assert.equal(new Set(history.map((e) => e.screen)).size, 2);
     assert.equal(history.filter((e) => e.build === '27.2.1').length, 60);
   }
 });
@@ -179,7 +178,7 @@ test('createProfile on a Mac records the draw next to the kernel ledger; a TEST 
       const made = await drawn.createProfile({ name: `shop-${i}`, proxyid: '1' }, { os: 'mac', country: 'VN' });
       assert.equal(made.hardware_preset, studio.key, 'a desktop host never creates a MacBook');
     }
-    assert.ok(new Set(readMachineLedger(machineLedgerFile(drawn.cfg.kernelLedgerFile)).map((e) => e.screen)).size >= 3, 'four profiles, not one or two screens');
+    assert.equal(new Set(readMachineLedger(machineLedgerFile(drawn.cfg.kernelLedgerFile)).map((e) => e.screen)).size, 2, 'four profiles, both screens');
     const ads = new FakeAds();
     const file = machineLedgerFile(ads.cfg.kernelLedgerFile);
     assert.equal(path.basename(file), 'kernel-ledger.machines.jsonl');

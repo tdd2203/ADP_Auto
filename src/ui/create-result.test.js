@@ -38,6 +38,7 @@ function setup({ proxies = ['1', '2'], failFirst = false, readFails = false, gat
         return [{ proxyId: id, country: 'VN' }];
       },
       releaseProxies: (ids) => ids.forEach((x) => held.splice(held.indexOf(x), 1)), listProxies: async () => [],
+      setNewProfileAppearance: async () => ({}),
       createProfile: async (body) => {
         sentTo.push(body.proxyid);
         if (first) { first = false; throw createError ?? new Error('AdsPower: bận'); }

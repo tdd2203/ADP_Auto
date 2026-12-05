@@ -9,7 +9,7 @@ import { WINDOWS_PRESETS, MAC_PRESETS } from './hardware-presets.js';
 import { appliedItems, describeNewProfile, shownLaunchArgs } from './create-preview.js';
 import { EDITABLE } from './setting-options.js';
 import { planNewProfile } from './new-profile-plan.js';
-import { macHostLayoutPreset, MAC_SCROLLBAR_ARG, MAC_API_SURFACE_ARG, MAC_COLOR_PROFILE_ARG } from '../../platform/index.js';
+import { macHostScreenPreset, MAC_SCROLLBAR_ARG, MAC_API_SURFACE_ARG, MAC_COLOR_PROFILE_ARG } from '../../platform/index.js';
 import { parameterCatalog } from './param-catalog.js';
 
 const BUILD = '155.0.8059.40';
@@ -172,7 +172,7 @@ test('every switch a plan can produce is shown, for every machine, scroll bars a
   const host = { monitors: [{ x: 0, y: 0, width: 3840, height: 2160, dpr: 1, colorDepth: 30, p3: true, label: 'LG ULTRAFINE (1)', top: 30, bottom: 0, left: 0, right: 0 }, { x: 3840, y: 0, width: 1920, height: 1080, dpr: 1, colorDepth: 24, p3: false, label: 'Dell U2720Q', top: 30, bottom: 0, left: 0, right: 0 }] };
   const bars = { ...host, classicScrollbars: true };
   const produced = new Set();
-  for (const [hostOs, table] of [['mac', [...MAC_PRESETS, ...MAC_PRESETS.map((p) => macHostLayoutPreset(p, host)), ...MAC_PRESETS.map((p) => macHostLayoutPreset(p, bars))]], ['windows', WINDOWS_PRESETS]]) {
+  for (const [hostOs, table] of [['mac', [...MAC_PRESETS, ...MAC_PRESETS.map((p) => macHostScreenPreset(p, host)), ...MAC_PRESETS.map((p) => macHostScreenPreset(p, bars))]], ['windows', WINDOWS_PRESETS]]) {
     for (const preset of table) {
       for (let i = 0; i < 30; i++) {
         const args = planNewProfile({ fp: {}, preset, hostOs, random: () => (i + 0.5) / 30 }).launchArgs ?? [];

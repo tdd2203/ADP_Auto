@@ -50,6 +50,7 @@ function setup({ results = [], profiles = [], limit, proxyLimit = 1, state = {},
     call: async (cmd) => ({ list: cmd === 'get-proxy-list' ? PROXIES : [] }),
     proxyCountries: async (opts) => { t.countryCalls.push(opts); return countryMap(countries); },
     listProfiles: async () => listed,
+    setNewProfileAppearance: async () => ({}),
     createProfile: async (body, options) => {
       t.calls.push(['create', body, options]);
       made++;
@@ -339,7 +340,7 @@ test('a rebuilt profile is scored from its gate checks', async () => {
   try {
     const state = { gate: {} };
     let job;
-    const actions = createActions({ reachOf: async () => ({ ok: true, ms: 1 }) /* never a real proxy */, listMailboxes: async () => null, /* never the real email system */ proxyBook: false,   ads: { getKernelSettings: () => ({ versions: [{ version: '155', weight: 1 }] }), testProxy: () => ({ proxyid: '1' }), createProfile: async () => ({ profile_id: 'new1', profile_no: '3', chrome_version: '155' }), getCookies: async () => [] },
+    const actions = createActions({ reachOf: async () => ({ ok: true, ms: 1 }) /* never a real proxy */, listMailboxes: async () => null, /* never the real email system */ proxyBook: false,   ads: { getKernelSettings: () => ({ versions: [{ version: '155', weight: 1 }] }), testProxy: () => ({ proxyid: '1' }), setNewProfileAppearance: async () => ({}), createProfile: async () => ({ profile_id: 'new1', profile_no: '3', chrome_version: '155' }), getCookies: async () => [] },
       state, persist: () => {}, monitor: { profiles: [], openIds: new Set(), profile: () => null, tick: () => {} }, store: { byProfile: () => null },
       jobs: { create: (j) => { job = j; return {}; }, claims: new Map() }, limitFile: limitFile(),
       runRebuiltGate: async () => ({ verdict: 'pass', passed: 1, total: 1, fails: [], reported: [], checks: [{ id: 'version', ok: true, enforced: true, detail: '' }] }),

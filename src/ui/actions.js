@@ -1236,6 +1236,15 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
     // Only now: any write ends "freshly created and empty", and a failed profile must stay deletable.
     // Start pages too (owner 2026-12-03): written only after the gate, like any data. None = AdsPower's start page.
     const tabs = t.tabs ?? [];
+    // A new profile is light (owner 2026-12-04); written first, while the profile still counts as new.
+    let notLight = false;
+    try {
+      await ads.setNewProfileAppearance(id);
+    } catch (err) {
+      notLight = true;
+      logDetail(err, `giao diện sáng ${id}`);
+      ctx.log('Chưa đặt giao diện sáng. Đặt trong Chrome', { key, level: 'warn' });
+    }
     let unwritten = false;
     await ads.updateProfile(id, { remark: bound ? REMARK_EMAIL : REMARK_NO_EMAIL, ...(tabs.length ? { tabs } : {}) })
       .catch((err) => {
@@ -1245,10 +1254,11 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
       });
     const saved = bound ? await firstSave(ctx, key, id)
       : email ? { ok: false, text: `CHƯA gắn được ${email}` } : { ok: true, text: 'chưa gắn email' };
-    ctx.info?.(key, { score: score?.score ?? null, why: email && !bound ? 'Chưa gắn được email' : !saved.ok || unwritten ? 'Chưa lưu đủ' : '', retry: false });
+    ctx.info?.(key, { score: score?.score ?? null, why: email && !bound ? 'Chưa gắn được email' : !saved.ok || unwritten || notLight ? 'Chưa lưu đủ' : '', retry: false });
     // The row says one sentence (what is missing, else that it passed); the facts go to the job log, a line each.
     for (const text of [`Chrome ${created.chrome_version}`, `Kiểm tra đạt ${gate.passed}/${gate.total}`, score && `Điểm ${score.score}/100`, `Proxy ${proxyWord(proxies, proxy.id)} ${country}`, tabs.length && !unwritten && `${tabs.length} trang mở`, saved.ok && saved.text]) if (text) ctx.log(text, { key });
-    const missing = unwritten ? `CHƯA ghi ghi chú${tabs.length ? ', trang mở' : ''}` : saved.ok ? '' : saved.text;
+    const unsaved = unwritten ? `CHƯA ghi ghi chú${tabs.length ? ', trang mở' : ''}` : saved.ok ? '' : saved.text;
+    const missing = [unsaved, notLight ? 'CHƯA đặt giao diện sáng' : ''].filter(Boolean).join(' · ');
     ctx.update(key, missing ? 'warn' : 'done', missing || `Đã tạo · kiểm tra đạt ${gate.passed}/${gate.total}`);
     return true;
   }

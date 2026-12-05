@@ -221,7 +221,7 @@ export const GATE_RULES = Object.freeze({
     // Held to the process only where the profile stores it (profiles made before it have none).
     storedLaunchSwitches: Object.freeze([['disable-blink-features', 'blinkOff', 'blinkOff'], ['blink-settings', 'blinkSettings', 'blinkSettings']]),
     launchArgsAlways: true,
-    // A desktop Mac's new profile declares the computer's own monitors, and a hidden one shows what a shown one does.
+    // A desktop Mac's new profile declares one screen, completed from this computer's monitors (round 19).
     hostLayoutRequired: true,
     // What a computer whose system language is the profile's first language reports: this computer's must not show.
     uiExpectation: macUiExpectation,

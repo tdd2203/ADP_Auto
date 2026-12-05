@@ -21,12 +21,13 @@ import { chooseMachine, machineLedgerFile, readMachineLedger, appendMachineLedge
 import { DEFAULT_GROUP_ID, FRESH_FORBIDDEN, planNewProfile, createFingerprint, pinUserAgentBuild, newProfileLanguageFields } from './new-profile-plan.js';
 import { newProfileVersions } from './fingerprint-verify.js';
 import { appliedItems } from './create-preview.js';
-import { detectHostOs, assertHostOs, HOST_TRAITS, kernelBuild, hostGpuChip, hostMonitors, macHostLayoutPreset, macUiLanguageArgs } from '../../platform/index.js';
+import { detectHostOs, assertHostOs, HOST_TRAITS, kernelBuild, hostGpuChip, hostMonitors, macHostScreenPreset, macUiLanguageArgs, browserProcessCommandLine } from '../../platform/index.js';
 
 import { proxyCountry, proxyCountries, measureProfileCountry } from './proxy-country.js';
 import { PROBE_PREFIX, ProbeRegistry, assertEmptyProbeBody, paramsOf, namedEntries, filledDataFields, showsAnOpen, probeProxyCountry, probeUnmeasuredProxies, listProbeOrphans } from './proxy-probe.js';
 import { BIN_CHANGERS, binChanged } from './recycle-bin.js';
 import { isGateOpen, sameRemark } from './fresh-profile.js';
+import { writeLightAppearance, AppearanceError } from './appearance.js';
 import { assertProxyComplete, readProxyConfig, withholdProxySecrets } from './profile-secrets.js';
 import { PROCESS_HOLDS, ProxyBookError, inTurn, addProxies, listProxies, renameProxy, setProxyTags, setProxyNote, deleteProxies, proxyLines, proxyTags, pickFreeProxies, releaseProxies, changeProfileProxy, setProxyTagsMany, changeProfileProxies } from './proxy-book.js';
 import { readNewProfileSettings, writeNewProfileSettings, resetNewProfileSettings, validateOverrides, applySettings, settingsPool, chosenLanguageLists } from './new-profile-settings.js';
@@ -41,6 +42,7 @@ export { chromeMajorOfUA, requestedChromeVersion } from './kernel.js';
 export { DEFAULT_KERNEL_VERSIONS } from './kernel-settings.js';
 export { ProxyCountryError, PROXY_COUNTRY_MAX_AGE_MS } from './proxy-country.js';
 export { SettingsError } from './new-profile-settings.js';
+export { AppearanceError };
 export { ProbeError, PROBE_PREFIX } from './proxy-probe.js';
 export { ProxyBookError };
 export { TRASH_CACHE_MS, showsProxy } from './recycle-bin.js';
@@ -526,7 +528,7 @@ export class AdsPower {
         const described = options.os || this.hostChip !== undefined || this.hostForm !== undefined;
         const monitors = this.hostMonitors !== undefined ? this.hostMonitors : described ? null : hostMonitors;
         const layout = traits.screen === 'screen-info' && (own.screen_resolution ?? 'none') === 'none' ? monitors?.() ?? null : null;
-        const here = (preset) => (preset ? macHostLayoutPreset(preset, layout) : preset);
+        const here = (preset) => (preset ? macHostScreenPreset(preset, layout) : preset);
         // The saved choice is applied to the machines as this computer shows them (their screens may be its monitors).
         const drawn = chooseMachine({ pool: settingsPool(chosen, table.map(here)), forced: here(options.preset), fp: own, history, screens: chosen.screens });
         const applied = applySettings(chosen, { preset: drawn.preset, fp: own });
@@ -741,6 +743,38 @@ export class AdsPower {
     // Any write means the profile is no longer provably empty: it leaves the fresh registry first.
     this.#fresh.delete(profileId);
     return this.call('update-browser', { ...fields, profile_id: profileId }, { account });
+  }
+
+  /**
+   * Make a NEW profile light (appearance.js), once: after its verify gate passed, before anything else is written.
+   * Only a profile this process created empty ({ fresh: true }) and has not written to is taken, so a rebuilt or
+   * restored profile keeps whatever it had. It must be closed and its browser process gone (Chrome writes
+   * Preferences when it quits). Like any write, it ends "freshly created and empty" (rule 1): call it only on a
+   * profile that is being kept.
+   * @param {string} profileId
+   * @param {{root?:string, waitMs?:number, processLine?:(id:string)=>Promise<string|null>}} [options] unit tests
+   * @returns {Promise<{file:string, color_scheme:number, color_scheme2:number}>}
+   * @throws {AppearanceError} PROFILE_NOT_NEW, PROFILE_OPEN, DATA_DIR_MISSING, PREFERENCES_*
+   */
+  async setNewProfileAppearance(profileId, { root, waitMs = 15_000, processLine = browserProcessCommandLine } = {}) {
+    if (!this.#fresh.has(profileId)) {
+      throw new AppearanceError('PROFILE_NOT_NEW', `${profileId} is not a profile this run created empty and left unwritten: its appearance is not touched`);
+    }
+    const { active } = await this.getActive(profileId);
+    if (active) throw new AppearanceError('PROFILE_OPEN', `${profileId} is still open: its preferences are not written`);
+    const deadline = Date.now() + waitMs;
+    while (await processLine(profileId)) {
+      if (Date.now() >= deadline) throw new AppearanceError('PROFILE_OPEN', `the browser process of ${profileId} is still running: its preferences are not written`);
+      await sleep(500);
+    }
+    // Imported here: cache.js imports this file (PROJECT_ROOT).
+    const { findCacheDir, CACHE_ROOT } = await import('../session/cache.js');
+    const where = root ?? CACHE_ROOT;
+    const dir = findCacheDir(profileId, where);
+    if (!dir) throw new AppearanceError('DATA_DIR_MISSING', `no data folder of ${profileId} under ${where || '(no cache root: set ADS_CACHE_DIR)'}`);
+    // Opened or written while these calls ran: no longer ours to write.
+    if (!this.#fresh.delete(profileId)) throw new AppearanceError('PROFILE_NOT_NEW', `${profileId} was opened or written meanwhile: its appearance is not touched`);
+    return writeLightAppearance(dir);
   }
 
   /**

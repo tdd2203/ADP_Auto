@@ -438,3 +438,54 @@ Chủ dự án yêu cầu: «đo thêm nhân 158 của ads so với chrome 158 g
 - **Header:** trên document Google / YouTube chỉ Chrome 158 gửi `x-browser-*` (22/22; A155 0/23, A158 0/21). Lên nhân 158 không bù được. `x-client-data` có ở profile từ đợt 2 (cả hai nhân).
 
 Khuyến nghị giữ 155 của vòng 16 không đổi: vòng này không đưa thêm lý do nào để chuyển. Profile thật 15 → 15 (đối chiếu id), `TEST-` còn 0, `data/kernel-settings.json` không đổi.
+
+### Vòng 17c: hCaptcha và Turnstile, chủ dự án tự bấm ô ở cửa sổ hiện (2026-12-05)
+
+Số thô: `out/score/round-17c/REPORT-REAL.md`, `real-2026-12-05T14-36-07/results.json` (phiên điều phối đếm lại từ `rows`, khớp). 18 cửa sổ hiện, tắt tiếng, 3 proxy thử × 2 lượt, 27 lần bấm của chủ dự án; script chỉ quan sát, không gửi chuột hay phím. Lúc ghi mục này bản báo cáo còn đang được agent độc lập chấm.
+
+| Ô | A155 | A158 | B Google Chrome 158 |
+|---|---|---|---|
+| hCaptcha (trang demo của NopeCHA, sitekey cố định): bấm xong bị đưa thử thách | 3/3 | 3/3 | 3/3 |
+| Turnstile managed (`peet.ws`): bấm xong có token | 6/6 | 6/6 | 6/6 |
+
+- Turnstile: lần đầu đo được; cả ba qua sau một lần bấm. Số lượt nhỏ, không phải bằng chứng bằng nhau.
+- hCaptcha: trang không phân biệt được ba nhánh. **Đối chứng của chủ dự án (2026-12-05, một lượt, Chrome dùng hằng ngày, không proxy, không CDP): cũng "Bị thử thách".** ⇒ trang / sitekey này đưa thử thách cả cho Chrome thật trên IP nhà; kết quả không nói gì về fingerprint của profile. Chủ dự án nêu: «hcaptcha chỉ có finger tốt thì mới k có xác minh» — muốn đo điều đó cần một trang hCaptcha mà Chrome thật của chủ dự án qua không bị thử thách.
+- Một lượt A155 không chắc (khung thử thách lóe rồi có token sau khoảng 4 s). Khoảng 5 phút đầu chồng giờ với đợt đo của phiên vòng 16 trên cùng proxy (`NOTE-overlap.md`).
+- Profile thật 16 → 16 (đối chiếu id), `TEST-` còn 0.
+
+Phiên vòng 16, cùng ngày, theo lời chủ dự án nói trong phiên đó («tôi muốn có cái nhìn khác quan hơn tiếp tục test đi»): đo lại 155 so với 158 trên 11 trang đích (`out/score/round-16s/`), 0/50 cặp khác; gộp với vòng 17b là 2/102, không phát hiện khác biệt. Phiên điều phối chưa đối chiếu số này.
+
+## Vòng 18: profile tạo mới luôn giao diện sáng (2026-12-05)
+
+Số thô: `out/score/round-18/REPORT.md`, patch `round18.diff` (11 file, CHƯA commit; đụng `src/ui/actions.js` của phiên giao diện, 14 dòng). Lời chủ dự án: «luôn để sáng nếu để tối thì sẽ tuỳ chỉnh riêngt», «tạo thử 1 profile sau khi đã hoàn thiện hết đi. update hết đi sau đó tôi sẽ kiểm tra thử xem xem». Chấm độc lập (Sonnet 5.5 của phiên vòng 12): 7/11 chưa đạt → 11/11 → lượt cuối 10/11, lỗi câu chữ đã sửa. Phiên điều phối đọc báo cáo, chưa chạy lại `npm test` (phiên con báo 1301/1301 trên cây làm việc).
+
+- Code: sau khi cổng đạt và profile đã đóng, ghi `browser.theme.color_scheme` / `color_scheme2` = 1 vào `Default/Preferences` (`src/browser/adspower/appearance.js`, `setNewProfileAppearance`); chỉ cho profile tiến trình vừa tạo rỗng; dựng lại / khôi phục không gọi.
+- Đo, máy đang Dark, ẩn: 3 profile `TEST-` qua đường «Tạo profile» của dashboard, cổng 26/26, trang thấy sáng sau 2 lần mở; cổng chạy lại sau khi ghi 24/24 (profile thứ tư); profile chỉnh tối bằng tay giữ tối sau `retire` → dựng lại. Chưa đo cửa sổ hiện.
+- Dashboard 8790 đang chạy (khởi động 20:17) dùng code cũ: profile tạo từ đó chưa được đặt sáng cho tới khi khởi động lại — chờ chủ dự án.
+- Profile để chủ dự án tự kiểm: `TEST-chu-du-an-kiem-2026-12-05` (#1228), nhân 155, proxy thử 16, cổng 26/26, sáng, đang đóng, để nguyên. Không profile thật nào mất; #1225 là profile chủ dự án tự tạo qua dashboard.
+
+Chủ dự án báo 2026-12-05: #1225 «bị captcha» — «hcaptcha, lúc đăng ký tài khoản, đăng nhập mới luôn»; và «tôi đoán các nền tảng biết cách mà chúng ta sử dụng proxy trên chrome». Trang nào, proxy nào: chưa biết. Đề xuất chưa được trả lời: vòng đo "proxy lộ ra những gì" (loại IP, dấu TCP, độ trễ, rò DNS).
+
+## Vòng 19: profile mới chỉ khai một màn, 2K hoặc 4K (2026-12-05)
+
+Số thô: `out/score/round-19/REPORT.md`, patch `round19.diff` (15 file, CHƯA commit). Lời chủ dự án: «không nhất thiết phải khai đến 3 màn, có thể là 1 màn 2k hoặc 4k là được.» Chấm độc lập (Sonnet 5.5 của phiên vòng 9): 3 lượt, lượt cuối đạt. Phiên điều phối đọc báo cáo, chưa chạy lại test (phiên con: `HEAD` sạch + patch 1221 đạt / 0 trượt / 2 bỏ qua; cây làm việc 1319/1321, 2 trượt ở `src/ui/` do phiên khác đang sửa).
+
+- Đổi: profile mới khai 1 màn tại (0,0), bốc bám tỉ lệ 1 : 1 giữa 2560×1440 và 3840×2160, dpr 1 (giả định: 4K dpr 1 như màn của máy này; phương án dpr 2 "trông như 1920×1080" chưa có đối chứng Chrome thật). Bốn cỡ cũ chỉ còn để dựng lại gói cũ. Cổng đòi đúng một màn; profile ba màn tạo trước vòng này sẽ trượt nếu bị chấm lại như profile mới.
+- Đo ẩn, 4 profile `TEST-`: cổng 26/26 cả bốn; `isExtended` false, `availLeft` 0, dpr 1, `matchMedia` khớp; Chrome 158 thật headless cùng `--screen-info` cho cùng dạng.
+- **Cửa sổ hiện CHƯA ĐO, và là chỗ yếu:** `--screen-info` chỉ có tác dụng khi ẩn. Mở hiện trên máy 3 màn này, trang gần như chắc thấy `isExtended` true và cỡ màn thật (profile khai 2K sẽ thấy 3840×2160) — suy ra từ vòng 9. Tức khai một màn chỉ đúng khi chạy ẩn; ẩn = hiện của vòng 9 mất. Đợt đo đề xuất: 4 cửa sổ, khoảng 4 phút, chờ chủ dự án cho phép.
+- 18 profile không phải của vòng giữ nguyên id (#1225, #1228 không đụng); `TEST-` của vòng còn 0.
+
+**Quyết định của chủ dự án (2026-12-06):** «ngẫu nhiên đi. cái tôi cần là thông số hợp lệ còn màn hình như nào mà chẳng đọcw miễn là nó tốt tốt ngang thông tin thiết bị rồi». Giữ cả 2K và 4K, bốc ngẫu nhiên đều (`pickOf(preset.screens)` trên `EXTERNAL_SCREENS` trong `src/platform/mac-presets.js`); không đổi code. Thước đo từ đây: thông số hợp lệ và khớp thiết bị đã khai, không phải cỡ màn cụ thể.
+
+**Đối chứng hCaptcha của chủ dự án (2026-12-05):** Chrome thường ngày, IP nhà, bị thử thách trên trang demo và cả năm trang ứng viên (6/6). Trang demo không đo được fingerprint; dừng hướng đo bằng trang demo.
+
+### Vòng 19, đợt cửa sổ hiện (2026-12-05; chủ dự án: «Có, chạy»)
+
+`out/score/round-19/shown.json`, REPORT.md mục 5. 2 profile `TEST-` (2K, 4K) qua cổng ẩn 24/24, mỗi cái mở hiện 3 lần, 6/6 tắt tiếng. Chấm độc lập: đạt 4/6, số đo khớp file thô, sáu điểm câu chữ đã sửa và không chấm lại.
+
+- `isExtended` true 6/6 khi hiện (khi ẩn: false). Máy ba màn lộ ở mọi lượt hiện.
+- Profile khai 2K mở như đã lưu: trang thấy 3840×2160 (màn chính thật), vùng trống 2130 (khai 1340). Chuyển xuống màn 2560×1440 thì đúng cỡ nhưng `availTop` 2190.
+- Profile khai 4K mở như đã lưu trên màn chính: cỡ, vùng trống, `availLeft` / `availTop`, p3 đúng như khai; chỉ `isExtended` khác (profile đo khai Dock 0).
+- Gamut theo cờ đã lưu, không theo màn. Tham số đã lưu còn nguyên khi mở hiện. Cổng khi hiện 24/24 ở hai lượt như đã lưu (cổng chấp nhận `isExtended` và cỡ màn của máy khi hiện).
+- Hệ quả: khai một màn chỉ đúng khi chạy ẩn; mở hiện trên máy này thì 4K trên màn chính lệch ít nhất. Phương án chờ chủ dự án: chỉ bốc 4K; hoặc đặt cửa sổ profile 2K sang màn 2560×1440 khi mở hiện; `isExtended` chỉ hết khi máy cắm một màn (suy ra).
+- 18 profile khác giữ nguyên id, `TEST-` của vòng còn 0.

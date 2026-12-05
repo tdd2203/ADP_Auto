@@ -1,4 +1,5 @@
-// Round 9: a new desktop Mac profile declares the monitors its computer has, so hidden and shown are one machine.
+// A new desktop Mac profile declares one screen, 2560x1440 or 3840x2160 (round 19; rounds 9 to 18 declared the
+// computer's three monitors).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,8 +11,8 @@ import { screenSwitches } from './noise.js';
 import { COUNTRY_LANGUAGES, COUNTRY_LANGUAGE_LISTS } from './languages.js';
 import { screenForRebuild, settingsFromLaunch } from '../session/settings.js';
 import {
-  MAC_PRESETS, MAC_SCROLLBAR_ARG, MAC_COLOR_PROFILE_ARG, MAC_SRGB_PROFILE_ARG, MAC_API_SURFACE_ARG, macHostLayoutPreset, macScreenLaunchArgs,
-  parseMacMonitors, parseScreenInfoArg, parseScreenLayout, parseScreenPlace, macSyntheticLayout, macLayoutIsWhole, macUiLanguageArgs, MAC_UI_LANGUAGES,
+  MAC_PRESETS, MAC_SCROLLBAR_ARG, MAC_COLOR_PROFILE_ARG, MAC_SRGB_PROFILE_ARG, MAC_API_SURFACE_ARG, macHostScreenPreset, macScreenLaunchArgs,
+  parseMacMonitors, parseScreenInfoArg, parseScreenLayout, parseScreenPlace, macUiLanguageArgs, MAC_UI_LANGUAGES,
 } from '../../platform/index.js';
 
 const BUILD = '155.0.8059.40';
@@ -44,200 +45,166 @@ test('parseMacMonitors: browser coordinates, the menu bar on every screen, the D
   assert.throws(() => parseMacMonitors({ ...RAW, scrollerStyle: null }), /unreadable/);
 });
 
-test('the external screens of the Mac Studio: dpr 1, menu bar 30, only the measured 4K one P3, shares of 100', () => {
-  assert.deepEqual(studio.screens.map((s) => [`${s.width}x${s.height}`, s.share, s.p3, s.measured]), [['3840x2160', 25, true, true], ['2560x1440', 30, false, true],
-    ['1920x1080', 25, false, false], ['3440x1440', 10, false, false], ['1920x1200', 5, false, false], ['2560x1080', 5, false, false]]);
-  assert.ok(studio.screens.every((s) => s.dpr === 1 && s.menuBar === 30 && s.colorDepth === 24 && s.internal === false));
+test('new Mac Studio profiles get one of two screens, 1 : 1, both at scale 1; the other sizes are kept for rebuilds only', () => {
+  assert.deepEqual(studio.screens.map((s) => [`${s.width}x${s.height}`, s.dpr, s.share, s.p3, s.menuBar, s.colorDepth, s.measured]),
+    [['2560x1440', 1, 1, false, 30, 24, true], ['3840x2160', 1, 1, true, 30, 24, true]]);
+  assert.deepEqual(studio.past_screens.map((s) => [`${s.width}x${s.height}`, s.share]), [['1920x1080', 0], ['3440x1440', 0], ['1920x1200', 0], ['2560x1080', 0]]);
 });
 
-test('macHostLayoutPreset: sizes the host has keep its monitors; laptops, scaled monitors and no layout unchanged', () => {
-  const here = macHostLayoutPreset(studio, HOST);
-  assert.deepEqual(here.screens.map((s) => [s.width, s.share, s.places.length]), [[3840, 25, 2], [2560, 30, 1], [1920, 25, 0], [3440, 10, 0], [1920, 5, 0], [2560, 5, 0]]);
-  assert.equal(macHostLayoutPreset(laptop, HOST), laptop);
-  assert.equal(macHostLayoutPreset(studio, null), studio);
-  assert.equal(macHostLayoutPreset(studio, { ...HOST, monitors: [{ ...HOST.monitors[0], dpr: 2 }] }), studio);
-  // A forced machine narrowed to one size keeps to it.
-  assert.deepEqual(macHostLayoutPreset({ ...studio, screens: studio.screens.filter((s) => s.width === 2560) }, HOST).screens.map((s) => s.height), [1440, 1080]);
+test('macHostScreenPreset: takes menu bar, gamut and name of the monitor of that size; laptops and unread hosts unchanged', () => {
+  const here = macHostScreenPreset(studio, HOST);
+  assert.deepEqual(here.screens.map((s) => [s.width, s.share, s.p3, s.label, s.single, s.classicScrollbars]),
+    [[2560, 1, false, 'Kims QHD', true, true], [3840, 1, true, 'Panel 4K (1)', true, true]]);
+  assert.equal(macHostScreenPreset(laptop, HOST), laptop);
+  assert.equal(macHostScreenPreset(studio, null), studio);
+  assert.equal(macHostScreenPreset(studio, { ...HOST, monitors: [{ ...HOST.monitors[0], dpr: 2 }] }), studio);
+  // A computer without a monitor of that size: the table's own values, no name.
+  const only4k = macHostScreenPreset(studio, { ...HOST, monitors: [HOST.monitors[0]] });
+  assert.deepEqual(only4k.screens.map((s) => [s.width, s.p3, s.label]), [[2560, false, ''], [3840, true, 'Panel 4K (1)']]);
 });
 
-test('launch args of a size the host does not have: it takes the primary monitor place, one Dock, the window on it', () => {
-  const here = macHostLayoutPreset(studio, HOST);
-  const docks = new Set();
-  for (const screen of here.screens.filter((s) => !s.places.length)) {
-    for (let seed = 1; seed <= 60; seed++) {
+test('launch args: exactly one screen at the origin, one of its Docks, the window inside it, its gamut, scrollbars', () => {
+  const here = macHostScreenPreset(studio, HOST);
+  for (const screen of here.screens) {
+    const docks = new Set();
+    for (let seed = 1; seed <= 80; seed++) {
       const args = macScreenLaunchArgs({ ...here, screens: [screen] }, seeded(seed));
       const layout = parseScreenLayout(args);
-      assert.deepEqual(layout.map((m) => [m.x, m.y, m.width, m.height]), [[0, 0, screen.width, screen.height], [0, screen.height, 2560, 1440], [-3840, 0, 3840, 2160]]);
-      docks.add(layout[0].bottom);
-      assert.ok(layout.filter((m) => m.bottom > 0).length <= 1, args[0]);
-      const s = parseScreenInfoArg(args);
-      assert.deepEqual([s.width, s.height, s.availTop, s.availHeight, parseScreenPlace(args).availLeft], [screen.width, screen.height, 30, screen.height - 30 - layout[0].bottom, 0]);
+      assert.equal(layout.length, 1);
+      const [m] = layout;
+      assert.deepEqual([m.x, m.y, m.width, m.height, m.dpr, m.top, m.left, m.right, m.colorDepth, m.label], [0, 0, screen.width, screen.height, 1, 30, 0, 0, 24, screen.label]);
+      docks.add(m.bottom);
       const [w, h] = args[1].split('=')[1].split(',').map(Number);
       const [x, y] = args[2].split('=')[1].split(',').map(Number);
-      assert.ok(x >= 0 && x + w <= screen.width && y >= 30 && y + h <= screen.height - layout[0].bottom, args.join(' '));
-      assert.deepEqual(args.slice(3), [MAC_SRGB_PROFILE_ARG, MAC_API_SURFACE_ARG, MAC_SCROLLBAR_ARG]);
+      assert.ok(x >= 0 && x + w <= m.width && y >= m.top && y + h <= m.height - m.bottom, args.join(' '));
+      assert.deepEqual(args.slice(3), [screen.p3 ? MAC_COLOR_PROFILE_ARG : MAC_SRGB_PROFILE_ARG, MAC_API_SURFACE_ARG, MAC_SCROLLBAR_ARG]);
     }
+    assert.deepEqual([...docks].sort((a, b) => a - b), [0, 56, 70, 80]);
   }
-  assert.deepEqual([...docks].sort((a, b) => a - b), [0, 56, 70, 80]);
+  assert.ok(!macScreenLaunchArgs(macHostScreenPreset(studio, { ...HOST, classicScrollbars: false }), seeded(1)).includes(MAC_SCROLLBAR_ARG));
 });
 
-test('launch args: every monitor declared, the window inside one of the drawn size, its gamut, scrollbars', () => {
-  const here = macHostLayoutPreset(studio, HOST);
-  const used = new Set();
-  for (const screen of here.screens.filter((s) => s.places.length)) {
-    for (let seed = 1; seed <= 60; seed++) {
-      const args = macScreenLaunchArgs({ ...here, screens: [screen] }, seeded(seed));
-      assert.equal(parseScreenLayout(args).length, 3);
-      const s = parseScreenInfoArg(args);
-      assert.equal(s.width, screen.width);
-      const at = parseScreenPlace(args);
-      const m = HOST.monitors.find((x) => x.width === s.width && x.x + x.left === at.availLeft);
-      used.add(m.x + ',' + m.y);
-      assert.deepEqual([at.screens, s.availTop, s.availHeight, at.availWidth], [3, m.y + m.top, m.height - m.top - m.bottom, m.width]);
-      const [w, h] = args[1].split('=')[1].split(',').map(Number);
-      const [x, y] = args[2].split('=')[1].split(',').map(Number);
-      assert.ok(x >= m.x && x + w <= m.x + m.width && y >= m.y + m.top && y + h <= m.y + m.height - m.bottom, args.join(' '));
-      assert.deepEqual(args.slice(3), [m.p3 ? MAC_COLOR_PROFILE_ARG : MAC_SRGB_PROFILE_ARG, MAC_API_SURFACE_ARG, MAC_SCROLLBAR_ARG]);
-    }
+test('the process switches are read whole, and a rebuild carries them; a source of three screens stays three screens', () => {
+  const three = '--screen-info={0,0 3840x2160 colorDepth=24 workAreaTop=30 isInternal=0 label=\'Panel 4K (1)\'}{0,2160 2560x1440 colorDepth=24 workAreaTop=30 workAreaBottom=56 isInternal=0}{-3840,0 3840x2160 colorDepth=24 workAreaTop=30 isInternal=0}';
+  for (const first of [three, macScreenLaunchArgs(macHostScreenPreset(studio, HOST), seeded(7))[0]]) {
+    const args = [first, '--window-size=1200,900', '--window-position=100,100', MAC_SRGB_PROFILE_ARG, MAC_API_SURFACE_ARG, MAC_SCROLLBAR_ARG];
+    const switches = screenSwitches(`/x/SunBrowser --headless ${args.join(' ')} --about`);
+    assert.equal(`--screen-info=${switches.screenInfo}`, first);
+    const bundle = { source: { profile_id: 'a' }, exported_at: 'x', config: { ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', screen_resolution: 'none' },
+      fingerprint: { measured: { uaData: JSON.stringify({ platform: 'macOS' }), webgl: { renderer: studio.webgl_config.unmasked_renderer }, screen: '3840 2160 3840 2130 24 1' } },
+      settings: settingsFromLaunch({}, switches) };
+    assert.deepEqual(screenForRebuild(bundle, 'mac').launch_args, args);
   }
-  assert.deepEqual([...used].sort(), ['-3840,0', '0,0', '0,2160']);
-  const overlay = macScreenLaunchArgs(macHostLayoutPreset(studio, { ...HOST, classicScrollbars: false }), seeded(1));
-  assert.ok(!overlay.includes(MAC_SCROLLBAR_ARG));
 });
 
-test('the process switches of a layout are read whole, and a rebuild carries them', () => {
-  const own = macHostLayoutPreset(studio, HOST);
-  const args = macScreenLaunchArgs({ ...own, screens: own.screens.filter((s) => s.width === 2560 && s.height === 1440) }, seeded(7));
-  const line = `/x/SunBrowser --headless ${args.join(' ')} --about`;
-  const switches = screenSwitches(line);
-  assert.equal(`--screen-info=${switches.screenInfo}`, args[0]);
-  assert.equal(switches.blinkSettings, 'hideScrollbars=false');
-  assert.ok(switches.screenInfo.includes("label='Panel 4K (1)'") && switches.screenInfo.includes("label='Kims QHD'"));
-  const bundle = {
-    source: { profile_id: 'a' }, exported_at: 'x',
-    config: { ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', screen_resolution: 'none' },
-    fingerprint: { measured: { uaData: JSON.stringify({ platform: 'macOS' }), webgl: { renderer: studio.webgl_config.unmasked_renderer }, screen: '3840 2160 3840 2130 24 1' } },
-    // as export --measure writes them, from the source's open process
-    settings: settingsFromLaunch({}, switches),
-  };
-  const carried = screenForRebuild(bundle, 'mac').launch_args;
-  assert.deepEqual(carried, args);
+test('a rebuild of a source without stored screen args keeps its own screen size, also one new profiles no longer get', () => {
+  for (const screen of [...studio.screens, ...studio.past_screens]) {
+    const measured = { mode: 'hidden', screen: `${screen.width} ${screen.height} ${screen.width} ${screen.height - 30} 24 1`, hardwareConcurrency: 16,
+      webgl: JSON.stringify({ renderer: studio.webgl_config.unmasked_renderer }), uaData: JSON.stringify({ platform: 'macOS', platformVersion: '27.2.1' }) };
+    const { launch_args: args } = screenForRebuild({ source: { profile_id: 'a' }, exported_at: 'x', config: {}, fingerprint: { measured }, settings: null }, 'mac');
+    const s = parseScreenInfoArg(args);
+    assert.deepEqual([s.width, s.height, s.dpr], [screen.width, screen.height, 1]);
+  }
 });
 
 // ---- the gate ---------------------------------------------------------------------------------
-const here = macHostLayoutPreset(studio, HOST);
-const ARGS = macScreenLaunchArgs({ ...here, screens: here.screens.filter((s) => s.height === 1440 && s.width === 2560) }, seeded(3));
+const here = macHostScreenPreset(studio, HOST);
+const QHD = { ...here, screens: here.screens.filter((s) => s.width === 2560) };
+const ARGS = macScreenLaunchArgs(QHD, seeded(3));
 function pageOf(args) {
   const s = parseScreenInfoArg(args);
   const at = parseScreenPlace(args);
   const [w, h] = args[1].split('=')[1].split(',').map(Number);
   return { screenW: s.width, screenH: s.height, availW: at.availWidth, availH: s.availHeight, availTop: s.availTop, availLeft: at.availLeft, outerW: w, outerH: h,
-    dpr: 1, cssDprMatch: true, cssScreenMatch: true, colorDepth: 24, colorGamutP3: false, isExtended: true, scrollbar: 15 };
+    dpr: 1, cssDprMatch: true, cssScreenMatch: true, colorDepth: 24, colorGamutP3: args.includes(MAC_COLOR_PROFILE_ARG), isExtended: false, scrollbar: 15 };
 }
 function screenCheck({ args = ARGS, gate = {}, preset = studio, hostLayout = HOST, headless = true, hostDisplays } = {}) {
   const result = verifyProfile({ os: 'mac', probe: { hardwareConcurrency: 16 }, gate: { ...pageOf(args), ...gate }, preset, headless, launchArgs: args,
     screenResolution: 'none', hostLayout, hostDisplays, allowedVersions: ['155'], chromeVersion: '155', kernel: BUILD, languages: ['vi-VN'] });
   return result.checks.find((c) => c.id === 'screen');
 }
+const hostDisplays = HOST.monitors.map((m) => ({ width: m.width, height: m.height, dpr: 1 }));
 
-test('gate: a new desktop profile shows the declared layout hidden; each single deviation fails', () => {
-  const good = screenCheck();
-  assert.equal(good.ok, true, good.detail);
-  for (const bad of [{ isExtended: false }, { isExtended: undefined }, { scrollbar: 0 }, { scrollbar: undefined }, { availLeft: 12 }, { availTop: 30 }, { availH: 1330 }]) {
+test('gate: a new desktop profile of either size passes hidden as declared; each single deviation fails', () => {
+  for (const screen of here.screens) {
+    const args = macScreenLaunchArgs({ ...here, screens: [screen] }, seeded(9));
+    const good = screenCheck({ args });
+    assert.equal(good.ok, true, good.detail);
+    assert.equal(screenCheck({ args, gate: { colorGamutP3: !screen.p3 } }).ok, false);
+  }
+  for (const bad of [{ isExtended: true }, { isExtended: undefined }, { scrollbar: 0 }, { scrollbar: undefined }, { availLeft: 12 }, { availTop: 0 }, { availH: 1111 }, { dpr: 2 }]) {
     assert.equal(screenCheck({ gate: bad }).ok, false, JSON.stringify(bad));
   }
 });
 
-test('gate: a new desktop profile that declares one made-up screen, other monitors or no scrollbar switch fails', () => {
-  const single = macScreenLaunchArgs({ ...studio, screens: [studio.screens[1]] }, seeded(3));
-  assert.equal(parseScreenInfoArg(single).width, 2560);
-  const page = { ...pageOf(single), isExtended: false, scrollbar: 0 };
-  const refused = screenCheck({ args: single, gate: page });
-  assert.equal(refused.ok, false);
-  assert.match(refused.detail, /are not/);
-  // The same profile passes where no layout is asked of it (a profile made before round 9, a rebuild).
-  const old = screenCheck({ args: single, gate: page, hostLayout: null });
-  assert.equal(old.ok, true, old.detail);
+test('gate: a new desktop profile must declare one screen of the two sizes, written as this computer writes it', () => {
+  const change = (from, to) => { const out = ARGS.map((a, i) => (i === 0 ? a.replace(from, to) : a)); assert.notEqual(out[0], ARGS[0], from); return out; };
+  for (const [from, to] of [['workAreaTop=30', 'workAreaTop=25'], ['colorDepth=24', 'colorDepth=30'], ["label='Kims QHD'", "label='Other'"], [/ label='Kims QHD'/, ''],
+    ['isInternal=0', 'isInternal=1'], ['isInternal=0', 'isInternal=0 rotation=90']]) {
+    assert.equal(screenCheck({ args: change(from, to) }).ok, false, String(to));
+  }
+  const second = change(/\}$/, "}{2560,0 3840x2160 colorDepth=24 workAreaTop=30 isInternal=0}");
+  const two = screenCheck({ args: second, gate: { isExtended: true } });
+  assert.equal(two.ok, false);
+  assert.match(two.detail, /declares 2 screens/);
+  // A size new profiles no longer get, and a Dock that is not one of the screen's.
+  const past = macScreenLaunchArgs({ ...studio, screens: studio.past_screens.slice(0, 1) }, seeded(3));
+  assert.match(screenCheck({ args: past, gate: { scrollbar: 0 } }).detail, /not a screen new profiles/);
+  const dock = ARGS.map((a, i) => (i === 0 ? a.replace(/ workAreaBottom=\d+/, '').replace('workAreaTop=30', 'workAreaTop=30 workAreaBottom=200') : a));
+  assert.match(screenCheck({ args: dock }).detail, /Dock of 200/);
   assert.equal(screenCheck({ args: ARGS.filter((a) => a !== MAC_SCROLLBAR_ARG), gate: { scrollbar: 0 } }).ok, false);
-  assert.equal(screenCheck({ hostLayout: { ...HOST, monitors: HOST.monitors.slice(0, 2) } }).ok, false);
-  // A stored layout is held to the page even where no layout is asked.
-  assert.equal(screenCheck({ hostLayout: null, gate: { isExtended: false } }).ok, false);
 });
 
-test('gate: a size the host does not have passes hidden as declared, and shown with only the screen differing', () => {
-  const args = macScreenLaunchArgs({ ...here, screens: here.screens.filter((s) => s.width === 3440) }, seeded(5));
-  const hidden = screenCheck({ args });
-  assert.equal(hidden.ok, true, hidden.detail);
-  const hostDisplays = HOST.monitors.map((m) => ({ width: m.width, height: m.height, dpr: 1 }));
-  const seen = { screenW: 3840, screenH: 2160, availW: 3840, availH: 2130 };
-  assert.equal(screenCheck({ args, headless: false, hostDisplays, gate: seen }).ok, true);
-  assert.equal(screenCheck({ args, headless: false, hostDisplays, gate: { ...seen, isExtended: false } }).ok, false);
-  assert.equal(screenCheck({ args, headless: false, hostDisplays, gate: { ...seen, scrollbar: 0 } }).ok, false);
-  // One made-up screen alone, or other monitors than the computer's beside it, is refused.
-  assert.equal(screenCheck({ args, hostLayout: { ...HOST, monitors: HOST.monitors.slice(0, 2) } }).ok, false);
+test('gate: a profile made before (three screens) or rebuilt is held to what it stores, not to the new rule', () => {
+  const three = ["--screen-info={0,0 3840x2160 colorDepth=24 workAreaTop=30 isInternal=0}{0,2160 2560x1440 colorDepth=24 workAreaTop=30 isInternal=0}", '--window-size=1200,900', '--window-position=100,100', MAC_COLOR_PROFILE_ARG, MAC_SCROLLBAR_ARG];
+  const page = { isExtended: true, colorGamutP3: true };
+  assert.equal(screenCheck({ args: three, hostLayout: null, gate: page }).ok, true);
+  assert.equal(screenCheck({ args: three, hostLayout: null, gate: { ...page, isExtended: false } }).ok, false);
+  assert.equal(screenCheck({ args: three, gate: page }).ok, false);
 });
 
-test('gate: shown, the declared screen and scrollbars must be what the page shows; the Dock may have moved', () => {
-  const hostDisplays = HOST.monitors.map((m) => ({ width: m.width, height: m.height, dpr: 1 }));
-  const shown = (gate) => screenCheck({ headless: false, hostDisplays, gate });
-  assert.equal(shown({ availH: 1384, availTop: 2190 }).ok, true);
-  assert.equal(shown({ isExtended: false }).ok, false);
-  assert.equal(shown({ screenW: 3840, screenH: 2160 }).ok, false);
+test('gate: shown on a computer with several monitors, isExtended and the screen differ and that is reported, not failed', () => {
+  const seen = { screenW: 3840, screenH: 2160, availW: 3840, availH: 2130, isExtended: true };
+  const shown = screenCheck({ headless: false, hostDisplays, gate: { ...seen, colorGamutP3: false } });
+  assert.equal(shown.ok, true, shown.detail);
+  assert.match(shown.detail, /shown on 3 monitors/);
+  // isExtended must then be true: neither false nor unread passes.
+  for (const isExtended of [false, undefined]) assert.equal(screenCheck({ headless: false, hostDisplays, gate: { ...seen, isExtended } }).ok, false, String(isExtended));
+  // Not forgiven: scrollbars, and a screen the computer does not have.
+  assert.equal(screenCheck({ headless: false, hostDisplays, gate: { ...seen, scrollbar: 0 } }).ok, false);
+  assert.equal(screenCheck({ headless: false, hostDisplays, gate: { ...seen, screenW: 1234 } }).ok, false);
+  // With one monitor a shown window must be the declared screen.
+  assert.equal(screenCheck({ headless: false, hostDisplays: [hostDisplays[1]], gate: { isExtended: true } }).ok, false);
 });
 
-test('gate: every field of a declared monitor is held to the computer, not only its place and size', () => {
-  const change = (from, to, args = ARGS) => { const out = args.map((a, i) => (i === 0 ? a.replace(from, to) : a)); assert.notEqual(out[0], args[0], from); return out; };
-  // The window is on the QHD monitor; each change is on a monitor it is not on, or on a value the page of the same args agrees with.
-  for (const [from, to] of [['workAreaTop=30', 'workAreaTop=25'], ['colorDepth=24', 'colorDepth=30'], ["label='Panel 4K (1)'", "label='Other'"], ['workAreaBottom=56', 'workAreaBottom=200']]) {
-    const args = change(from, to);
-    const result = screenCheck({ args });
-    assert.equal(result.ok, false, `${from} -> ${to}: ${result.detail}`);
-    assert.match(result.detail, /are not/);
+test('gate: monitors that cannot be compared (scale 2) do not switch the one-screen rule off', () => {
+  const retina = { classicScrollbars: true, monitors: [{ ...HOST.monitors[0], dpr: 2 }] };
+  const table = macScreenLaunchArgs({ ...studio, screens: [studio.screens[0]] }, seeded(3));
+  const page = { isExtended: false, scrollbar: 0, colorGamutP3: false };
+  const one = screenCheck({ args: table, gate: page, hostLayout: retina });
+  assert.equal(one.ok, true, one.detail);
+  assert.match(one.detail, /cannot be compared/);
+  const three = ["--screen-info={0,0 2560x1440 colorDepth=24 workAreaTop=30 isInternal=0}{2560,0 3840x2160 colorDepth=24 workAreaTop=30 isInternal=0}", '--window-size=1200,900', '--window-position=100,100', MAC_SRGB_PROFILE_ARG];
+  assert.match(screenCheck({ args: three, gate: { isExtended: true, colorGamutP3: false }, hostLayout: retina }).detail, /declares 2 screens/);
+  assert.equal(screenCheck({ args: three, gate: { isExtended: true, colorGamutP3: false }, hostLayout: retina }).ok, false);
+  const past = macScreenLaunchArgs({ ...studio, screens: studio.past_screens.slice(0, 1) }, seeded(3));
+  assert.equal(screenCheck({ args: past, gate: page, hostLayout: retina }).ok, false);
+  for (const bad of [{ isExtended: true }, { isExtended: undefined }, { availLeft: 500 }, { availH: 1000 }, { availW: 2000 }, { availTop: 55 }]) {
+    assert.equal(screenCheck({ args: table, gate: { ...page, ...bad }, hostLayout: retina }).ok, false, JSON.stringify(bad));
+    assert.equal(screenCheck({ args: table, gate: { ...page, ...bad }, hostLayout: { classicScrollbars: true, monitors: [] } }).ok, false, JSON.stringify(bad));
   }
-  // Tokens the creation never writes, on a monitor the window is not on: a built-in panel, the same monitor at scale 2, a rotation.
-  for (const [from, to] of [["isInternal=0 label='Panel 4K (1)'", "isInternal=1 label='Panel 4K (1)'"], ["isInternal=0 label='Panel 4K (1)'", "isInternal=0 rotation=90 label='Panel 4K (1)'"],
-    ['{0,0 3840x2160 colorDepth=24 workAreaTop=30', '{0,0 7680x4320 devicePixelRatio=2 colorDepth=24 workAreaTop=60']]) {
-    assert.equal(screenCheck({ args: change(from, to) }).ok, false, to);
-  }
-  const wide = macScreenLaunchArgs({ ...here, screens: here.screens.filter((s) => s.width === 3440) }, seeded(5));
-  assert.equal(screenCheck({ args: wide }).ok, true);
-  for (const [from, to] of [['workAreaTop=30', 'workAreaTop=25'], ["label='Kims QHD'", "label='Other'"]]) assert.equal(screenCheck({ args: change(from, to, wide) }).ok, false, from);
+  const change = (from, to) => table.map((a, i) => (i === 0 ? a.replace(from, to) : a));
+  const dock = change(/(workAreaTop=\d+)( workAreaBottom=\d+)?/, '$1 workAreaBottom=200');
+  assert.match(screenCheck({ args: dock, gate: { ...page, availH: 1440 - 30 - 200 }, hostLayout: retina }).detail, /Dock of 200/);
+  const doubled = change('2560x1440 devicePixelRatio=1', '5120x2880 devicePixelRatio=2');
+  assert.notEqual(doubled[0], table[0]);
+  assert.equal(screenCheck({ args: doubled, gate: { ...page, dpr: 2 }, hostLayout: retina }).ok, false);
 });
 
 test('gate: a computer whose monitors could not be read confirms nothing on a desktop Mac', () => {
-  const single = macScreenLaunchArgs({ ...studio, screens: [studio.screens[1]] }, seeded(3));
-  const page = { ...pageOf(single), isExtended: false, scrollbar: 0 };
-  const result = screenCheck({ args: single, gate: page, hostLayout: { unreadable: 'osascript timed out' } });
+  const result = screenCheck({ hostLayout: { unreadable: 'osascript timed out' } });
   assert.equal(result.ok, false);
   assert.match(result.detail, /could not be read/);
-  assert.equal(screenCheck({ args: ARGS, hostLayout: { unreadable: 'x' } }).ok, false);
-});
-
-test('a made-up primary screen never leaves the other monitors lying on each other or joined to none', () => {
-  const mon = (x, y, width, height) => ({ x, y, width, height, dpr: 1, colorDepth: 24, p3: false, label: '', top: 30, bottom: 0, left: 0, right: 0 });
-  const primary = mon(0, 0, 3840, 2160);
-  const others = [
-    [mon(2200, 2160, 2560, 1440)], // below, far right
-    [mon(3840, 1200, 1920, 1080)], // right, low down
-    [mon(-600, 2160, 2560, 1440), mon(-3840, 0, 3840, 2160)], // below and left: a shorter primary would put them on each other
-    [mon(3840, 0, 1920, 1080), mon(5760, 0, 1920, 1080)], // a chain to the right
-    [mon(-3840, 0, 3840, 2160), mon(-6400, 0, 2560, 1440)], // a chain to the left
-    [mon(0, -1440, 2560, 1440)], // above
-    [mon(0, 2160, 2560, 1440), mon(-3840, 0, 3840, 2160)], // the computer of round 9
-  ];
-  for (const rest of others) {
-    assert.ok(macLayoutIsWhole([primary, ...rest]), JSON.stringify(rest));
-    const monitors = [primary, ...rest];
-    for (const s of studio.screens.filter((x) => !monitors.some((m) => m.width === x.width && m.height === x.height))) {
-      const layout = macSyntheticLayout(s, 56, monitors);
-      assert.ok(macLayoutIsWhole(layout), `${s.width}x${s.height} ${JSON.stringify(layout.map((m) => [m.x, m.y, m.width, m.height]))}`);
-      assert.deepEqual(layout.map((m) => `${m.width}x${m.height}`), [`${s.width}x${s.height}`, ...rest.map((m) => `${m.width}x${m.height}`)]);
-      const args = macScreenLaunchArgs({ ...here, screens: [{ ...s, places: [], layout: monitors, classicScrollbars: true }] }, seeded(11));
-      assert.equal(screenCheck({ args, gate: { colorGamutP3: s.p3 }, hostLayout: { monitors, classicScrollbars: true } }).ok, true, args[0]);
-    }
-  }
-  assert.equal(macLayoutIsWhole([primary, mon(100, 100, 800, 600)]), false);
-  assert.equal(macLayoutIsWhole([primary, mon(5000, 0, 800, 600)]), false);
 });
 
 // ---- the UI language: hidden speaks like shown --------------------------------------------------
@@ -302,9 +269,10 @@ async function created(extra) {
   }
 }
 
-test('createProfile: a desktop Mac stores its own monitors; without a reader it stores a screen of the table', { skip: process.platform !== 'darwin' && 'host OS is not a Mac' }, async () => {
+test('createProfile: a desktop Mac stores one screen, whatever the computer has; without a reader a screen of the table', { skip: process.platform !== 'darwin' && 'host OS is not a Mac' }, async () => {
   const own = await created({ hostMonitors: () => HOST });
-  assert.equal(parseScreenLayout(own.launch_args).length, 3);
+  assert.equal(parseScreenLayout(own.launch_args).length, 1);
+  assert.ok(['2560x1440', '3840x2160'].includes(((s) => `${s.width}x${s.height}`)(parseScreenInfoArg(own.launch_args))));
   assert.ok(own.launch_args.includes(MAC_SCROLLBAR_ARG));
   assert.deepEqual(own.launch_args.slice(-2), macUiLanguageArgs(own.languages[0]));
   const table = await created({});

@@ -26,5 +26,5 @@ export const hostMonitors = impl.hostMonitors;
 
 export { detectHostOs, assertHostOs, HOST_OS_LABEL, HOST_TRAITS } from './host.js';
 export { describeScreen, screenInfoArg, parseScreenInfoArg, parseScreenLayout, parseScreenPlace, parseMacDisplays, parseMacMonitors } from './host-screen.js';
-export { MAC_PRESETS, MAC_CHIP_CAPS, MAC_API_SURFACE_ARG, MAC_SRGB_PROFILE_ARG, MAC_COLOR_PROFILE_ARG, MAC_SCROLLBAR_ARG, macHostLayoutPreset, macSyntheticLayout, macLayoutIsWhole, macLayoutMismatch, macScreenInfoSwitch, MAC_UI_LANGUAGES, macUiLanguageArgs, macUiExpectation, MAC_BUILD_WEIGHTS, macPresetsForChip, macFormOf, macScreenLaunchArgs, macClientHints, macUserAgent } from './mac-presets.js';
+export { MAC_PRESETS, MAC_CHIP_CAPS, MAC_API_SURFACE_ARG, MAC_SRGB_PROFILE_ARG, MAC_COLOR_PROFILE_ARG, MAC_SCROLLBAR_ARG, macHostScreenPreset, macScreenMismatch, macScreenInfoSwitch, MAC_UI_LANGUAGES, macUiLanguageArgs, macUiExpectation, MAC_BUILD_WEIGHTS, macPresetsForChip, macFormOf, macScreenLaunchArgs, macClientHints, macUserAgent } from './mac-presets.js';
 export { GATE_RULES, versionNumber } from './gate-rules.js';
