@@ -489,3 +489,88 @@ Số thô: `out/score/round-19/REPORT.md`, patch `round19.diff` (15 file, CHƯA 
 - Gamut theo cờ đã lưu, không theo màn. Tham số đã lưu còn nguyên khi mở hiện. Cổng khi hiện 24/24 ở hai lượt như đã lưu (cổng chấp nhận `isExtended` và cỡ màn của máy khi hiện).
 - Hệ quả: khai một màn chỉ đúng khi chạy ẩn; mở hiện trên máy này thì 4K trên màn chính lệch ít nhất. Phương án chờ chủ dự án: chỉ bốc 4K; hoặc đặt cửa sổ profile 2K sang màn 2560×1440 khi mở hiện; `isExtended` chỉ hết khi máy cắm một màn (suy ra).
 - 18 profile khác giữ nguyên id, `TEST-` của vòng còn 0.
+
+## Vòng 20: tắt nhiễu canvas / ảnh WebGL trên Mac, và chống trùng thiết bị (2026-12-06)
+
+Chủ dự án yêu cầu kiểm kỹ hai dòng của bảng đối chiếu với bộ gốc "AdsPower脚本". Số thô: `out/score/round-20/raw.json`, `REPORT.md` (agent Sonnet 5.5 đo; phiên điều phối đọc lại `raw.json`). Không sửa code. 5 profile `TEST-`, ẩn, lần lượt, preset `mac_studio_m4_max_16c`, nhân 155.0.8059.40; profile không phải của vòng: 18 trước, 18 sau; `TEST-` của vòng còn 0.
+
+| | Bật nhiễu (2 profile) | Tắt canvas, ảnh WebGL, clientRects (3 profile) |
+|---|---|---|
+| Hash canvas / ảnh WebGL | khác nhau, khác hash khi tắt | 3/3 cùng một cặp hash (của máy) |
+| `diff1b` / `sameUrl` / `decodedDiff` | 0 / true / 24 và 22 | 0 / true / 0 |
+| Số nhiễu `canvas_id`, `webgl_image_id` | có | không có |
+| `audio_id`, giá trị audio | có, 5/5 khác nhau | có, khác nhau |
+| Cổng `ads:batch --noise-mode clean` (`noise: false`) | – | 3/3 đạt 22/22 |
+| Cổng dashboard (`noise: true`, `src/ui/new-profile-gate.js:48`) | 2/2 đạt 26/26 | 3/3 trượt 23/26: `noiseOff(canvas_id)`, `noiseOff(webgl_image_id)`, `noCanvasSeed` |
+
+- Hash clientRects giống nhau ở cả 5 profile, bật hay tắt.
+- Đối chiếu bộ gốc: script gốc mặc định `--noise-mode batch` (bật), `clean` cho lô ≤ 10; dự án cùng mặc định và có `clean` trên macOS. Khác: clientRects (gốc bật 1/3 ở `batch`, dự án bật tất cả); dashboard không tạo được profile tắt nhiễu (cổng loại).
+- Chống trùng: gốc so hash canvas (chỉ `batch`) và giá trị audio, nạp lại từ báo cáo cũ. Dự án trên Mac so hash canvas + `canvas_id` (bỏ qua khi tắt nhiễu) và giá trị audio + `audio_id`; `ads:batch` nạp lại từ báo cáo (`seenFromReport`), dashboard so với các profile đã qua cổng còn tồn tại (`seenIdentities`). Trên Windows chỉ so số nhiễu vì hash canvas dao động.
+- Giới hạn: mẫu nhỏ, một preset, một nhân, chỉ ẩn; không đối chứng Chrome thật. `--mute-audio`: bảng tham số đọc lại của vòng này không liệt kê cờ đó; vòng 20b đọc dòng lệnh tiến trình thật, có ở 5/5.
+
+### Vòng 20b: đo lại bằng đúng phép đo của bộ gốc, nhiều chip (2026-12-06)
+
+Chủ dự án đưa ảnh chụp báo cáo của bộ gốc (`adspower-20261201-1545.adspower-report.json`, 5 cửa sổ, 5 chip, 5 hash canvas khác nhau) và hỏi vì sao bên họ khác nhau. File báo cáo đó không có trên máy này, nên chế độ nhiễu của lần chạy ấy không đọc được (trường `noiseMode` ở đầu file); mặc định của bộ gốc là `batch` (`config.example.json`, README.en dòng 100). Số thô: `out/score/round-20/like-for-like.json`, `REPORT.md` mục "Round 20b" (agent Sonnet 5.5 đo; phiên điều phối đọc lại JSON). Phép đo: đoạn canvas và audio của `CDP_PROBE_EXPR` trong script gốc, giữ nguyên; hash = SHA-256 của `toDataURL()`, 16 ký tự đầu. 5 profile `TEST-`, ẩn, lần lượt, nhân 155.0.8059.40; profile khác: 18 trước, 18 sau; `TEST-` của vòng còn 0.
+
+| Profile | Chip trang thấy / macOS | Nhiễu | SHA-256 canvas (phép đo gốc) | Audio (phép đo gốc) |
+|---|---|---|---|---|
+| ON-A | Apple M4 Max / 27.2.1 | bật | `ae01f45bfdd6fb9c` | 172.6293950974 |
+| ON-B | Apple M4 Pro / 15.5.0 | bật | `1a59618eca67d082` | 172.7832635082 |
+| OFF-A | Apple M4 Max / 27.2.1 | tắt | `f438be281143d1ee` | 172.8437334065 |
+| OFF-B | Apple M4 Pro / 26.2.0 | tắt | `f438be281143d1ee` | 172.9093378956 |
+| OFF-C | Apple M3 / 26.0.1 | tắt | `f438be281143d1ee` | 173.0447914691 |
+
+- Tắt nhiễu: 3/3 cùng một SHA-256 dù ba chip và ba bản macOS khác nhau; chip khai không tự làm đổi hash canvas. Bật nhiễu: 2/2 khác nhau và khác hash khi tắt. Vậy 5 hash khác nhau trong ảnh của bộ gốc khớp với chế độ bật nhiễu.
+- `diff1b` 0 và `sameUrl` true ở 5/5; audio hai lần đọc bằng nhau ở 5/5, 5 giá trị khác nhau; giá trị audio của probe dự án bằng của phép đo gốc ở 5/5 (cùng công thức). Hash canvas của dự án (hình 280×60, hàm băm riêng) không so được giá trị với SHA-256 của bộ gốc, chỉ so được trùng / khác.
+- Cổng: preset M4 Pro và M3 trượt đúng một mục `hostGpu` (chip khai khác chip máy M4 Max), không thử lại; preset Mac Studio đạt 26/26 (bật) và 22/22 (tắt).
+- Giới hạn: 5 profile, một lần chạy, chỉ ẩn, một nhân, một máy; không đối chứng Chrome thật; ở nhóm bật nhiễu hai profile khác cả chip lẫn số nhiễu nên không tách được hai yếu tố; chưa chạy chip M3 Pro và M4 10 nhân có trong ảnh.
+
+### Đối chiếu với bộ gốc "AdsPower脚本", bản soát lại (2026-12-06)
+
+Bảng đối chiếu đầu tiên của phiên điều phối (cùng ngày, chỉ trong chat) lập từ bản hướng dẫn mà chưa đọc script và README, sai ít nhất hai dòng (nhiễu canvas ghi "khác", bộ máy ghi "giống"). Chủ dự án yêu cầu soát lại. Bản soát: `out/score/round-20/doi-chieu-bo-goc.md` (agent Sonnet 5.5 đọc hết bản hướng dẫn G, script S, README R và code dự án, 81 dòng kèm số dòng nguồn; phiên điều phối kiểm lại với S các dòng: cổng `mem !== 8`, bản macOS của từng chip, `maxRetries` 10, `ua_auto`). Chỉ đọc, không đo.
+
+- Kết luận theo dòng: giống 24, khác 20, dự án chặt hơn 15, bộ gốc không có 14, giống S khác G 4, giống G khác S 2, dự án thiếu 2.
+- Khác về thông số trang web thấy: macOS (dự án 27.x; S 14/15/26), chip (dự án chỉ chip của máy; S 14 mẫu), `device_memory` (dự án 32; S 8 và cổng S đòi đúng 8), clientRects (dự án mọi profile; S 1/3), màn khi ẩn (dự án một màn ngoài 2K/4K), ngôn ngữ (dự án danh sách tường minh; S mặc định theo IP), UA (dự án ghim bản đầy đủ của nhân; S `random_ua`), `x86` (dự án ghi client hints; S xóa rồi tạo lại).
+- Giống S, khác G: nhiễu canvas và ảnh WebGL (bật). Giống G, khác S: danh sách ngôn ngữ VN, kiểm `decodedDiff` khi tắt nhiễu.
+- Dự án thiếu: chống hai profile kề nhau cùng máy (vô tác dụng khi chỉ một preset); dashboard không tự tạo lại sau khi xóa profile trượt cổng. Quy tắc giãn 10 giây của G: cả S lẫn dự án không có code.
+- Bộ gốc tự mâu thuẫn 11 chỗ (mục 4 của file), ví dụ G lấy `canvas 0` làm mẫu còn S mặc định bật; G khuyên ngôn ngữ theo IP nhưng tự ghi AdsPower chèn `fr-FR`.
+
+## Vòng 21: canvas khi tắt nhiễu so với Chrome thật (2026-12-06)
+
+Agent Sonnet 5.5 đo (`node out/score/round-21/measure.mjs`), phiên điều phối đọc lại `raw.json`. Chỉ chạy ẩn, tắt tiếng. Số thô: `out/score/round-21/`.
+
+| Trình duyệt | Bản | Canvas phép thử bộ gốc | Canvas của dự án | Ảnh WebGL |
+|---|---|---|---|---|
+| `TEST-` tắt nhiễu, nhân 155, ×3 | 155.0.8059.40 | `f438be281143d1ee` 3/3 | `1a05235648416` 3/3 | `1d2e3e74ecb197 / fd1d29857ac79` |
+| `TEST-` bật nhiễu, nhân 155 | 155.0.8059.40 | `f67a617ebfe12537` | `37f25253b99b9` | `152a34441f310a / 154bb1b21832d` |
+| `TEST-` tắt nhiễu, nhân 158 (không preset, WebGL khai Intel HD 615) | 158.0.8127.37 | `f438be281143d1ee` | `17f24bf73f5c5d` | `1d2e3e74ecb197 / fd1d29857ac79` |
+| Chrome 158 đã cài, không cửa sổ, 4 lần (2 mặc định, 2 `--use-angle=metal`) | 158 | `f438be281143d1ee` 4/4 | `17f24bf73f5c5d` 4/4 | `1d2e3e74ecb197 / fd1d29857ac79` |
+
+- Chrome thật không cửa sổ dùng `ANGLE Metal Renderer: Apple M4 Max`, không phải SwiftShader; dpr 1 ở mọi dòng.
+- Nhân 158 tắt nhiễu = Chrome 158 thật ở cả ba hash.
+- Nhân 155 tắt nhiễu = Chrome 158 thật ở canvas phép thử bộ gốc và ảnh WebGL; khác ở canvas của dự án (hình 280×60). Nhân 158 của AdsPower ra đúng hash của Chrome 158 thật ở hình này, nên khác biệt đi theo bản Chrome; chưa chứng minh vì thiếu Chrome 155 thật.
+- Bật nhiễu khác Chrome 158 thật 15/8000 điểm ảnh, lệch kênh tối đa 1, ở mép trái chữ (x 2–6, y 5–14).
+- CHƯA ĐO: Chrome 155 thật (bản Chrome for Testing 155 của vòng 12 không còn trên máy, tải lại cần chủ dự án cho phép); Chrome thật có cửa sổ; máy khác.
+- Profile không phải của agent 18 → 18; 5 profile `TEST-r21-…` đã xóa, còn 0.
+
+## Vòng 22: trang web có tự phát hiện được nhiễu không (2026-12-06)
+
+Agent Sonnet 5.5 đo (`node out/score/round-22/measure.mjs`), phiên điều phối đọc lại `raw.json`. 3 profile `TEST-` bật nhiễu (N1–N3), 1 tắt nhiễu canvas / ảnh WebGL / khung chữ (F), Chrome 158 thật không cửa sổ (R). Nhân 155, preset `mac_studio_m4_max_16c`, ẩn, tắt tiếng.
+
+| Phép thử | Bật nhiễu | Tắt nhiễu | Chrome 158 thật | Tự phát hiện được |
+|---|---|---|---|---|
+| Tô màu trơn rồi đọc lại (27 trường hợp) | 0 điểm lệch | 0 | 0 | không |
+| Bốn đường đọc, hình nền đặc | giống nhau | giống nhau | giống nhau | không |
+| Bốn đường đọc, hình nền trong suốt + chữ bán trong suốt | `getImageData` lệch PNG 13 / 10 / 9 điểm, lệch kênh tối đa 5, x 2–6, y 5–15 | 0 điểm | 9 điểm, lệch tối đa 1 | **có**, với ngưỡng lệch ≥ 2 |
+| Vẽ 5 lần + tải lại trang | giống nhau | giống nhau | giống nhau | không |
+| Trang chính / OffscreenCanvas / Worker / iframe | giống nhau | giống nhau | giống nhau | không |
+| `putImageData` rồi đọc lại (1024 điểm đặc) | 0 kênh đổi | 0 | 0 | không |
+| 13 hàm còn là hàm gốc; descriptor, `name`, `length` | như R | như R | chuẩn | không |
+| WebGL xóa màu trơn; vẽ cảnh hai lần | đúng màu; hai lần giống nhau | như R | chuẩn | không |
+| Audio hai lần; im lặng | giống nhau; 0 mẫu khác 0 | giống nhau | giống nhau | không |
+| Khung chữ (div 100,5 px) | đúng số đã đặt, lệch 0 so với F và R | như R | chuẩn | không |
+
+- Nhiễu khung chữ không hiện ra ở phép thử nào (N = F = R, lệch 0).
+- F vẫn bật nhiễu audio.
+- CHƯA ĐO: WebGL `readPixels` so với `toDataURL`; WebGL2; WebGL trong worker; AnalyserNode; dò qua stack lỗi / thời gian; Chrome 155 thật; có cửa sổ; preset / hệ điều hành khác; hơn 3 số nhiễu; hình khác ngoài hai hình đã vẽ.
+- Profile không phải của agent 18 → 18; 4 profile `TEST-r22-…` đã xóa, còn 0.
