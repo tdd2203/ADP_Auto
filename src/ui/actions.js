@@ -1611,7 +1611,9 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
       if (kept === null) applied?.delete(key); // gone: nothing of it is listed under Thông số
       // What lost the points, as the score names it (labels only: no seed, no measured value), so the page can say why.
       const lost = (score?.groups ?? []).filter((g) => g.state === 'fail').map((g) => g.label);
-      ctx.info?.(key, { score: score?.score ?? null, lost, ...(kept === null ? { no: '', why: 'Đã xóa, thử lại', retry: true } : { why: 'Không đạt, đã khóa', retry: false }) });
+      // The enforced checks' own words (seeds already taken out by the gate): what the page measured, for the owner to read.
+      const failDetail = gate.fails.slice(0, 6).map((f) => String(f).slice(0, 200));
+      ctx.info?.(key, { score: score?.score ?? null, lost, failDetail, ...(kept === null ? { no: '', why: 'Đã xóa, thử lại', retry: true } : { why: 'Không đạt, đã khóa', retry: false }) });
       if (kept === null) {
         recent.delete(id);
         delete state.gate[id];

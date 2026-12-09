@@ -4476,7 +4476,7 @@ function rsStepper(r, active) {
   }).join('');
   // Failed the check: which groups lost points, said here (the one-profile table is hidden, and its tooltip was the only place).
   const lost = r.status === 'gate-failed' && info.lost?.length // final for this row: shown at once, while the run still tidies up
-    ? `<p class="rs-lost" role="status"><b>Không đạt kiểm tra</b>${info.lost.map((l) => `<span>${esc(l)}</span>`).join('')}</p>` : '';
+    ? `<p class="rs-lost" role="status"><b>Không đạt kiểm tra</b>${info.lost.map((l) => `<span>${esc(l)}</span>`).join('')}</p>${info.failDetail?.length ? `<p class="rs-lost-d" translate="no">${esc(info.failDetail.join(' · '))}</p>` : ''}` : '';
   return `<section class="rs-now" aria-label="${active ? 'Đang làm' : 'Các bước'}"><div class="rs-now-h"><h3>${active ? 'Đang làm' : 'Các bước'}</h3><span class="rs-now-n" title="${esc(rsName(r))}">${esc(rsName(r))}</span></div><ol class="rs-steps${flow ? ` n${flow.length}` : ''}">${steps}</ol>${lost}</section>`;
 }
 /** The % of the run, its bar and its time. */

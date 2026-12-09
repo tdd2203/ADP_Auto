@@ -1200,6 +1200,7 @@ col.h-c-when { width: 15%; } col.h-c-result { width: 32%; } col.h-c-dur { width:
 .rs-steps .fail .dot { background: var(--bad); border-color: var(--bad); color: var(--bg); }
 .rs-lost { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 6px; margin: 12px 0 0; font-size: 12px; color: var(--text-2); }
 .rs-lost b { color: var(--bad); font-weight: 600; }
+.rs-lost-d { margin: 4px 0 0; text-align: center; font: 11px/1.4 ui-monospace, Menlo, Consolas, monospace; color: var(--text-3); overflow-wrap: anywhere; user-select: text; }
 .rs-lost span + span::before { content: '· '; color: var(--text-3); }
 .rs-steps .lbl { font-weight: 500; } .rs-steps .todo .lbl { color: var(--text-3); } .rs-steps .now .lbl { color: var(--link); }
 .rs-steps .got { min-height: 18px; font-size: var(--fs-1); color: var(--text-3); font-variant-numeric: tabular-nums; }
