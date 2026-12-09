@@ -1198,6 +1198,9 @@ col.h-c-when { width: 15%; } col.h-c-result { width: 32%; } col.h-c-dur { width:
 .rs-steps .now .dot .spin { width: 12px; height: 12px; }
 .rs-steps .warn .dot { background: var(--warn); border-color: var(--warn); color: var(--bg); }
 .rs-steps .fail .dot { background: var(--bad); border-color: var(--bad); color: var(--bg); }
+.rs-lost { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 6px; margin: 12px 0 0; font-size: 12px; color: var(--text-2); }
+.rs-lost b { color: var(--bad); font-weight: 600; }
+.rs-lost span + span::before { content: '· '; color: var(--text-3); }
 .rs-steps .lbl { font-weight: 500; } .rs-steps .todo .lbl { color: var(--text-3); } .rs-steps .now .lbl { color: var(--link); }
 .rs-steps .got { min-height: 18px; font-size: var(--fs-1); color: var(--text-3); font-variant-numeric: tabular-nums; }
 .rs-t td.rs-act { text-align: right; overflow: visible; }
@@ -4012,7 +4015,7 @@ dialog#dlg.dialog.q2-create:not([data-src="quick"]) .cr-form > .mc:has(#q2-email
   /* menus open at once, as on macOS; the rest fade (no transform: the page reads their size to keep room under them) */
   .gp-pop, .rmk-ed, .menu:not([hidden]), .filter-more.open { animation: dx-fade var(--m-fast) var(--m-out); }
   .job:not([hidden]) { animation: dx-fade var(--m-base) var(--m-out); }
-  .toast, .bulk:not([hidden]) { animation: m-rise var(--m-base) var(--m-out); }
+  .toast, .bulk:not([hidden]) { animation: m-rise var(--m-fast) var(--m-ease); }
 }
 
 /* ================= sheets and alerts ================= */
@@ -4809,7 +4812,7 @@ dialog#dlg.dialog.q2-create[data-px-at="row"]:has(.q2-blk[data-mode="each"]):not
   --m-in: cubic-bezier(0.4, 0, 1, 1); /* leaving */
   --m-spring: cubic-bezier(0.32, 0.72, 0, 1); /* macOS sheet and switch knob */
 }
-@keyframes m-rise { from { opacity: 0; translate: 0 8px; } to { opacity: 1; translate: 0 0; } }
+@keyframes m-rise { from { opacity: 0; } to { opacity: 1; } } /* toasts and the bulk bar fade in, no slide (owner 2026-12-10, «hai hiệu ứng cũ») */
 @media (prefers-reduced-motion: no-preference) {
   .seg[data-ind-move]::before, .q2-tabs[data-ind-move]::before { transition: transform var(--m-base) var(--m-spring), width var(--m-base) var(--m-spring), height var(--m-base) var(--m-spring); }
   .side-item, .btn, .icon-btn { transition-timing-function: var(--m-ease); }
@@ -4960,3 +4963,9 @@ html body dialog#dlg.dialog.q2-create[data-src="quick"] #q2-px:has(.pp-t) .pp-in
 .sys-in.sys-nopen { margin-right: -8px; }
 :is(.dialog.q2-set, [data-screen="settings"]):not(#mac-settings) .sys-in.sys-nopen > .input,
 .sys-in.sys-nopen > .input { padding-right: 8px; }
+
+/* Flag emoji: one size everywhere (2026-12-10, «các thao tác vẫn còn lag»). Measured in WKWebView: the first draw of a flag
+   at a size it was not drawn at before blocks the page 160–750 ms (Cài đặt › Proxy drew them at 13 px, the table at 15 px:
+   opening Cài đặt took ~850 ms, with flags at the table's size ~15 ms). Font features count too: tabular-nums on the flag cost
+   another ~340 ms. Every flag drawn the same way reuses what is already drawn. */
+.cc-flag:not(.txt), :is(.dialog, [data-screen]) .cc-flag:not(.txt), :is(.dialog.q2-set, [data-screen="settings"]):not(#mac-settings) .q2-way .cc-flag:not(.txt) { font-size: 15px; font-weight: 400; font-style: normal; font-variant-numeric: normal; font-feature-settings: normal; letter-spacing: normal; }

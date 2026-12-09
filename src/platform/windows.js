@@ -1,7 +1,8 @@
 // Windows-specific pieces. Everything here was measured on Windows 11 (see CLAUDE.md).
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { describeScreen } from './host-screen.js';
+import { parseVideoControllers, singleGpuVendor } from './gpu-vendor.js';
 
 export const name = 'windows';
 
@@ -53,9 +54,28 @@ export async function readHostScreen() {
   return hostScreen;
 }
 
-/** Not needed on Windows: the presets are restricted by GPU family with their weights (hardware-presets.js). */
+/** Not used on Windows: the presets are narrowed by GPU vendor instead (hostGpuVendor, hardware-presets.js). */
 export function hostGpuChip() {
   return null;
+}
+
+let gpuVendor;
+/**
+ * The GPU vendor of this PC ('intel' | 'nvidia' | 'amd') from the PCI vendor id of its display adapters
+ * (gpu-vendor.js), read once per process. null when it cannot be said without guessing: several vendors (hybrid
+ * laptop), only virtual / basic adapters, another vendor, or the command failed. Never throws.
+ */
+export function hostGpuVendor() {
+  if (gpuVendor !== undefined) return gpuVendor;
+  try {
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      'Get-CimInstance Win32_VideoController | Select-Object Name, PNPDeviceID | ConvertTo-Json -Compress'],
+    { encoding: 'utf8', windowsHide: true, timeout: 30_000, stdio: ['ignore', 'pipe', 'ignore'] });
+    gpuVendor = singleGpuVendor(parseVideoControllers(out));
+  } catch {
+    gpuVendor = null;
+  }
+  return gpuVendor;
 }
 
 /** Not read on Windows: its presets are not narrowed by form factor. */

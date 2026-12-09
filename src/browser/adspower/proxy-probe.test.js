@@ -28,7 +28,7 @@ class FakeAds extends AdsPower {
   made = 0;
   constructor({ profiles = [], country = 'vn', during = null, fail = {}, stuck = false, proxies = PROXIES } = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ads-probe-'));
-    super({ apiKey: 'k', testApiKey: 't', cliPath: 'unused', minGapMs: 0, slowGapMs: 0, kernelBuild: () => '155.0.8059.40',
+    super({ apiKey: 'k', testApiKey: 't', cliPath: 'unused', minGapMs: 0, slowGapMs: 0, kernelBuild: () => '158.0.8127.37',
       proxyCountryFile: path.join(dir, 'proxy-country.json'), kernelSettingsFile: path.join(dir, 's.json'),
       kernelLedgerFile: path.join(dir, 'l.jsonl'), newProfileSettingsFile: path.join(dir, 'n.json'),
       resolveHost: async (host) => [{ address: host === 'inner.example' ? '127.0.0.1' : '192.0.2.10', family: 4 }] });
@@ -99,7 +99,7 @@ test('a probe: created empty on the proxy, opened once hidden with the proxy che
   assert.equal(body.proxyid, '2');
   // rule 7: the kernel and the User-Agent are named and equal
   assert.deepEqual(body.fingerprint_config.browser_kernel_config, { type: 'chrome', version: 'ua_auto' });
-  assert.deepEqual(body.fingerprint_config.random_ua.ua_version, ['155']);
+  assert.deepEqual(body.fingerprint_config.random_ua.ua_version, ['158']);
   assert.deepEqual(ads.sent('open-browser'), [{ ...COUNTRY_OPEN, profile_id: 'probe1' }]);
   assert.equal(ads.sent('update-browser').length, 0);
   assert.deepEqual(ads.sent('delete-browser'), [{ profile_id: ['probe1'] }]);

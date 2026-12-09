@@ -64,6 +64,8 @@ test('get with no measured proxy: no country, no score, language list not editab
 
 test('forecast of unsaved choices writes nothing; a rejected value is shown failing, never saved', async () => {
   const t = setup();
+  // The score is measured on Chrome 155 only; the default list is 158 (2026-12-10), which would leave every group unmeasured.
+  fs.writeFileSync(t.ads.cfg.kernelSettingsFile, JSON.stringify({ versions: [{ version: '155', weight: 1 }, { version: '158', weight: 0 }], updated_at: new Date().toISOString() }));
   const base = t.cfg.forecast({ country: 'VN', settings: {} });
   const changed = t.cfg.forecast({ country: 'VN', settings: { webrtc: 'local', canvas: '0' } });
   assert.ok(changed.risks.some((r) => r.key === 'webrtc'));

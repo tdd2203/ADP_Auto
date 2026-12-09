@@ -11,7 +11,7 @@ export const NOISE_MODE_TABLE = Object.freeze({
   clean: Object.freeze({ canvas: '0', webgl_image: '0', audio: '1', client_rects: '0' }),
 });
 export const NOISE_MODES = Object.freeze(Object.keys(NOISE_MODE_TABLE));
-/** The default for a new profile where the host supports it (macOS; owner 2026-12-06: fewer than 10 accounts per platform, clean is the only mode with no detectable noise in rounds 21-24). Else see defaultNoiseMode. */
+/** The default for a new profile where the host supports it (macOS and, since 2026-12-10, Windows; owner 2026-12-06: fewer than 10 accounts per platform, clean is the only mode with no detectable noise in rounds 21-24). Else see defaultNoiseMode. */
 export const DEFAULT_NOISE_MODE = 'clean';
 
 /** fingerprint_config field -> the seed it creates when its noise is on. */
@@ -56,7 +56,7 @@ export function noiseCreateFields(mode) {
   return Object.fromEntries(NOISE_VARYING_FIELDS.map((key) => [key, fields[key]]));
 }
 
-/** The mode a new profile gets on this host: 'clean' where the host's rules support it (macOS), else 'batch' (Windows, unchanged). */
+/** The mode a new profile gets on this host: 'clean' where the host's rules support it (macOS; Windows since 2026-12-10, not measured there), else 'batch'. */
 export function defaultNoiseMode(os) {
   return HOST_TRAITS[os]?.cleanNoise ? DEFAULT_NOISE_MODE : 'batch';
 }

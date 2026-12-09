@@ -38,14 +38,14 @@ test('noiseModeOf: each mode from its config, strings or numbers; any other comb
   for (const v of [undefined, null, 'x', 5]) assert.equal(noiseModeOf(v), null);
 });
 
-test('a new profile gets clean on macOS and batch on Windows; a caller field wins', () => {
+test('a new profile gets clean on macOS and on Windows; a caller field wins', () => {
   assert.equal(defaultNoiseMode('mac'), 'clean');
-  assert.equal(defaultNoiseMode('windows'), 'batch');
+  assert.equal(defaultNoiseMode('windows'), 'clean');
   const macFp = newProfileFingerprint({}, MAC_PRESETS[0], 'mac');
   assert.deepEqual([macFp.canvas, macFp.webgl_image, macFp.client_rects, macFp.audio], ['0', '0', '0', '1']);
   assert.equal(noiseModeOf(macFp), 'clean');
   assert.equal(noiseModeOf(newProfileFingerprint(noiseFields('middle'), MAC_PRESETS[0], 'mac')), 'middle');
-  assert.equal(noiseModeOf(newProfileFingerprint({}, WINDOWS_PRESETS[0], 'windows')), 'batch');
+  assert.equal(noiseModeOf(newProfileFingerprint({}, WINDOWS_PRESETS[0], 'windows')), 'clean');
   assert.equal(noiseModeOf(newProfileFingerprint(noiseFields('clean'), MAC_PRESETS[0], 'mac')), 'clean');
   assert.equal(noiseModeOf(newProfileFingerprint(noiseFields('batch'), MAC_PRESETS[0], 'mac')), 'batch');
   assert.equal(noiseModeOf(newProfileFingerprint({ canvas: '0' }, MAC_PRESETS[0], 'mac')), 'clean');

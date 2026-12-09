@@ -15,7 +15,7 @@ import {
   parseMacMonitors, parseScreenInfoArg, parseScreenLayout, parseScreenPlace, macUiLanguageArgs, MAC_UI_LANGUAGES,
 } from '../../platform/index.js';
 
-const BUILD = '155.0.8059.40';
+const BUILD = '158.0.8127.37';
 const studio = MAC_PRESETS.find((p) => p.key === 'mac_studio_m4_max_16c');
 const laptop = MAC_PRESETS.find((p) => p.key === 'mac_m4_max_16c');
 const seeded = (seed) => { let n = seed; return () => { n = (n * 1103515245 + 12345) % 2147483648; return n / 2147483648; }; };
@@ -120,7 +120,7 @@ function pageOf(args) {
 }
 function screenCheck({ args = ARGS, gate = {}, preset = studio, hostLayout = HOST, headless = true, hostDisplays } = {}) {
   const result = verifyProfile({ os: 'mac', probe: { hardwareConcurrency: 16 }, gate: { ...pageOf(args), ...gate }, preset, headless, launchArgs: args,
-    screenResolution: 'none', hostLayout, hostDisplays, allowedVersions: ['155'], chromeVersion: '155', kernel: BUILD, languages: ['vi-VN'] });
+    screenResolution: 'none', hostLayout, hostDisplays, allowedVersions: ['158'], chromeVersion: '158', kernel: BUILD, languages: ['vi-VN'] });
   return result.checks.find((c) => c.id === 'screen');
 }
 const hostDisplays = HOST.monitors.map((m) => ({ width: m.width, height: m.height, dpr: 1 }));
@@ -220,7 +220,7 @@ test('UI language args: two entries, for every language a new profile can lead w
 
 test('gate: the stored UI language must be the profile one, reach the process, and be the --lang of a hidden browser', () => {
   const check = ({ args, switches, languages = ['vi-VN', 'vi'], hostLayout = HOST, headless = true }) => verifyProfile({ os: 'mac', probe: {}, gate: pageOf(ARGS), preset: studio,
-    headless, launchArgs: args, switches, languages, hostLayout, screenResolution: 'none', allowedVersions: ['155'], chromeVersion: '155', kernel: BUILD })
+    headless, launchArgs: args, switches, languages, hostLayout, screenResolution: 'none', allowedVersions: ['158'], chromeVersion: '158', kernel: BUILD })
     .checks.find((c) => c.id === 'launchArgs');
   const args = [...ARGS, ...macUiLanguageArgs('vi-VN')];
   const switches = screenSwitches(`/x/SunBrowser ${args.join(' ')} --lang=vi`);

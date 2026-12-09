@@ -10,14 +10,15 @@
 // The reference script wrote cookie and password at step 1; here a failed profile never held any.
 import fs from 'node:fs';
 import path from 'node:path';
-import { generateHardwarePlan, presetsForOs } from './hardware-presets.js';
+import { generateHardwarePlan, presetsForOs, GPU_FAMILY_CAPS } from './hardware-presets.js';
+import { learnHostGpuFamily } from './host-gpu-family.js';
 import { languagesForNewProfile, numberLanguageVariants } from './languages.js';
 import { buildProxyPayload } from './template.js';
 import { connectCdp, evaluateInNewTab } from './cdp.js';
 import { FINGERPRINT_PROBE } from './fingerprint-probe.js';
 import { GATE_PROBE } from './gate-probe.js';
 import { verifyProfile, identityOf, addSeen } from './fingerprint-verify.js';
-import { screenInfoArg, HOST_TRAITS, GATE_RULES, hostGpuChip, hostDisplays as readHostDisplays, hostMonitors as readHostMonitors } from '../../platform/index.js';
+import { screenInfoArg, HOST_TRAITS, GATE_RULES, detectHostOs, hostGpuChip, hostDisplays as readHostDisplays, hostMonitors as readHostMonitors } from '../../platform/index.js';
 
 import { NOISE_MODES, noiseCreateFields, noiseFieldsOf, modeOfFields, NOISE_VARYING_FIELDS } from './noise-modes.js';
 export { NOISE_MODES, NOISE_MODE_TABLE, DEFAULT_NOISE_MODE, noiseModeOf, noiseFields, noiseSeedRules, defaultNoiseMode, noiseFieldsOf, isMeasuredNoise, modeOfFields, resolveNoiseFields, noiseSeedChecks } from './noise-modes.js';
@@ -254,8 +255,23 @@ export async function measureProfile(ads, profileId, { url, os, headless = true,
       cdp.close();
     }
     const v = await evaluateInNewTab(ws, expr, { url });
+    rememberHostGpuFamily(os, v?.gate, profileId);
     return { ...v, kernel, seeds: proc?.seeds ?? null, switches: proc?.switches ?? null, ...(launch ?? {}) };
   }, open);
+}
+
+/**
+ * The real adapter's capabilities do not depend on the profile, so every Windows measurement on a Windows host tells
+ * which GPU family this computer's profiles run on (host-gpu-family.js); new profiles then draw only that family.
+ * Never fails a measurement.
+ */
+function rememberHostGpuFamily(os, gate, profileId) {
+  try {
+    if (os !== 'windows' || detectHostOs() !== 'windows') return;
+    learnHostGpuFamily(gate, GPU_FAMILY_CAPS, { profileId });
+  } catch {
+    // a full disk or a read-only data/ must not fail the gate
+  }
 }
 
 /** This computer's GPU chip where the OS rules compare it; null when it cannot be read (the check then fails). */

@@ -12,7 +12,8 @@ import { judge } from './batch-create.js';
 import { screenSwitches } from './noise.js';
 import { HOST_TRAITS, GATE_RULES, macScreenLaunchArgs, macClientHints, macUserAgent, parseScreenInfoArg, parseMacDisplays, versionNumber } from '../../platform/index.js';
 
-const BUILD = '155.0.8059.40';
+const BUILD = '158.0.8127.37';
+const GATE_BUILD = '155.0.8059.40'; // the gate fixtures below are a Chrome 155 profile (158 has a measured canvas first-read step they do not model)
 const m4max = MAC_PRESETS.find((p) => p.chip === 'Apple M4 Max');
 const seq = (...v) => { let i = 0; return () => v[i++ % v.length]; };
 
@@ -75,7 +76,7 @@ test('presetsForOs(mac): only the host chip has a weight, the others stay in the
   for (let r = 0; r < 1; r += 0.1) assert.equal(pickPreset(list, () => r).chip, 'Apple M3 Pro');
   assert.ok(MAC_PRESETS.every((p) => p.weight > 0), 'the table itself is not changed');
   assert.throws(() => pickPreset(presetsForOs('mac', { hostChip: 'Apple M9' })), /no hardware preset/);
-  assert.equal(presetsForOs('windows', { hostChip: 'Apple M3 Pro' }), WINDOWS_PRESETS);
+  assert.equal(presetsForOs('windows', { hostChip: 'Apple M3 Pro', hostVendor: null }), WINDOWS_PRESETS);
 });
 
 test('gpu_caps: filled from the real-Chrome measurement for Apple M4 Max only', () => {
@@ -143,7 +144,7 @@ test('createProfile on Windows is unchanged: no pinned UA, no client hints, no s
     const made = await create(ads, 'windows', preset);
     const body = ads.calls.find(([c]) => c === 'create-browser')[1];
     assert.equal(body.fingerprint_config.ua, undefined);
-    assert.deepEqual(body.fingerprint_config.random_ua.ua_version, ['155']);
+    assert.deepEqual(body.fingerprint_config.random_ua.ua_version, ['158']); // the default kernel list (owner 2026-12-10: 158 only)
     assert.deepEqual(direct.map((d) => Object.keys(d.fingerprint_config).includes('client_hints')), [false]);
     assert.ok(made.launch_args.includes('--force-device-scale-factor=1'));
     assert.equal(made.client_hints, null);
@@ -156,18 +157,18 @@ const brands = (v) => [{ brand: 'Google Chrome', version: v }, { brand: 'Chromiu
 const good = () => ({
   probe: {
     userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36',
-    uaData: JSON.stringify({ platform: 'macOS', platformVersion: '15.6.1', architecture: 'arm', bitness: '64', fullVersionList: brands(BUILD) }),
+    uaData: JSON.stringify({ platform: 'macOS', platformVersion: '15.6.1', architecture: 'arm', bitness: '64', fullVersionList: brands(GATE_BUILD) }),
     hardwareConcurrency: 16, deviceMemory: 32, languages: 'en-US,en', canvas: 'hash-1',
     webgl: JSON.stringify({ vendor: 'Google Inc. (Apple)', renderer: m4max.webgl_config.unmasked_renderer }),
   },
   gate: {
     navigatorPlatform: 'MacIntel', uaOsToken: 'Macintosh; Intel Mac OS X 10_15_7', webgpuAdapter: true, webgpuVendor: 'apple', webgpuArch: 'metal-3',
-    webgpuSubgroupMin: 32, webgpuSubgroupMax: 32, webglMaxVertexUniformVectors: 1024, uaFullVersion: BUILD,
+    webgpuSubgroupMin: 32, webgpuSubgroupMax: 32, webglMaxVertexUniformVectors: 1024, uaFullVersion: GATE_BUILD,
     screenW: 1512, screenH: 982, availW: 1512, availH: 944, availTop: 38, dpr: 2, colorDepth: 30, colorGamutP3: true, outerW: 1180, outerH: 766, cssScreenMatch: true, cssDprMatch: true,
     canvasDiff1b: 0, canvasSameUrl: true, canvasDecodedDiff: 21, audioDeterministic: true, audioA1: '124.04', audioA2: '124.04',
     voicesCount: 199, voicesLocal: 180, fontsWindowsOnly: '', fontsMacOnly: 'Menlo,Monaco', timezone: 'America/New_York', tzOffsets: '300/240',
   },
-  kernel: BUILD,
+  kernel: GATE_BUILD,
   seeds: { canvas_id: 11, webgl_image_id: 12, audio_id: 13, client_rects_id: 14 },
   switches: { scaleFactor: null, windowSize: '1180,766', screenInfo: '{3024x1964 devicePixelRatio=2 colorDepth=30 workAreaTop=76 isInternal=1}' },
 });
@@ -362,25 +363,27 @@ test('per-field noise: the named modes equal their field path, with the same che
   }
 });
 
-test('per-field noise: isMeasuredNoise is true for the three measured combinations on macOS only; fields read from a config fill host defaults', () => {
+test('per-field noise: isMeasuredNoise is true for the three measured combinations on macOS and Windows; fields read from a config fill host defaults', () => {
   const measured = COMBOS.filter((f) => isMeasuredNoise(f));
   assert.equal(measured.length, 3);
-  assert.equal(isMeasuredNoise(namedFields('batch'), 'windows'), false);
+  assert.equal(isMeasuredNoise(namedFields('batch'), 'windows'), true);
+  assert.equal(isMeasuredNoise(namedFields('clean'), 'windows'), true);
+  assert.equal(isMeasuredNoise({ canvas: '1', webgl_image: '0', client_rects: '1', audio: '1' }, 'windows'), false);
   assert.deepEqual(noiseFieldsOf({}, 'mac'), namedFields('clean'));
   assert.deepEqual(noiseFieldsOf({ webgl_image: 1 }, 'mac'), { canvas: '0', webgl_image: '1', audio: '1', client_rects: '0' });
-  assert.deepEqual(noiseFieldsOf({}, 'windows'), namedFields('batch'));
+  assert.deepEqual(noiseFieldsOf({}, 'windows'), namedFields('clean'));
   assert.throws(() => noiseFieldsOf({ audio: '0' }), /audio/);
   assert.throws(() => noiseFieldsOf({ canvas: 'x' }), /0 or 1/);
 });
 
-test('per-field noise: Windows keeps refusing every combination without rules; the create path takes explicit fields', () => {
+test('per-field noise: Windows refuses middle only (clean and batch are judged); the create path takes explicit fields', () => {
   for (const fields of COMBOS) {
     const named = modeOfFieldsName(fields);
     if (named === 'batch') { assert.doesNotThrow(() => verifyProfile({ ...args({ os: 'windows' }), os: 'windows', noiseFields: fields })); continue; }
     if (named === 'middle') { assert.throws(() => verifyProfile({ ...args({ os: 'windows' }), os: 'windows', noiseFields: fields }), (e) => e.code === 'MIDDLE_REFUSED'); continue; }
-    if (named === 'clean') continue; // judged as before (the create path refuses it)
-    assert.throws(() => verifyProfile({ ...args({ os: 'windows' }), os: 'windows', noiseFields: fields }), (e) => e.code === 'NOISE_REFUSED', JSON.stringify(fields));
-    assert.throws(() => noiseOverrides(fields, 'windows'), (e) => e.code === 'NOISE_REFUSED');
+    if (named === 'clean') { assert.deepEqual(noiseOverrides(fields, 'windows'), { canvas: '0', webgl_image: '0', client_rects: '0' }); continue; } // clean is allowed on Windows since 2026-12-10
+    // The other combinations follow the same flag as clean (HOST_TRAITS.windows.cleanNoise): no longer refused on Windows, like macOS.
+    assert.doesNotThrow(() => noiseOverrides(fields, 'windows'), JSON.stringify(fields));
     assert.deepEqual(noiseOverrides(fields, 'mac'), { canvas: fields.canvas, webgl_image: fields.webgl_image, client_rects: fields.client_rects });
   }
   assert.deepEqual(noiseOverrides('clean', 'mac'), { canvas: '0', webgl_image: '0', client_rects: '0' });

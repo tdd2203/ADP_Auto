@@ -33,7 +33,8 @@
 // host. The FORMAT is proven; the exact hex is not AdsPower-verified. Spot-check against real AdsPower
 // output if exactness matters (see src/browser/adspower/README.md, "Hardware presets").
 
-import { MAC_PRESETS, macPresetsForChip, hostGpuChip, hostFormFactor } from '../../platform/index.js';
+import { MAC_PRESETS, macPresetsForChip, hostGpuChip, hostFormFactor, hostGpuVendor, detectHostOs } from '../../platform/index.js';
+import { learnedHostGpuFamily } from './host-gpu-family.js';
 
 export { MAC_PRESETS };
 
@@ -143,6 +144,9 @@ export function makePreset(key, { label, weight, form, cores, vendor, model, hex
 // AMD 32/64) and the gate (gpuCaps) rejects them. They stay in the list with weight 0: a rebuild or an old report can
 // still name them, a new profile is never one. On a host with an NVIDIA or AMD GPU the weights would have to be
 // turned around; that is not measured.
+// 2026-12-10: done automatically (presetsForOs -> windowsPresetsForVendor): on a host whose GPU family is NVIDIA or AMD
+// (measured by the gate, else the PCI vendor) only that vendor's presets are drawn, with equal weights while theirs are
+// 0. The NVIDIA / AMD GPU_FAMILY_CAPS are inferred, not measured on a real NVIDIA / AMD host.
 // The Intel machines below: AdsPower labels each of them gen-12lp (measured, 2026-12-02), their real capabilities
 // (Intel subgroup 8/32, 4096) are what this host shows, and none is the host's own model (Arc 140T, xe-lpg). Thread
 // counts are those of the CPUs these iGPUs ship with; all are on AdsPower's accepted list. Device ids: public PCI ids.
@@ -199,17 +203,56 @@ for (const p of MAC_PRESETS) {
 }
 
 /**
+ * The Windows table narrowed to one GPU vendor: the presets of that vendor keep their weights when any is above 0,
+ * otherwise each of them gets weight 1; every other preset gets weight 0 and stays in the list (a rebuild or an old
+ * report can still name it). No vendor, or a vendor no preset has: the table unchanged. The table itself is returned
+ * when no weight changes (an Intel host today).
+ * @param {string|null} vendor 'intel' | 'nvidia' | 'amd'
+ * @param {HardwarePreset[]} [presets]
+ * @returns {HardwarePreset[]}
+ */
+export function windowsPresetsForVendor(vendor, presets = WINDOWS_PRESETS) {
+  if (!vendor) return presets;
+  const own = presets.filter((p) => p.gpu_vendor === vendor);
+  if (!own.length) return presets;
+  const keepWeights = own.some((p) => p.weight > 0);
+  const weightOf = (p) => (p.gpu_vendor !== vendor ? 0 : keepWeights ? p.weight : 1);
+  const out = presets.map((p) => (weightOf(p) === p.weight ? p : { ...p, weight: weightOf(p) }));
+  return out.every((p, i) => p === presets[i]) ? presets : out;
+}
+
+/**
+ * The GPU vendor family new Windows profiles of THIS computer must claim, or null (keep the table as it is):
+ * the family the gate measured here (host-gpu-family.js) first, else the one PCI vendor of the display adapters
+ * (src/platform/gpu-vendor.js). null off a Windows host (unit tests on a Mac, a preview of the other OS), and null
+ * under `node --test` (NODE_TEST_CONTEXT), so the unit tests give the same result on an Intel, NVIDIA or AMD PC;
+ * a test that wants a vendor passes presetsForOs(os, { hostVendor }).
+ * @returns {string|null}
+ */
+export function hostWindowsGpuFamily() {
+  if (process.env.NODE_TEST_CONTEXT) return null;
+  try {
+    if (detectHostOs() !== 'windows') return null;
+  } catch {
+    return null;
+  }
+  return learnedHostGpuFamily() ?? hostGpuVendor();
+}
+
+/**
  * The presets a host OS may draw from: Windows machines on a Windows host, Apple Silicon Macs on a Mac
  * host. On a Mac only the presets of the host's own GPU chip keep their weight (AdsPower replaces the GPU label,
  * never the GPU), and of those only the machines of the host's form factor (macPresetsForChip); the others stay in
- * the list with weight 0, so a rebuild or an old report can still name them.
+ * the list with weight 0, so a rebuild or an old report can still name them. On Windows, for the same reason, only
+ * the presets of the host's GPU vendor keep a weight (windowsPresetsForVendor).
  * @param {'windows'|'mac'} os
- * @param {{hostChip?:string|null, hostForm?:'laptop'|'desktop'|null}} [opts] Mac only; default: both measured on this
- *        computer (null off a Mac). Without a chip: the table as it is
+ * @param {{hostChip?:string|null, hostForm?:'laptop'|'desktop'|null, hostVendor?:string|null}} [opts] hostChip / hostForm:
+ *        Mac only; default: both measured on this computer (null off a Mac). Without a chip: the table as it is.
+ *        hostVendor: Windows only; default hostWindowsGpuFamily(). null: the table as it is
  * @returns {HardwarePreset[]}
  */
-export function presetsForOs(os, { hostChip, hostForm } = {}) {
-  if (os === 'windows') return WINDOWS_PRESETS;
+export function presetsForOs(os, { hostChip, hostForm, hostVendor } = {}) {
+  if (os === 'windows') return windowsPresetsForVendor(hostVendor === undefined ? hostWindowsGpuFamily() : hostVendor);
   if (os === 'mac') {
     const chip = hostChip === undefined ? hostGpuChip() : hostChip;
     return chip ? macPresetsForChip(chip, hostForm === undefined ? hostFormFactor() : hostForm) : MAC_PRESETS;

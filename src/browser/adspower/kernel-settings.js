@@ -8,13 +8,15 @@ import path from 'node:path';
 import { KernelVersionError, isChromeDownloaded } from './kernel.js';
 
 /**
- * Used until the list is saved once (the dashboard edits it). Owner, 2026-12-01: new profiles use
- * Chrome 155 only. 156 and 157 stay at weight 0 so bundles of those versions can still be recreated.
+ * Used until the list is saved once (the dashboard edits it), so every new install starts here. Owner, 2026-12-10
+ * (2026-12-07 on the owner's own Mac): new profiles use Chrome 158 only, on Windows and macOS alike. 155, 156 and 157
+ * stay at weight 0 so bundles of those versions can still be recreated.
  */
 export const DEFAULT_KERNEL_VERSIONS = Object.freeze([
-  { version: '155', weight: 1 },
+  { version: '155', weight: 0 },
   { version: '156', weight: 0 },
   { version: '157', weight: 0 },
+  { version: '158', weight: 1 },
 ]);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

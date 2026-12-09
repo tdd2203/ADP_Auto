@@ -12,7 +12,7 @@ import { REMARK_UNCHECKED } from './gate-mark.js';
 import { COUNTRY_LANGUAGE_LISTS } from './languages.js';
 import { parseScreenInfoArg } from '../../platform/index.js';
 
-const BUILD = '155.0.8059.40';
+const BUILD = '158.0.8127.37';
 
 class FakeAds extends AdsPower {
   calls = [];
@@ -81,7 +81,7 @@ for (const [hostOs, table, country] of CASES) {
         const it = items.get(key);
         assert.ok(it, `${preset.key}: sent field ${key} is not described`);
         assert.notEqual(it.group, 'Khác', `${key} has no Vietnamese label`);
-        const shown = key === 'ua' ? actual.replace(BUILD, '<bản dựng đầy đủ của nhân 155>') : actual;
+        const shown = key === 'ua' ? actual.replace(BUILD, '<bản dựng đầy đủ của nhân 158>') : actual;
         if (it.state === 'random') assert.ok(it.value.some((v) => JSON.stringify(v) === JSON.stringify(shown)), `${preset.key} ${key}: ${JSON.stringify(shown)} not in ${JSON.stringify(it.value)}`);
         else assert.deepEqual(it.value, shown, `${preset.key} ${key}`);
         if (it.state === 'on' || it.state === 'off') assert.equal(it.state, (key === 'mac_address_config' ? actual.model : actual) === '1' ? 'on' : 'off', key);

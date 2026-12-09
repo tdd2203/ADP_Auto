@@ -20,7 +20,7 @@ import { proxyCountryOf, countryReason } from './actions.js';
 // a combination that is unmeasured is shown as such, not refused. The create dialog has no noise control: a creation uses what is saved here.
 const NOISE_SET = ['canvas', 'webgl_image', 'client_rects'];
 const MODE_RULE = Object.freeze({ file: 'src/browser/adspower/noise-modes.js', quote: 'No other combination of the four fields is supported.' });
-const ONLY_ALL_ON = 'Windows chỉ dùng bật hết';
+const ONLY_ALL_ON = 'Windows chưa đo mức giữa';
 const NOT_MEASURED = 'Tổ hợp nhiễu này chưa đo';
 const SAVED_ASKEW = 'Nhiễu đã lưu bị lệch. Bấm "Đặt lại mặc định"';
 

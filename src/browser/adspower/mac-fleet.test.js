@@ -12,7 +12,7 @@ import { verifyProfile } from './fingerprint-verify.js';
 import { screenForRebuild } from '../session/settings.js';
 import { HOST_TRAITS, MAC_PRESETS, MAC_BUILD_WEIGHTS, MAC_SRGB_PROFILE_ARG, macClientHints, macFormOf, macScreenLaunchArgs, parseScreenInfoArg, versionNumber } from '../../platform/index.js';
 
-const BUILD = '155.0.8059.40';
+const BUILD = '158.0.8127.37';
 const laptop = MAC_PRESETS.find((p) => p.key === 'mac_m4_max_16c');
 const studio = MAC_PRESETS.find((p) => p.key === 'mac_studio_m4_max_16c');
 const hostPool = presetsForOs('mac', { hostChip: 'Apple M4 Max', hostForm: 'desktop' });
@@ -197,19 +197,21 @@ test('createProfile on a Mac records the draw next to the kernel ledger; a TEST 
 // ---- the gate and the rebuild -------------------------------------------------------------------
 
 /** What the gate reads on a coherent Mac Studio profile with these launch args. */
+// The gate fixture is a Chrome 155 profile: 158 has a measured first-read canvas step this fixture does not model.
+const GATE_BUILD = '155.0.8059.40';
 function observed(preset, args, { p3, platformVersion = '27.2.1' } = {}) {
   const s = parseScreenInfoArg(args);
   const arg = (name) => args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) ?? null;
   const [w, h] = arg('window-size').split(',').map(Number);
-  const brands = [{ brand: 'Google Chrome', version: BUILD }];
+  const brands = [{ brand: 'Google Chrome', version: GATE_BUILD }];
   return {
     os: 'mac', preset, chromeVersion: '155', allowedVersions: ['155'], languages: ['en-US', 'en'], country: 'us', launchArgs: args, screenResolution: 'none', hostChip: 'Apple M4 Max',
-    kernel: BUILD, seeds: { canvas_id: 1, webgl_image_id: 2, audio_id: 3 },
+    kernel: GATE_BUILD, seeds: { canvas_id: 1, webgl_image_id: 2, audio_id: 3 },
     switches: { scaleFactor: null, windowSize: arg('window-size'), screenInfo: arg('screen-info'), blinkOff: arg('disable-blink-features') },
     probe: { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36',
       uaData: JSON.stringify({ platform: 'macOS', platformVersion, architecture: 'arm', bitness: '64', fullVersionList: brands }),
       hardwareConcurrency: 16, deviceMemory: 32, languages: 'en-US,en', canvas: 'c', webgl: JSON.stringify({ vendor: preset.webgl_config.unmasked_vendor, renderer: preset.webgl_config.unmasked_renderer }) },
-    gate: { navigatorPlatform: 'MacIntel', uaOsToken: 'Macintosh; Intel Mac OS X 10_15_7', uaFullVersion: BUILD, webgpuAdapter: true, webgpuVendor: 'apple', webgpuArch: 'metal-3',
+    gate: { navigatorPlatform: 'MacIntel', uaOsToken: 'Macintosh; Intel Mac OS X 10_15_7', uaFullVersion: GATE_BUILD, webgpuAdapter: true, webgpuVendor: 'apple', webgpuArch: 'metal-3',
       webgpuSubgroupMin: 32, webgpuSubgroupMax: 32, webglMaxVertexUniformVectors: 1024, screenW: s.width, screenH: s.height, availW: s.width, availH: s.availHeight, availTop: s.availTop,
       dpr: s.dpr, colorDepth: s.colorDepth, colorGamutP3: p3, outerW: w, outerH: h, cssScreenMatch: true, cssDprMatch: true, canvasDiff1b: 0, canvasSameUrl: true, canvasDecodedDiff: 0,
       audioDeterministic: true, audioA1: '1', audioA2: '1', voicesCount: 199, voicesLocal: 180, fontsWindowsOnly: '', fontsMacOnly: 'Menlo', timezone: 'America/New_York', tzOffsets: '300/240' },

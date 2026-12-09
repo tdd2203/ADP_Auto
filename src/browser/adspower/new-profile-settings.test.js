@@ -15,7 +15,7 @@ import { applySettings, writeNewProfileSettings, resetNewProfileSettings, NARROW
 import { WINDOWS_PRESETS, MAC_PRESETS, presetsForOs } from './hardware-presets.js';
 import { parseScreenLayout, parseScreenInfoArg } from '../../platform/index.js';
 
-const BUILD = '155.0.8059.40';
+const BUILD = '158.0.8127.37';
 const M4 = 'Apple M4 Max';
 // Both machines of the chip unless a test names the host's form: nothing here depends on the computer running it.
 const MAC = { os: 'mac', hostChip: M4, hostForm: null };
@@ -92,11 +92,11 @@ function proof({ ctx, key, value, rating }) {
     'canvas=1 rui-ro': ['do', 'Nhiễu canvas phát hiện được'],
     // rounds 20-24: clean (canvas off) measured on a Mac; middle (webgl_image + client_rects off) passes the gate; Windows has no rules for either
     'canvas=0 hop-ly': ['do', 'Chrome 158 thật ở cả ba hash', 'lô ≤ 10'],
-    'canvas=0 bi-cong-loai': ['luat', 'cleanNoise: false'],
     'webgl_image=1 rui-ro': ['do', 'Phép WebGL lộ mạnh', 'biến mất ở M'],
     'webgl_image=0 hop-ly': ['do', 'Chrome 158 thật ở cả ba hash'],
     'webgl_image=0 rui-ro': ['do', 'PNG của canvas WebGL', 'bị nhiễu canvas đổi 1 đơn vị'],
     'webgl_image=0 bi-cong-loai': ['luat', 'middleNoise: false'],
+    'canvas=1 bi-cong-loai': ['luat', 'middleNoise: false'], // Windows: canvas on beside the default (off) others is the middle combination
     'client_rects=0 hop-ly': ['do', 'Nhiễu khung chữ không hiện ra ở phép thử nào'],
     'client_rects=0 bi-cong-loai': ['luat', 'middleNoise: false'],
     'audio=1 hop-ly': mac ? ['do', '`audio` `1`', '`dedupAudio` đạt 6/6'] : ['do', "`audio: '1'`", 'có khác, **chép được**'],
@@ -231,7 +231,8 @@ test('ratings the owner asked to see as measured', () => {
   assert.match(of(MAC, 'canvas', '1').reason, /phát hiện được/);
   assert.equal(of(MAC, 'canvas', '1').basis, 'do');
   for (const [key, value] of [['speech_switch', '0'], ['webgpu_switch', '1']]) assert.equal(of(WIN, key, value).rating, 'chua-do', `windows ${key}=${value}`);
-  assert.equal(of(WIN, 'canvas', '1').rating, 'chua-do'); // round 7 was measured on a Mac
+  assert.equal(of(WIN, 'canvas', '1').rating, 'bi-cong-loai'); // beside the Windows defaults (off) it makes the middle combination
+  assert.equal(of({ ...WIN, noise: { canvas: '0', webgl_image: '1', client_rects: '1' } }, 'canvas', '1').rating, 'chua-do'); // batch: round 7 was measured on a Mac
   // Noise modes (rounds 20-24): on the measured Mac, clean = canvas off (risk, measured), clean = the new default on macOS, middle passes, batch = leak.
   assert.deepEqual([of(MAC, 'canvas', '0').rating, of(MAC, 'canvas', '0').basis], ['hop-ly', 'do']);
   assert.match(of(MAC, 'canvas', '0').reason, /Chrome thật.*dưới 10 tài khoản/);
@@ -255,11 +256,14 @@ test('ratings the owner asked to see as measured', () => {
   }
   assert.equal(of({ ...MAC, noise: { canvas: '0', webgl_image: '1', client_rects: '0' } }, 'canvas', '0').rating, 'chua-do');
   assert.equal(of({ ...MAC, noise: { canvas: '1', webgl_image: '1', client_rects: '1' } }, 'canvas', '1').rating, 'rui-ro', 'batch is a measured combination');
-  // another Mac chip: nothing claimed; Windows: the host rules refuse every noise off except audio's own rule
+  // another Mac chip: nothing claimed; Windows (owner 2026-12-10): noise off is the default, not measured there (chua-do);
+  // only the middle combination (canvas on, the other two off) is still refused by the host rules
   assert.equal(of({ os: 'mac', hostChip: 'Apple M3' }, 'webgl_image', '0').rating, 'chua-do');
-  for (const [key, value] of [['canvas', '0'], ['webgl_image', '0'], ['client_rects', '0']]) assert.equal(of(WIN, key, value).rating, 'bi-cong-loai', `windows ${key}=${value}`);
+  for (const [key, value] of [['canvas', '0'], ['webgl_image', '0'], ['client_rects', '0']]) assert.equal(of(WIN, key, value).rating, 'chua-do', `windows ${key}=${value}`);
+  const WIN_MIDDLE = { ...WIN, noise: { canvas: '1', webgl_image: '0', client_rects: '0' } };
+  for (const key of ['webgl_image', 'client_rects']) assert.equal(of(WIN_MIDDLE, key, '0').rating, 'bi-cong-loai', `windows middle ${key}=0`);
   assert.deepEqual([EDITABLE.webgl_image.default(MAC), EDITABLE.client_rects.default(MAC), EDITABLE.canvas.default(MAC)], ['0', '0', '0']);
-  assert.deepEqual([EDITABLE.webgl_image.default(WIN), EDITABLE.client_rects.default(WIN), EDITABLE.canvas.default(WIN)], ['1', '1', '1']);
+  assert.deepEqual([EDITABLE.webgl_image.default(WIN), EDITABLE.client_rects.default(WIN), EDITABLE.canvas.default(WIN)], ['0', '0', '0']);
   for (const [key, value] of [['audio', '0'], ['speech_switch', '1'], ['webgpu_switch', '0']]) {
     assert.equal(of(MAC, key, value).rating, 'bi-cong-loai', `${key}=${value}`);
   }
@@ -304,14 +308,17 @@ for (const [code, patches] of Object.entries(refusals)) {
   });
 }
 
-test('save: canvas off is allowed on macOS (clean, measured) and refused on Windows, like webgl_image off (middle)', async () => {
+test('save: canvas off is allowed on macOS (clean, measured) and on Windows (its default since 2026-12-10); middle stays refused on Windows', async () => {
   const ads = new FakeAds();
   await ads.setNewProfileSettings({ canvas: '0' }, { os: 'mac' }); // the macOS default: nothing to keep
   assert.equal(ads.getNewProfileSettings().overrides.canvas, undefined);
   await ads.setNewProfileSettings({ canvas: '1' }, { os: 'mac' });
   assert.equal(ads.getNewProfileSettings().overrides.canvas, '1');
   const win = new FakeAds({ hostChip: null });
-  for (const patch of [{ canvas: '0' }, { webgl_image: '0' }, { client_rects: '0' }]) await rejected(win.setNewProfileSettings(patch, { os: 'windows' }), 'SETTING_REJECTED');
+  await win.setNewProfileSettings({ canvas: '0' }, { os: 'windows' }); // the Windows default now: nothing to keep
+  assert.equal(win.getNewProfileSettings().overrides.canvas, undefined);
+  // canvas on with webgl_image and client_rects off is the middle combination: still refused on Windows
+  await rejected(win.setNewProfileSettings({ canvas: '1' }, { os: 'windows' }), 'SETTING_REJECTED');
 });
 
 test('windows: a screen choice alone takes out the machines that have none of the sizes', async () => {
@@ -486,7 +493,7 @@ test('rule 7: kernel, User-Agent and client hints sent are the same with and wit
   const everything = { ...CHOICE, canvas: '1', language_lists: { VN: ['en-US,en,vi-VN,vi'] } };
   for (const [hostOs, extra, choice] of [
     ['mac', {}, everything],
-    ['windows', { os: 'windows', preset: preset('ultrabook_iris_xe') }, { ...everything, screens: ['1366_768', '1920_1080'] }],
+    ['windows', { os: 'windows', preset: preset('ultrabook_iris_xe') }, { ...everything, canvas: '0', screens: ['1366_768', '1920_1080'] }], // canvas on alone is the middle combination there, refused
   ]) {
     const ads = new FakeAds(hostOs === 'mac' ? {} : { hostChip: null });
     const sent = (made) => ({
@@ -499,7 +506,7 @@ test('rule 7: kernel, User-Agent and client hints sent are the same with and wit
     assert.deepEqual(withSettings, without, hostOs);
     assert.deepEqual(without.browser_kernel_config, { type: 'chrome', version: 'ua_auto' });
     if (hostOs === 'mac') assert.ok(without.ua.includes(BUILD) && without.client_hints.architecture === 'arm');
-    else assert.deepEqual(without.random_ua.ua_version, ['155']);
+    else assert.deepEqual(without.random_ua.ua_version, ['158']);
   }
 });
 
@@ -570,8 +577,10 @@ test('the preview with settings equals what createProfile then sends, and marks 
 // ---- forecast ----------------------------------------------------------------------------------
 
 // The measured MacBook Pro: choosing the machine is enough, its screens follow. The Mac Studio has no source yet.
+// The score was measured on Chrome 155; the default kernel list is now 158 only (2026-12-10), which is not measured, so these tests name 155.
+const K155 = { versions: [{ version: '155', weight: 1 }] };
 const forecast = ({ settings = {}, ...extra } = {}) => {
-  const ctx = { ...MAC, ...extra };
+  const ctx = { ...MAC, kernelSettings: K155, ...extra };
   const one = ctx.os === 'mac' && ctx.hostChip === M4 ? { hardware_preset: [LAPTOP] } : {};
   return forecastScore({ country: 'VN', ...ctx, settings: { ...one, ...settings } });
 };
@@ -643,16 +652,16 @@ test('the Mac Studio: rated from the round that measured it, its items outside t
   for (const [key, value] of [['hardware_preset', STUDIO], ...STUDIO_SCREENS.map((s) => ['screens', s])]) {
     assert.deepEqual([of(key, value).rating, of(key, value).basis], ['hop-ly', 'do'], value);
   }
-  const f = forecastScore({ country: 'VN', ...DESKTOP });
+  const f = forecastScore({ country: 'VN', ...DESKTOP, kernelSettings: K155 });
   assert.deepEqual([f.score, f.coveredWeight, f.reason], [93.3, 45, null]);
   assert.deepEqual(['webrtc', 'externalSites', 'automation', 'realChrome', 'screen', 'osVersion'].map((k) => state(f, k)),
     ['unmeasured', 'unmeasured', 'unmeasured', 'fail', 'pass', 'pass']);
   assert.equal(f.groups.find((x) => x.key === 'realChrome').source, SOURCES.studioRealChrome);
-  assert.deepEqual([forecastScore({ country: 'VN', ...NOTEBOOK }).score, forecastScore({ country: 'VN', ...MAC, settings: { screens: [...LAPTOP_SCREENS, ...STUDIO_SCREENS] } }).score], [93.8, 93.3]);
+  assert.deepEqual([forecastScore({ country: 'VN', ...NOTEBOOK, kernelSettings: K155 }).score, forecastScore({ country: 'VN', ...MAC, kernelSettings: K155, settings: { screens: [...LAPTOP_SCREENS, ...STUDIO_SCREENS] } }).score], [93.8, 93.3]);
 });
 
 test('why there is no score: another computer, another Chrome, a machine never measured', () => {
-  const why = (args) => { const f = forecastScore({ country: 'VN', ...DESKTOP, ...args }); return [f.score, f.coveredWeight, f.reason]; };
+  const why = (args) => { const f = forecastScore({ country: 'VN', ...DESKTOP, kernelSettings: K155, ...args }); return [f.score, f.coveredWeight, f.reason]; };
   assert.deepEqual(why(WIN), [null, 0, 'Máy đang chạy công cụ chưa được đo']);
   assert.deepEqual(why({ kernelSettings: { versions: [{ version: '156', weight: 1 }] } }), [null, 0, 'Có bản Chrome được rút chưa đo']);
   assert.deepEqual(why({ settings: { hardware_preset: ['mac_m3_8c'] } }), [null, 0, 'Có cấu hình máy được rút chưa đo']);

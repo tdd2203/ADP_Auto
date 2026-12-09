@@ -1609,7 +1609,9 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
       if (kept !== null) serverNote(`chưa xóa được ${id}: ${kept}`);
       scored('fail', kept === null);
       if (kept === null) applied?.delete(key); // gone: nothing of it is listed under Thông số
-      ctx.info?.(key, { score: score?.score ?? null, ...(kept === null ? { no: '', why: 'Đã xóa, thử lại', retry: true } : { why: 'Không đạt, đã khóa', retry: false }) });
+      // What lost the points, as the score names it (labels only: no seed, no measured value), so the page can say why.
+      const lost = (score?.groups ?? []).filter((g) => g.state === 'fail').map((g) => g.label);
+      ctx.info?.(key, { score: score?.score ?? null, lost, ...(kept === null ? { no: '', why: 'Đã xóa, thử lại', retry: true } : { why: 'Không đạt, đã khóa', retry: false }) });
       if (kept === null) {
         recent.delete(id);
         delete state.gate[id];

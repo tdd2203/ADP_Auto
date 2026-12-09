@@ -78,7 +78,7 @@ export async function runNewProfileGate(ads, created, { seen, measure = measureP
       return failed('Mức nhiễu của profile không rõ');
     }
     const noiseMode = modeOfFields(noiseFields); // a name, or null for a combination nobody named
-    if (!HOST_TRAITS[os]?.cleanNoise && noiseMode !== 'batch') return failed('Máy này chưa đo mức nhiễu này');
+    if ((!HOST_TRAITS[os]?.cleanNoise && noiseMode !== 'batch') || (noiseMode === 'middle' && !HOST_TRAITS[os]?.middleNoise)) return failed('Máy này chưa đo mức nhiễu này');
     server = await startProbeServer();
     const measured = await measure(ads, created.profile_id, { url: server.url, os, headless: true, launchArgs: created.launch_args, settings: true });
     const verdict = judge({ os, measured, created, preset, allowedVersions: ads.newProfileVersions(), seen, headless: true, noiseFields });

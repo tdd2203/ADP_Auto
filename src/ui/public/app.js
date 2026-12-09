@@ -2293,12 +2293,15 @@ let shownTab = null;
 function renderTabs() {
   // Another tab starts at its top: the scroll of the long Profile list would hide the head of a short page under the bar.
   if (shownTab && shownTab !== S.tab) window.scrollTo(0, 0);
+  const moved = Boolean(shownTab) && shownTab !== S.tab;
   shownTab = S.tab;
   const want = `#${S.tab}`;
   const onScreen = typeof SET !== 'undefined' && SET.hash && DLG().open; // Cài đặt or Tạo profile holds the address (F5 comes back to it)
   if (!onScreen && location.hash !== want && (location.hash || S.tab !== 'accounts')) history.replaceState(null, '', S.tab === 'accounts' ? location.pathname : want);
   $$('.nav-item').forEach((t) => (t.dataset.tab === S.tab ? t.setAttribute('aria-current', 'page') : t.removeAttribute('aria-current')));
   for (const name of TABS) $(`#tab-${name}`).hidden = S.tab !== name;
+  // Another screen: a short cross-fade from part-way, as macOS swaps panes (owner 2026-12-10: no slide, «animation đang có quá xấu»).
+  if (moved) motion($(`#tab-${S.tab}`), [{ opacity: 0.4 }, { opacity: 1 }], 120, MOTION.ease);
   $('#page-title').textContent = $(`.nav-item[data-tab="${S.tab}"]`)?.dataset.title ?? '';
   document.body.dataset.tab = S.tab;
   // The job strip sits between the filters and the list on Profile, above the page elsewhere.
@@ -2456,6 +2459,7 @@ function rowAction(act, key) {
 
 function openDialog({ title, body, confirm, danger = false, validate, onConfirm, wide = false, viewOnly = false }) {
   const dlg = $('#dlg');
+  stopLeave(dlg); // Cài đặt was fading out: this dialog takes the element now (views.js)
   if (dlg.open) dlg.close();
   FLAT = false; // a plain dialog is modal: it takes the element from Cài đặt (the section comes back at its close)
   document.body.classList.remove('in-section');
@@ -3371,7 +3375,7 @@ function toast(msg, tone = '') {
   el.textContent = msg;
   $('#toasts').append(el);
   setTimeout(() => {
-    const out = motion(el, [{ opacity: 1 }, { opacity: 0, translate: '0 4px' }], MOTION.fast, MOTION.in, { fill: 'forwards' });
+    const out = motion(el, [{ opacity: 1 }, { opacity: 0 }], MOTION.fast, MOTION.ease, { fill: 'forwards' }); // fades, no slide (owner 2026-12-10)
     if (out) out.onfinish = () => el.remove(); else el.remove();
   }, tone === 'bad' ? 8000 : 4000);
 }
@@ -3390,17 +3394,14 @@ const rowTops = (tbody) => new Map([...tbody.querySelectorAll('tr[data-row]')].m
 function moveRows(tbody, before, sameView) {
   if (calmMotion() || !before.size) return;
   const rows = [...tbody.querySelectorAll('tr[data-row]')];
-  if (!sameView) return void motion(tbody, [{ opacity: 0.35 }, { opacity: 1 }], MOTION.fast); // another filter, search or sort: one soft fade
+  // Owner 2026-12-10 («hai hiệu ứng cũ» were the ugly ones): rows no longer slide to their new place and the list no longer
+  // flashes; as in a macOS list, rows are at once where they belong. Another filter, search or sort: a short cross-fade.
+  if (!sameView) return void motion(tbody, [{ opacity: 0.6 }, { opacity: 1 }], 120, MOTION.ease);
   if (rows.length > 400) return;
   for (const tr of rows) {
-    const was = before.get(tr.dataset.row);
-    if (was == null) { // a new row (a profile just made): fades in, its cells lit for a moment
-      motion(tr, [{ opacity: 0 }, { opacity: 1 }], MOTION.base);
-      for (const td of tr.children) motion(td, [{ boxShadow: 'inset 0 0 0 999px color-mix(in srgb, var(--mac-accent, #0a84ff) 12%, transparent)' }, { boxShadow: 'inset 0 0 0 999px transparent' }], MOTION.mark, MOTION.ease); // mark: a short tint that says "this one is new", not a transition
-      continue;
-    }
-    const dy = was - tr.getBoundingClientRect().top;
-    if (Math.abs(dy) > 1) motion(tr, [{ translate: `0 ${dy}px` }, { translate: '0 0' }], MOTION.slow, MOTION.spring);
+    if (before.has(tr.dataset.row)) continue;
+    // A new row (a profile just made): fades in with one soft tint on the row (not one animation per cell).
+    motion(tr, [{ opacity: 0, backgroundColor: 'color-mix(in srgb, var(--mac-accent, #0a84ff) 10%, transparent)' }, { opacity: 1, offset: 0.25 }, { opacity: 1, backgroundColor: 'transparent' }], MOTION.mark, MOTION.ease);
   }
 }
 
@@ -3762,3 +3763,4 @@ const segSoon = () => { cancelAnimationFrame(segFrame); segFrame = requestAnimat
 new MutationObserver(segSoon).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-pressed', 'aria-selected', 'hidden', 'open'] });
 window.addEventListener('resize', segSoon);
 segSoon();
+warmFlags(); // the flags drawn on earlier visits, drawn ahead while idle (views.js)

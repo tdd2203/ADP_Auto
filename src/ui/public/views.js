@@ -282,9 +282,41 @@ function countryFlag(code, draws = drawsFlags()) {
   const cc = String(code ?? '').trim().toUpperCase();
   if (!/^[A-Z]{2}$/.test(cc)) return '';
   const name = esc(countryName(cc));
+  if (draws) globalThis.noteFlag?.(cc); // remembered, so that the next visit draws it ahead (warmFlags below)
   return `<span class="cc-flag${draws ? '' : ' txt'}" role="img" aria-label="${name}" title="${name}">${draws ? String.fromCodePoint(...[...cc].map((c) => 0x1f1a5 + c.charCodeAt(0))) : cc}</span>`;
 }
 // flag end
+// The first draw of a flag emoji blocks WebKit 160–750 ms (measured 2026-12-10 in the Mac app's WKWebView); afterwards it is
+// free. The countries ever drawn are remembered, and drawn once off screen while the page is idle after it loads, one per
+// idle moment: opening Cài đặt › Proxy then finds its flags already drawn. No request is made for this.
+const FLAG_KEY = 'adsui.flags';
+const FLAGS_SEEN = (() => { try { return new Set(JSON.parse(localStorage.getItem(FLAG_KEY) || '[]')); } catch { return new Set(); } })();
+let flagSave = 0;
+globalThis.noteFlag = (cc) => {
+  if (FLAGS_SEEN.has(cc) || FLAGS_SEEN.size >= 250) return;
+  FLAGS_SEEN.add(cc);
+  clearTimeout(flagSave);
+  flagSave = setTimeout(() => { try { localStorage.setItem(FLAG_KEY, JSON.stringify([...FLAGS_SEEN])); } catch { /* not kept */ } }, 1000);
+};
+function warmFlags() {
+  if (!drawsFlags()) return;
+  const todo = [...FLAGS_SEEN];
+  const later = (f) => (typeof requestIdleCallback === 'function' ? requestIdleCallback(f, { timeout: 3000 }) : setTimeout(f, 300));
+  const step = () => {
+    const cc = todo.shift();
+    if (!cc || !document.body) return;
+    const s = document.createElement('span');
+    s.className = 'cc-flag';
+    s.setAttribute('aria-hidden', 'true');
+    s.style.cssText = 'position:fixed;left:-200px;top:0;pointer-events:none';
+    s.textContent = String.fromCodePoint(...[...cc].map((c) => 0x1f1a5 + c.charCodeAt(0)));
+    document.body.append(s);
+    void s.offsetWidth; // the glyph is laid out (and kept) here
+    s.remove();
+    later(step);
+  };
+  setTimeout(() => later(step), 1500); // after the first paint and the first data
+}
 
 const SETTING_STATE = { on: ['bật', 'good'], off: ['tắt', 'neutral'], fixed: ['cố định', 'info'], random: ['ngẫu nhiên', 'warn'] };
 
@@ -1208,6 +1240,7 @@ const openDlg = (dlg, flat) => {
 /** Take the dialog element for one of these screens (openDialog in app.js gives it back to the plain dialogs). */
 function shell(screen, cls) {
   const dlg = DLG();
+  stopLeave(dlg); // a screen opens while Cài đặt fades out: it stays
   popClose();
   dlg.className = `dialog q2 ${cls}`;
   dlg.style.width = '';
@@ -1228,6 +1261,9 @@ function shell(screen, cls) {
   };
   dlg.onclose = () => {
     if (dlg.open) return; // a late close event of the screen this one replaced
+    const soft = dlg.q2Soft;
+    dlg.q2Soft = false;
+    if (dlg.dataset.screen === 'settings' && !soft) motion($(`#tab-${S.tab}`), [{ opacity: 0.4 }, { opacity: 1 }], 120, MOTION.ease); // left another way (sidebar): the list cross-fades in
     document.body.classList.remove('in-section');
     inertShell(false);
     popClose();
@@ -3116,11 +3152,13 @@ function openSettings(section = 'proxy', fromCreate) {
   SET.section = sections().some(([k]) => k === section) ? section : 'proxy';
   section = SET.section;
   SET.ask = null;
+  const entering = !isScreen('settings'); // from the lists (or Tạo profile): the section rises in once
   const dlg = shell('settings', 'q2-set');
   if (SET.fromCreate) dlg.setAttribute('aria-label', 'Cài đặt'); // the title is not drawn: the way back is the button
   else dlg.removeAttribute('aria-label');
   renderSettings();
   openDlg(dlg, true);
+  if (entering) motion(dlg, [{ opacity: 0 }, { opacity: 1 }], MOTION.fast, MOTION.ease); // a plain cross-fade, no slide (owner 2026-12-10)
   screenHash(`#settings-${section}`);
   if (section === 'config') { // drawn once more now that the dialog has a width: the columns (and the placeholder's) follow it
     if ($('#cfg .cfg-sk')) $('#cfg').innerHTML = '';
@@ -3141,7 +3179,31 @@ function openSettings(section = 'proxy', fromCreate) {
     loadProxyCountries().then(() => isScreen('settings') && SET.section === 'proxy' && renderSettings());
   }
 }
-const exitSettings = () => (SET.fromCreate && Q ? renderCreate('#q2-to-set') : DLG().close());
+const exitSettings = () => (SET.fromCreate && Q ? renderCreate('#q2-to-set') : leaveSoftly(DLG()));
+/** Cài đặt leaves by fading out (owner 2026-12-10, «thêm hiệu ứng khi đóng Cài đặt»): the list under it shows through as it goes,
+ *  then the element closes. Opacity only, no slide. A second press while it fades does nothing; opening a screen meanwhile
+ *  (shell) cancels the fade and keeps the element open. Reduced motion: closed at once. */
+function leaveSoftly(dlg) {
+  if (dlg.q2Leave) return;
+  const out = motion(dlg, [{ opacity: 1 }, { opacity: 0 }], 120, MOTION.ease, { fill: 'forwards' });
+  if (!out) return void dlg.close();
+  dlg.q2Leave = out;
+  dlg.q2Soft = true; // onclose: the list was already seen through, no second fade
+  out.onfinish = () => {
+    if (dlg.q2Leave !== out) return;
+    dlg.q2Leave = null;
+    dlg.close(); // its close event comes a moment later and reads q2Soft
+    out.cancel();
+  };
+}
+/** Another screen or dialog takes the element while Cài đặt fades out: the fade stops, the element stays as it is. */
+function stopLeave(dlg) {
+  const fading = dlg.q2Leave;
+  if (!fading) return;
+  dlg.q2Leave = null;
+  dlg.q2Soft = false;
+  fading.cancel();
+}
 /** Leave the section: unsaved changes ask Lưu / Bỏ first (one line in the footer, never a second dialog). */
 function leaveSettings(then) {
   if (SET.kernSaving) return SET.kernSaving.then(() => leaveSettings(then)); // ask only about what is really unsaved
@@ -3204,7 +3266,7 @@ function renderSettings() {
     <div class="q2-body" id="q2-sb" role="tabpanel" aria-labelledby="q2-tab-${SET.section}" data-section="${SET.section}">${body}</div>
     <div class="q2-foot" id="q2-sf"></div>`;
   $('#q2-sb', dlg).scrollTop = top;
-  if (sb && sb.dataset.section !== SET.section) motion($('#q2-sb', dlg), [{ opacity: 0, translate: '0 4px' }, { opacity: 1, translate: '0 0' }], MOTION.base); // another section: its page fades in (motion in app.js)
+  if (sb && sb.dataset.section !== SET.section) motion($('#q2-sb', dlg), [{ opacity: 0.4 }, { opacity: 1 }], 120, MOTION.ease); // another section: its page fades in (motion in app.js)
   fitProxyList();
   if (listTop) $('.q2-plist', dlg).scrollTop = listTop;
   const all = $('#q2-tickall', dlg);
@@ -4412,7 +4474,10 @@ function rsStepper(r, active) {
     const sub = got[i] || (state === 'now' ? 'Đang chạy' : '');
     return `<li class="${state}"${state === 'now' ? ' aria-current="step"' : ''}><span class="dot">${state === 'now' ? '<span class="spin" aria-hidden="true"></span>' : RS_MARK[state]}</span><span class="lbl">${label}</span><span class="got">${sub}</span></li>`;
   }).join('');
-  return `<section class="rs-now" aria-label="${active ? 'Đang làm' : 'Các bước'}"><div class="rs-now-h"><h3>${active ? 'Đang làm' : 'Các bước'}</h3><span class="rs-now-n" title="${esc(rsName(r))}">${esc(rsName(r))}</span></div><ol class="rs-steps${flow ? ` n${flow.length}` : ''}">${steps}</ol></section>`;
+  // Failed the check: which groups lost points, said here (the one-profile table is hidden, and its tooltip was the only place).
+  const lost = r.status === 'gate-failed' && info.lost?.length // final for this row: shown at once, while the run still tidies up
+    ? `<p class="rs-lost" role="status"><b>Không đạt kiểm tra</b>${info.lost.map((l) => `<span>${esc(l)}</span>`).join('')}</p>` : '';
+  return `<section class="rs-now" aria-label="${active ? 'Đang làm' : 'Các bước'}"><div class="rs-now-h"><h3>${active ? 'Đang làm' : 'Các bước'}</h3><span class="rs-now-n" title="${esc(rsName(r))}">${esc(rsName(r))}</span></div><ol class="rs-steps${flow ? ` n${flow.length}` : ''}">${steps}</ol>${lost}</section>`;
 }
 /** The % of the run, its bar and its time. */
 function rsHead(rows, job, active) {

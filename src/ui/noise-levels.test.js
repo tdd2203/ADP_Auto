@@ -25,14 +25,14 @@ const noiseFails = (r) => r.fails.filter((f) => /noise|Seed|duplicateAudio|dupli
 test('the table: three modes, the default of each host, the Windows list', () => {
   assert.deepEqual([...NOISE_MODES].sort(), ['batch', 'clean', 'middle']);
   assert.ok(NOISE_MODES.includes(defaultNoiseMode('mac')), 'the macOS default is a mode, whichever the backend chose');
-  assert.equal(defaultNoiseMode('windows'), 'batch');
+  assert.equal(defaultNoiseMode('windows'), 'clean');
   assert.equal(hostNoiseModes('mac')[0], defaultNoiseMode('mac'), 'the host default first');
   assert.deepEqual([...hostNoiseModes('mac')].sort(), ['batch', 'clean', 'middle']);
-  assert.deepEqual(hostNoiseModes('windows'), ['batch']);
+  assert.deepEqual(hostNoiseModes('windows'), ['clean', 'batch'], 'the default first; middle was measured on macOS only');
   assert.deepEqual(hostNoiseModes('plan9'), []);
   for (const m of NOISE_MODES) assert.equal(noiseModeOf(noiseFingerprint(m, 'mac')), m, m);
   assert.throws(() => noiseFingerprint('middle', 'windows'), (e) => e.code === 'MIDDLE_REFUSED');
-  assert.throws(() => noiseFingerprint('clean', 'windows'), (e) => e.code === 'CLEAN_REFUSED');
+  assert.equal(noiseModeOf(noiseFingerprint('clean', 'windows')), 'clean', 'clean is allowed on Windows since 2026-12-10');
   assert.equal(noiseModeOf(noiseFingerprint('batch', 'windows')), 'batch');
   assert.equal(recordMode({}), 'batch', 'a record from before = batch');
   assert.equal(recordMode({ clean: true }), 'clean', 'a v24 record');
@@ -176,7 +176,7 @@ test('Tạo with no mode given (an older page): the host default, explicit all t
 });
 
 test('Tạo: a mode that is not one, not a string, or not the host\'s is refused (400) before anything is written', async () => {
-  const refused = [['mac', 'full'], ['mac', 1], ['mac', true], ['mac', ['middle']], ['mac', {}], ['mac', ''], ['windows', 'middle'], ['windows', 'clean'], ['windows', 'Batch']];
+  const refused = [['mac', 'full'], ['mac', 1], ['mac', true], ['mac', ['middle']], ['mac', {}], ['mac', ''], ['windows', 'middle'], ['windows', 'Batch']];
   for (const [os, noiseMode] of refused) {
     const t = setup({ hostOs: os });
     await assert.rejects(() => t.actions.quickCreate({ mode: 'count', prefix: 'TEST-nz-', count: 1, noiseMode }), (e) => e instanceof HttpError && e.status === 400, `${os} ${JSON.stringify(noiseMode)}`);
@@ -187,6 +187,10 @@ test('Tạo: a mode that is not one, not a string, or not the host\'s is refused
   await w.actions.quickCreate({ mode: 'count', prefix: 'TEST-nz-', count: 1, noiseMode: 'batch' });
   await w.run();
   assert.deepEqual(w.calls[0][0].fingerprint_config, noiseOverrides('batch', 'windows'));
+  const wc = setup({ hostOs: 'windows' });
+  await wc.actions.quickCreate({ mode: 'count', prefix: 'TEST-nz-', count: 1, noiseMode: 'clean' });
+  await wc.run();
+  assert.deepEqual(wc.calls[0][0].fingerprint_config, noiseOverrides('clean', 'windows'));
 });
 
 test('Tạo: one named profile (mode email, no email) carries the mode too', async () => {
@@ -230,9 +234,15 @@ test('config: on macOS any combination of the three noise items is saved; on Win
     await cfg.save({ patch, acceptRisk: true }).catch((e) => { throw new Error(`${JSON.stringify(patch)}: ${e.message}`); });
     assert.equal(wrote.length, 1, JSON.stringify(patch));
   }
+  // Windows: clean is the default now (2026-12-10), so turning the noise off is saved; what the host cannot judge (middle: canvas on, the other two off) is refused.
   for (const patch of [{ canvas: '0' }, { webgl_image: '0' }, { client_rects: '0' }]) {
     const { cfg, wrote } = config('windows');
-    await assert.rejects(() => cfg.save({ patch }), (e) => e.status === 409 && /Windows/.test(e.message), JSON.stringify(patch));
+    await cfg.save({ patch }).catch((e) => { throw new Error(`${JSON.stringify(patch)}: ${e.message}`); });
+    assert.equal(wrote.length, 1, JSON.stringify(patch));
+  }
+  {
+    const { cfg, wrote } = config('windows');
+    await assert.rejects(() => cfg.save({ patch: { canvas: '1' } }), (e) => e.status === 409 && /Windows/.test(e.message));
     assert.equal(wrote.length, 0);
   }
 });
@@ -248,10 +258,10 @@ test('config: audio off makes no mode, so it is refused; the host default values
   }
 });
 
-test('config: a saved combination is no problem on macOS; on Windows a leftover off is reported and blocks other saves', async () => {
+test('config: a saved combination is no problem on macOS; on Windows a leftover middle is reported and blocks other saves', async () => {
   const ok = config('mac', { client_rects: '1' });
   assert.equal(ok.cfg.get({}).problem ?? null, null, 'macOS: a lone client_rects on is just a combination');
-  const { cfg, wrote } = config('windows', { client_rects: '0' });
+  const { cfg, wrote } = config('windows', { canvas: '1' }); // canvas on with the other two off = middle
   await assert.rejects(() => cfg.save({ patch: { do_not_track: 'true' } }), (e) => e.status === 409 && /Đặt lại mặc định/.test(e.message));
   assert.equal(wrote.length, 0);
   assert.match(cfg.get({}).problem ?? '', /Đặt lại mặc định/);
@@ -348,7 +358,7 @@ test('Tạo: fields that are none of the three levels are made as they are; a na
     assert.equal(bad.calls.length, 0);
   }
   const win = setup({ hostOs: 'windows' });
-  await assert.rejects(() => win.actions.quickCreate({ mode: 'count', prefix: 'TEST-nz-', count: 1, noiseMode: { canvas: '0', webgl_image: '1', client_rects: '0' } }), (e) => e.status === 400);
+  await assert.rejects(() => win.actions.quickCreate({ mode: 'count', prefix: 'TEST-nz-', count: 1, noiseMode: { canvas: '1', webgl_image: '0', client_rects: '0' } }), (e) => e.status === 400, 'middle on Windows');
 });
 
 test('the create dialog draws no noise control and sends none; the server no longer announces levels', () => {

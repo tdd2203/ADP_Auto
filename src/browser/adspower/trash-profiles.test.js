@@ -197,7 +197,7 @@ test('a command that fails without timing out, with the profile still listed, st
 
 // A fresh profile made through createProfile itself, so the registry is the real one.
 async function withFresh(plan = {}) {
-  const t = setup({ listed: ['a1'], plan: { 'create-browser': { json: { profile_id: 'a1', profile_no: '1' } }, 'update-browser': { stdout: 'success' }, ...plan }, options: { kernelBuild: () => '155.0.8059.40' } });
+  const t = setup({ listed: ['a1'], plan: { 'create-browser': { json: { profile_id: 'a1', profile_no: '1' } }, 'update-browser': { stdout: 'success' }, ...plan }, options: { kernelBuild: () => '158.0.8127.37' } });
   t.ads.assertChromeKernelDownloaded = async () => {};
   const realFetch = globalThis.fetch;
   globalThis.fetch = async () => ({ status: 200, text: async () => '{"code":0,"data":{}}' });

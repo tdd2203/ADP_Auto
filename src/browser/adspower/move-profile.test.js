@@ -136,7 +136,7 @@ test('a failed read-back is "unverified", with nothing the CLI printed', async (
 
 // A fresh profile made through createProfile itself, so the registry is the real one.
 async function withFresh(plan) {
-  const { ads, sent } = setup({ 'create-browser': { json: { profile_id: ID, profile_no: '1' } }, 'update-browser': { stdout: 'success' }, ...plan }, { kernelBuild: () => '155.0.8059.40' });
+  const { ads, sent } = setup({ 'create-browser': { json: { profile_id: ID, profile_no: '1' } }, 'update-browser': { stdout: 'success' }, ...plan }, { kernelBuild: () => '158.0.8127.37' });
   ads.assertAccount = async () => 'test';
   ads.assertChromeKernelDownloaded = async () => {};
   const realFetch = globalThis.fetch;

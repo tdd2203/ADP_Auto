@@ -35,6 +35,8 @@ export function detectHostOs({ platform = process.platform, arch = process.arch 
  *                 that give a hidden browser a screen of the preset's machine (macOS, mac-presets.js)
  *   seeds         the noise seeds can be read from the browser process (macOS: measured 2026-12-03)
  *   cleanNoise    noise mode 'clean' (canvas / WebGL-image noise off) may be used
+ *                 and is the default of a new profile; Windows too since the owner's decision 2026-12-10 ("canvas
+ *                 mặc định tắt", fewer than 10 accounts per platform), not yet measured on a Windows host
  *   middleNoise   noise mode 'middle' (canvas + audio on, WebGL-image + clientRects off) may be used; it is the
  *                 default of a new profile where true (measured on macOS only, rounds 20-24; Windows: refused, default stays batch)
  *   pinBuild      a new profile's User-Agent is pinned to the kernel's full build
@@ -49,7 +51,7 @@ export function detectHostOs({ platform = process.platform, arch = process.arch 
  *                 else each profile is an independent weighted draw
  */
 export const HOST_TRAITS = Object.freeze({
-  windows: Object.freeze({ screen: 'pinned', seeds: true, cleanNoise: false, middleNoise: false, pinBuild: false, clientHints: false, rebuildNeedsMeasurement: false, rebuildMemoryFromSource: false, ratioDraw: false, memoryValues: Object.freeze(['2', '4', '6', '8']) }),
+  windows: Object.freeze({ screen: 'pinned', seeds: true, cleanNoise: true, middleNoise: false, pinBuild: false, clientHints: false, rebuildNeedsMeasurement: false, rebuildMemoryFromSource: false, ratioDraw: false, memoryValues: Object.freeze(['2', '4', '6', '8']) }),
   mac: Object.freeze({ screen: 'screen-info', seeds: true, cleanNoise: true, middleNoise: true, pinBuild: true, clientHints: true, rebuildNeedsMeasurement: true, rebuildMemoryFromSource: true, ratioDraw: true, memoryValues: Object.freeze(['2', '4', '6', '8', '16', '32']) }),
 });
 

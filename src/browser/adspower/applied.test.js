@@ -12,7 +12,7 @@ import { planNewProfile } from './new-profile-plan.js';
 import { macHostScreenPreset, MAC_SCROLLBAR_ARG, MAC_API_SURFACE_ARG, MAC_COLOR_PROFILE_ARG } from '../../platform/index.js';
 import { parameterCatalog } from './param-catalog.js';
 
-const BUILD = '155.0.8059.40';
+const BUILD = '158.0.8127.37';
 
 class FakeAds extends AdsPower {
   calls = [];
@@ -87,7 +87,7 @@ for (const [hostOs, table] of [['mac', MAC_PRESETS], ['windows', WINDOWS_PRESETS
       assert.equal(items.get('launch_args').value, made.launchArgs.join(' '), 'every switch sent is shown');
       assert.equal(items.get('proxy').value, '#7');
       assert.equal(items.get('group_id').value, '#5');
-      assert.equal(items.get('kernel_version').value, 'Chrome 155');
+      assert.equal(items.get('kernel_version').value, 'Chrome 158');
       const name = items.get('hardware_preset').value;
       assert.ok(preset.label.startsWith(name) && !/cores|Graphics|GeForce|Radeon/.test(name), name);
       assert.equal(items.get('hardware_preset').tech, `${preset.key}; ${preset.label}`);
@@ -95,7 +95,7 @@ for (const [hostOs, table] of [['mac', MAC_PRESETS], ['windows', WINDOWS_PRESETS
       if (hostOs === 'mac') assert.equal(items.get('client_hints.model').value, '—');
       assert.equal(items.get('timezone').value, 'Theo IP proxy (VN)');
       if (hostOs === 'mac') {
-        assert.match(items.get('ua').value, /Chrome\/155\.0\.8059\.40/);
+        assert.match(items.get('ua').value, /Chrome\/158\.0\.8127\.37/);
         // --screen-info is in device pixels, the item in CSS pixels
         const [, w, h] = /^--screen-info=\{(\d+)x(\d+)/.exec(made.launchArgs[0]);
         const dpr = Number(items.get('dpr').value);

@@ -52,6 +52,11 @@ export function hostGpuChip() {
   return chip;
 }
 
+/** Not used on macOS: its presets are narrowed by chip (hostGpuChip). */
+export function hostGpuVendor() {
+  return null;
+}
+
 let form;
 /**
  * 'desktop' or 'laptop' from the machine name macOS reports (measured 2026-12-03 on this host: "Mac Studio"); null for

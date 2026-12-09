@@ -45,7 +45,7 @@ test('Mac presets: 15 machines, unique keys, every core count is one AdsPower ac
   assert.equal(drawable.length, 15);
   assert.ok(!CPU_VALUES.includes('14'));
   assert.deepEqual([...new Set(MAC_PRESETS.map((p) => p.hardware_concurrency))].sort(), ['10', '12', '16', '24', '8']);
-  assert.equal(presetsForOs('windows'), WINDOWS_PRESETS);
+  assert.equal(presetsForOs('windows', { hostVendor: null }), WINDOWS_PRESETS);
   for (const p of WINDOWS_PRESETS) assert.deepEqual(p.webgl_config.webgpu, { webgpu_switch: '1' });
   for (const p of WINDOWS_PRESETS) assert.ok(['intel', 'nvidia', 'amd'].includes(p.gpu_vendor) && p.os === 'windows');
   const plan = generateHardwarePlan(20, { presets: drawable });
@@ -63,10 +63,10 @@ test('newProfileFingerprint: per-OS defaults, caller wins', () => {
   for (const fp of [win, mac]) {
     assert.equal(fp.webrtc, 'forward');
     assert.equal(fp.speech_switch, '0');
-    assert.equal(fp.canvas, fp === win ? '1' : '0');
-    // Noise mode: macOS clean (canvas, WebGL image + clientRects off), Windows batch (all on; middle is refused there).
-    assert.equal(fp.webgl_image, fp === win ? '1' : '0');
-    assert.equal(fp.client_rects, fp === win ? '1' : '0');
+    assert.equal(fp.canvas, '0');
+    // Noise mode: clean on both hosts (canvas, WebGL image + clientRects off; owner 2026-12-10 for Windows); middle is refused on Windows.
+    assert.equal(fp.webgl_image, '0');
+    assert.equal(fp.client_rects, '0');
     assert.equal(fp.audio, '1');
     assert.equal(fp.media_devices, '1');
     assert.equal(fp.device_name_switch, '1');
@@ -445,7 +445,7 @@ test('template: xlsx with shared strings, inline strings, empty and self-closing
 });
 
 // ---- batch planning -----------------------------------------------------------------------------
-test('batch: plan per OS, resume split, data only after the gate, clean mode refused on Windows', () => {
+test('batch: plan per OS, resume split, data only after the gate, clean mode allowed and middle refused on Windows', () => {
   const recs = [1, 2, 3, 4].map((i) => ({ rowNumber: i + 1, name: `n${i}`, proxyid: '5', tabs: ['https://a.com'], cookie: 'c', password: 'p', username: 'u', fakey: 'f', platform: 'x.com', remark: 'r', countrycode: i === 1 ? 'vn' : 'us' }));
   for (const host of ['windows', 'mac']) {
     const prepared = planBatch(recs, host);
@@ -486,7 +486,7 @@ test('batch: plan per OS, resume split, data only after the gate, clean mode ref
   assert.equal(splitPending(prepared, new Set(['n2']), { allowDuplicateNames: true }).pending.length, 4);
   assert.deepEqual(Object.keys(fillFields(recs[0])).sort(), ['cookie', 'fakey', 'password', 'platform', 'tabs', 'username']);
   assert.deepEqual(fillFields({ tabs: [] }), {});
-  assert.throws(() => noiseOverrides('clean', 'windows'), (e) => e.code === 'CLEAN_REFUSED');
+  assert.deepEqual(noiseOverrides('clean', 'windows'), { canvas: '0', webgl_image: '0', client_rects: '0' });
   assert.deepEqual(noiseOverrides('clean', 'mac'), { canvas: '0', webgl_image: '0', client_rects: '0' });
   assert.deepEqual(noiseOverrides('batch', 'windows'), { canvas: '1', webgl_image: '1', client_rects: '1' });
   assert.deepEqual(noiseOverrides('middle', 'mac'), { canvas: '1', webgl_image: '0', client_rects: '0' });

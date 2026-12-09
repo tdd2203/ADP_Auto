@@ -36,7 +36,7 @@ import { readNewProfileSettings, writeNewProfileSettings, resetNewProfileSetting
 export { AdsCliError, KernelVersionError };
 export { clientHintsFromUaData, CLIENT_HINT_FIELDS, REQUIRED_CLIENT_HINTS } from './client-hints.js';
 export { LANGUAGE_FIELDS, COUNTRY_LANGUAGES, COUNTRY_LANGUAGE_LISTS, languagesForCountry, languagesForNewProfile } from './languages.js';
-export { WINDOWS_PRESETS, MAC_PRESETS, presetsForOs, pickPreset, generateHardwarePlan, applyHardwarePreset, pickScreenResolution, screenLaunchArgs } from './hardware-presets.js';
+export { WINDOWS_PRESETS, MAC_PRESETS, presetsForOs, windowsPresetsForVendor, hostWindowsGpuFamily, pickPreset, generateHardwarePlan, applyHardwarePreset, pickScreenResolution, screenLaunchArgs } from './hardware-presets.js';
 export { newProfileFingerprint } from './new-profile-defaults.js';
 export { detectHostOs, HOST_OS_LABEL } from '../../platform/index.js';
 export { PROJECT_ROOT } from './config.js';
@@ -439,7 +439,7 @@ export class AdsPower {
    *   It must be in the kernel list and downloaded; otherwise this throws (rule 7: stop and ask).
    *   Not counted in the quota.
    * - Nothing named (new profile): the version is drawn at random following the shares of the
-   *   kernel list (default: 155 only, 156 and 157 at weight 0), never more than about 1.5 profiles
+   *   kernel list (default: 158 only, 155-157 at weight 0), never more than about 1.5 profiles
    *   off its share (see shareStatus in kernel.js). The created profile is recorded in the ledger,
    *   under a lock shared by every process, so the shares hold across callers. TEST* profiles get
    *   a draw too but are not counted.
@@ -666,7 +666,7 @@ export class AdsPower {
   // ---- kernel list (rule 7) -------------------------------------------------
 
   /**
-   * The kernel list with weights. Defaults (155:1, 156:0, 157:0) until saved once.
+   * The kernel list with weights. Defaults (158:1, 155-157:0) until saved once.
    * @returns {{versions:{version:string, weight:number}[], updated_at:string|null, is_default:boolean}}
    */
   getKernelSettings() {
