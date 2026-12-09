@@ -815,7 +815,7 @@ test('PROXY_IN_USE: another profile on it, AdsPower counts one, or it is held by
   unwritten(held);
 });
 
-test('mayShare: the caller lets a profile join the profiles on a proxy (one email root domain), only when all are listed', async () => {
+test('mayShare: the caller lets a profile join the profiles on a proxy; without its yes, PROXY_IN_USE', async () => {
   const proxies = PROXIES();
   const asked = [];
   const yes = (id, others) => { asked.push([id, others]); return true; };
@@ -825,12 +825,33 @@ test('mayShare: the caller lets a profile join the profiles on a proxy (one emai
   assert.equal(ads.sent('update-browser').length, 1);
   const no = mover({ proxies: PROXIES(), profiles: [profileOn('used', proxies[0]), profileOn('other', proxies[1])] });
   await fails(no.changeProfileProxy('used', '2', { mayShare: () => false }), 'PROXY_IN_USE');
-  const counted = PROXIES();
-  counted[1].profile_count = '1'; // AdsPower counts a user the list does not name: never shared
-  const unknown = mover({ proxies: counted });
-  await fails(unknown.changeProfileProxy('used', '2', { mayShare: yes }), 'PROXY_IN_USE');
   unwritten(no);
-  unwritten(unknown);
+});
+
+test('mayShare: AdsPower counts a user the list does not name -> moved with a yes, PROXY_IN_USE without', async () => {
+  const proxies = PROXIES();
+  proxies[1].profile_count = '2'; // one listed profile ('other'), two users
+  const profiles = () => [profileOn('used', proxies[0]), profileOn('other', proxies[1])];
+  const ads = mover({ proxies, profiles: profiles() });
+  assert.equal((await ads.changeProfileProxy('used', '2', { mayShare: () => true })).changed, true);
+  assert.equal(ads.sent('update-browser').length, 1);
+  const without = mover({ proxies, profiles: profiles() });
+  await fails(without.changeProfileProxy('used', '2'), 'PROXY_IN_USE');
+  unwritten(without);
+  const unlisted = PROXIES();
+  unlisted[1].profile_count = '1'; // no listed profile at all
+  const alone = mover({ proxies: unlisted });
+  assert.equal((await alone.changeProfileProxy('used', '2', { mayShare: () => true })).changed, true);
+});
+
+test('mayShare: a held proxy is joined with a yes, and the hold stays with whoever took it', async () => {
+  const ads = mover();
+  assert.deepEqual(ids(await ads.pickFreeProxies(1)), ['2']);
+  await fails(ads.changeProfileProxy('used', '2', { mayShare: () => false }), 'PROXY_IN_USE');
+  unwritten(ads);
+  assert.equal((await ads.changeProfileProxy('used', '2', { mayShare: () => true })).changed, true);
+  assert.equal((await ads.changeProfileProxy('used', '3')).changed, true); // off it again: only the pick's hold is left on 2
+  await fails(ads.changeProfileProxy('used', '2'), 'PROXY_IN_USE');
 });
 
 test('two changes to one proxy at once: one wins', async () => {

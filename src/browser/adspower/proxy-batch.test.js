@@ -280,6 +280,16 @@ test('changeProfileProxies: a proxy a pick holds is in use, and the batch holds 
   assert.equal((await ads.changeProfileProxy('p1', '11')).changed, true);
 });
 
+test('changeProfileProxies: mayShare moves rows onto a proxy another profile is on, two rows to one proxy too; without it PROXY_IN_USE', async () => {
+  const rows = [{ profileId: 'p1', proxyId: '3' }, { profileId: 'p2', proxyId: '3' }]; // proxy 3 has p3 on it
+  const ads = new FakeAds({ n: 12, realistic: true });
+  assert.deepEqual((await ads.changeProfileProxies(rows, { mayShare: () => true })).map((r) => r.code ?? r.changed), [true, true]);
+  assert.deepEqual(ads.sent('update-browser').map((p) => [p.profile_id, p.proxyid]), [['p1', '3'], ['p2', '3']]);
+  const without = new FakeAds({ n: 12, realistic: true });
+  assert.deepEqual((await without.changeProfileProxies(rows)).map((r) => r.code), ['PROXY_IN_USE', 'DUPLICATE_PROXY']);
+  assert.equal(without.count('update-browser'), 0);
+});
+
 test('changeProfileProxies: the account asked keys every command', async () => {
   const ads = new FakeAds({ n: 12 });
   await ads.changeProfileProxies([{ profileId: 'p1', proxyId: '11' }], { account: 'test' });

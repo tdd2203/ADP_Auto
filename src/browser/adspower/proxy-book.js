@@ -787,7 +787,7 @@ async function removeSaved(ads, ids, account, { allowTest, ignoreTrash }) {
   if (send.length) {
     const sending = send.map((p) => String(p.proxy_id));
     // Held while it is being deleted, so that nobody picks it meanwhile.
-    for (const proxy of send) ads.proxyHolds.take(holdKey(ads, proxy), scopeOf(ads), proxy.proxy_id);
+    for (const proxy of send) ads.proxyHolds.take(holdKey(ads, proxy), scopeOf(ads), proxy.proxy_id, Date.now(), { deleting: true });
     try {
       let failure = null;
       try {
@@ -856,8 +856,13 @@ export class ProxyHolds {
     return e.releasedAt === null || e.releasedAt > since;
   }
 
-  take(key, scope, proxyId, now = Date.now()) {
-    this.#entries.set(key, { scope, proxyId: String(proxyId), until: now + HOLD_MS, releasedAt: null });
+  take(key, scope, proxyId, now = Date.now(), { deleting = false } = {}) {
+    this.#entries.set(key, { scope, proxyId: String(proxyId), until: now + HOLD_MS, releasedAt: null, deleting });
+  }
+
+  /** Blocked by a delete: the proxy is going away, so not even a shared move may take it. */
+  deleting(key, since, now = Date.now()) {
+    return this.blocked(key, since, now) && this.#entries.get(key).deleting;
   }
 
   release(scope, proxyIds) {
@@ -927,8 +932,9 @@ export async function pickFreeProxies(ads, n, { tag, test = false, exclude = [],
  * acceptCountryChange: the profile's languages were set for the old one and nothing in its fingerprint is rewritten.
  * @returns {Promise<{changed:boolean, warning?:{from:string|null, to:string}}>}
  */
-// mayShare(profileId, otherProfileIds): the caller's word that the profiles already on the target may share it with this
-// one (the dashboard: emails of one root domain, owner 2026-12-08). Asked only when every user of the target is listed.
+// mayShare(profileId, otherProfileIds): the caller's word that this profile may share the target (the dashboard: always,
+// owner 2026-12-10). true: neither use nor a hold refuses the move (except the hold of a delete). otherProfileIds holds only the listed profiles; AdsPower
+// may count more users (recycle bin). Without it, a proxy in use or held is PROXY_IN_USE.
 export async function changeProfileProxy(ads, profileId, proxyId, { acceptCountryChange = false, account, mayShare } = {}) {
   const since = ads.proxyHolds.mark();
   return moveProfile(ads, await readBook(ads, account), since, profileId, proxyId, { acceptCountryChange, account, mayShare });
@@ -956,7 +962,7 @@ async function moveProfile(ads, { saved, profiles, countries }, since, profileId
   const others = profiles.filter((p) => p !== profile);
   const users = usedBy(target, others, carriesUse(ads, saved));
   const onTarget = profilesOn(target, others).filter((p) => !isProbeName(p.name));
-  const shared = users > 0 && typeof mayShare === 'function' && onTarget.length >= users
+  const shared = typeof mayShare === 'function'
     && mayShare(String(profile.profile_id), onTarget.map((p) => String(p.profile_id))) === true;
   if (users > 0 && !shared) throw inUse();
   const to = countries.get(String(target.proxy_id))?.country;
@@ -966,8 +972,10 @@ async function moveProfile(ads, { saved, profiles, countries }, since, profileId
   const warning = !from.length || from.some((c) => c !== to) ? { from: from.find((c) => c !== to) ?? null, to } : null;
   if (warning && acceptCountryChange !== true) return { changed: false, warning };
   const key = holdKey(ads, target);
-  if (!shared && ads.proxyHolds.blocked(key, since)) throw inUse();
-  ads.proxyHolds.take(key, scopeOf(ads), target.proxy_id);
+  if (ads.proxyHolds.deleting(key, since) || (!shared && ads.proxyHolds.blocked(key, since))) throw inUse();
+  // A shared move may find someone else's hold (a pick, another move): leave it theirs, neither taken over nor released.
+  const holding = !ads.proxyHolds.blocked(key, ads.proxyHolds.mark());
+  if (holding) ads.proxyHolds.take(key, scopeOf(ads), target.proxy_id);
   try {
     await assertClosed(); // again, right before the write
     // Noted before the write, so a crash cannot leave a moved profile unnoted. If the write fails, it only means measuring again.
@@ -988,7 +996,7 @@ async function moveProfile(ads, { saved, profiles, countries }, since, profileId
       throw new ProxyBookError('PROFILE_PROXY_FAILED', `AdsPower chưa đổi được proxy của profile ${profileId} (${told(err, secrets)}).`, { profileId, maybeChanged: Boolean(err?.timedOut) });
     }
   } finally {
-    ads.proxyHolds.release(scopeOf(ads), [target.proxy_id]);
+    if (holding) ads.proxyHolds.release(scopeOf(ads), [target.proxy_id]);
   }
   return { changed: true, ...(warning ? { warning } : {}) };
 }
@@ -1048,6 +1056,8 @@ function applyMove(book, move) {
  * @param {{profileId:string, proxyId:string|number, acceptCountryChange?:boolean}[]} rows
  * @param {object} [options]
  * @param {() => number} [options.now]  milliseconds on a monotonic clock (default performance.now); an age below 0 counts as expired
+ * @param {(profileId:string, otherProfileIds:string[]) => boolean} [options.mayShare]  as in changeProfileProxy, asked per row;
+ *   when given, two rows with one proxy are not DUPLICATE_PROXY.
  * @returns {Promise<({profileId:string, proxyId:string, ok:true, changed:boolean, warning?:{from:string|null, to:string}}
  *   |{profileId:string, proxyId:string, ok:false, code:string, message?:string, maybeChanged?:true})[]>}  in the order asked.
  *   code: any changeProfileProxy throws (PROFILE_NOT_FOUND, PROXY_NOT_FOUND, PROFILE_OPEN, PROXY_IN_USE,
@@ -1057,7 +1067,7 @@ function applyMove(book, move) {
  *   written, safe to retry; DUPLICATE_PROFILE / DUPLICATE_PROXY (an earlier row has the same profile or proxy: nothing
  *   sent); UNEXPECTED (any other failure; no text of it is kept).
  */
-export async function changeProfileProxies(ads, rows, { account, now = () => performance.now() } = {}) {
+export async function changeProfileProxies(ads, rows, { account, now = () => performance.now(), mayShare } = {}) {
   if (!Array.isArray(rows) || !rows.length || Object.keys(rows).length !== rows.length) {
     throw new ProxyBookError('PROXY_LIST_INVALID', 'Chọn profile và proxy cần đổi: chưa làm gì.');
   }
@@ -1079,7 +1089,8 @@ export async function changeProfileProxies(ads, rows, { account, now = () => per
   const results = [];
   for (const row of asked) {
     const { profileId, proxyId } = row;
-    const duplicate = profilesSeen.has(profileId) ? 'DUPLICATE_PROFILE' : proxiesSeen.has(proxyId) ? 'DUPLICATE_PROXY' : null;
+    // A caller that lets proxies be shared may send two rows to one proxy: moveProfile asks mayShare for each.
+    const duplicate = profilesSeen.has(profileId) ? 'DUPLICATE_PROFILE' : proxiesSeen.has(proxyId) && !mayShare ? 'DUPLICATE_PROXY' : null;
     profilesSeen.add(profileId);
     proxiesSeen.add(proxyId);
     if (duplicate) { results.push({ profileId, proxyId, ok: false, code: duplicate }); continue; }
@@ -1094,7 +1105,7 @@ export async function changeProfileProxies(ads, rows, { account, now = () => per
       const profile = book.profiles.find((p) => String(p.profile_id) === profileId && !p.phantom);
       const target = book.saved.find((p) => String(p.proxy_id) === proxyId);
       move = profile && target ? { profileId, toProxyId: proxyId, fromEndpoint: ofProfile(profile), fromConfig: profile.user_proxy_config ? { ...profile.user_proxy_config } : null, unverified: false } : null;
-      const done = await moveProfile(ads, book, view.since, profileId, proxyId, { acceptCountryChange: row.accept, account, wrapState: true });
+      const done = await moveProfile(ads, book, view.since, profileId, proxyId, { acceptCountryChange: row.accept, account, wrapState: true, mayShare });
       if (done.changed && move) { moves.push(move); applyMove(book, move); }
       results.push({ profileId, proxyId, ok: true, ...done });
     } catch (err) {

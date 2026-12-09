@@ -390,3 +390,16 @@ test('only test proxies asked and refused: no delete-proxy at all', async () => 
   assert.deepEqual(brief(await ads.deleteProxies(['1', '2'])), [['1', 'refused'], ['2', 'refused']]);
   assert.equal(ads.sent('delete-proxy').length, 0);
 });
+
+test('a proxy being deleted is refused to a change even when the caller allows sharing', async () => {
+  let letGo;
+  const gate = new Promise((resolve) => { letGo = resolve; });
+  const ads = new FakeAds({ profiles: [profileOn('mine', proxy(1))], answer: { 'get-browser-active': () => ({ status: 'Inactive' }) }, wait: { 'delete-proxy': [gate] } });
+  const gone = ads.deleteProxies(['2']);
+  for (let i = 0; i < 1000 && !ads.sent('delete-proxy').length; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(ads.sent('delete-proxy').length, 1);
+  await assert.rejects(ads.changeProfileProxy('mine', '2', { mayShare: () => true }), code('PROXY_IN_USE'));
+  assert.equal(ads.sent('update-browser').length, 0);
+  letGo();
+  assert.deepEqual(brief(await gone), [['2', 'deleted']]);
+});

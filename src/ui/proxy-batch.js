@@ -473,7 +473,7 @@ export function createProxyBatch({ ads, jobs, monitor, store = null, measure = n
     for (const t of todo) give(t.id);
     let results;
     try {
-      results = await ads.changeProfileProxies(todo.map((t) => ({ profileId: t.row.id, proxyId: t.id, acceptCountryChange: accept && mayCross(t.row, t.view) })));
+      results = await ads.changeProfileProxies(todo.map((t) => ({ profileId: t.row.id, proxyId: t.id, acceptCountryChange: accept && mayCross(t.row, t.view) })), { mayShare: () => true }); // owner 2026-12-10: in use is never a refusal
     } catch (err) {
       // A ProxyBookError of the whole call is thrown before the first write.
       const unwritten = err.name === 'ProxyBookError';
