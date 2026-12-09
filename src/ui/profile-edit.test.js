@@ -298,5 +298,35 @@ test('the page offers the edit only where the row shows the profile name, and th
   const read = (f) => fs.readFileSync(new URL(f, import.meta.url), 'utf8');
   assert.match(read('./public/app.js'), /const canRename = \(r\) => Boolean\(r\.p\) && !r\.email;/);
   for (const route of ['/api/profiles/name', '/api/profiles/group']) assert.ok(read('./server.js').includes(route), route);
-  assert.match(read('./server.js'), /createProfileEditor\(\{ ads, monitor, jobs, store, groups: actions\.groups \}\)/);
+  assert.match(read('./server.js'), /createProfileEditor\(\{ ads, monitor, jobs, store, groups: actions\.groups, linkName: actions\.linkByName \}\)/);
+});
+
+// Owner 2026-12-08: «tên profile mặc định sẽ là tên email được gán vào. hoặc sử dụng email đó để coi là email gán cho profile đó».
+test('a name that is an email is written in lower case and that email is linked to the profile', async () => {
+  const asked = [];
+  const t = setup();
+  const edit = createProfileEditor({ ads: { getProfile: async () => structuredClone(t.item), updateProfile: async (id, f) => { t.writes.push([id, f]); Object.assign(t.item, f); } }, monitor: t.monitor, jobs: { claims: new Map() }, store: { byProfile: () => null }, groups: {}, linkName: async (b) => (asked.push(b), { ok: true, text: `Đã gắn ${b.email}` }) });
+  const out = await edit.rename({ profileId: 'p1', name: ' Ai@Example.com ', base: 'Cũ' });
+  assert.deepEqual(t.writes, [['p1', { name: 'ai@example.com' }]]);
+  assert.deepEqual(asked, [{ profileId: 'p1', email: 'ai@example.com' }]);
+  assert.deepEqual(out, { changed: true, name: 'ai@example.com', email: { ok: true, text: 'Đã gắn ai@example.com' } });
+  // Already named so: nothing written, the link still made. A plain name links nothing.
+  asked.length = 0;
+  const again = await edit.rename({ profileId: 'p1', name: 'ai@example.com', base: 'ai@example.com' });
+  assert.equal(again.changed, false);
+  assert.equal(asked.length, 1);
+  asked.length = 0;
+  await edit.rename({ profileId: 'p1', name: 'Tên thường', base: 'ai@example.com' });
+  assert.deepEqual(asked, []);
+});
+
+test('a link refused after the rename is said, the name stays written', async () => {
+  const t = setup();
+  const edit = createProfileEditor({ ads: { getProfile: async () => structuredClone(t.item), updateProfile: async (id, f) => { t.writes.push([id, f]); Object.assign(t.item, f); } }, monitor: t.monitor, jobs: { claims: new Map() }, store: { byProfile: () => null }, groups: {}, linkName: async () => { throw Object.assign(new Error('x'), { status: 409 }); } });
+  const out = await edit.rename({ profileId: 'p1', name: 'b@example.com', base: 'Cũ' });
+  assert.deepEqual(out, { changed: true, name: 'b@example.com', email: { ok: false, text: 'Chưa gắn được email' } });
+});
+
+test('server.js hands the editor the link by name', () => {
+  assert.match(fs.readFileSync(new URL('./server.js', import.meta.url), 'utf8'), /linkName: actions\.linkByName/);
 });

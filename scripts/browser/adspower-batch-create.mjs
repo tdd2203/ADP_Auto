@@ -14,7 +14,7 @@ import { startProbeServer } from '../../src/browser/adspower/probe-server.js';
 import { addSeen, uaDataOf } from '../../src/browser/adspower/fingerprint-verify.js';
 import {
   planBatch, planDistribution, loadReport, saveReport, seenFromReport, splitPending, finishedIds, idsByName, emptyCreateBody,
-  fillFields, measureProfile, judge, noiseOverrides, selectRows, createOptions,
+  fillFields, measureProfile, judge, noiseOverrides, defaultNoiseMode, selectRows, createOptions,
 } from '../../src/browser/adspower/batch-create.js';
 
 let args;
@@ -29,8 +29,16 @@ if (!args.file || !args.group) { console.log(BATCH_HELP); process.exit(1); }
 if (!fs.existsSync(args.file)) { console.log(`template not found: ${args.file}`); process.exit(1); }
 
 const os = args.os ?? detectHostOs();
-const fpOverrides = noiseOverrides(args.noiseMode, os);
-const noise = args.noiseMode === 'batch';
+// No --noise-mode given: the host's default (clean on macOS; Windows stays batch). An explicit middle on Windows is refused.
+const noiseMode = args.noiseModeDefaulted ? defaultNoiseMode(os) : args.noiseMode;
+let fpOverrides;
+try {
+  fpOverrides = noiseOverrides(noiseMode, os);
+} catch (err) {
+  if (err.code !== 'MIDDLE_REFUSED') throw err;
+  console.log(err.message);
+  process.exit(1);
+}
 console.log(`host: ${HOST_OS_LABEL[os]} (detected ${process.platform}/${process.arch}${args.os ? `, overridden to ${args.os}` : ''}) -> profiles are ${os === 'mac' ? 'Apple Silicon Macs' : 'Windows x64 PCs'}`);
 
 // Checked before anything is read or sent, also in a dry run.
@@ -79,7 +87,7 @@ console.log(`group "${args.group}" -> ${groupId} (${groupCreated ? 'created' : '
 
 const existing = idsByName(await ads.listProfiles({ group_id: groupId }));
 const reportPath = args.report ?? path.join(PROJECT_ROOT, 'out', 'batch', `${path.basename(args.file, path.extname(args.file))}.report.json`);
-const report = loadReport(reportPath, { group: args.group, group_id: groupId, host_os: os, noise_mode: args.noiseMode, verify: args.verify });
+const report = loadReport(reportPath, { group: args.group, group_id: groupId, host_os: os, noise_mode: noiseMode, verify: args.verify });
 const seen = seenFromReport(report);
 const { pending, skipped, incomplete } = splitPending(prepared, existing, { ...args, finished: finishedIds(report) });
 for (const s of skipped) console.log(`  skip (name exists in group): ${s.record.name}`);
@@ -154,7 +162,7 @@ if (!args.verify) {
         if (m.createError) { retry(`create: ${m.createError}`); continue; }
         if (m.probeError) { retry(`probe: ${m.probeError}`); continue; }
         if (args.injectFail === task.index + 1 && task.attempt === 1) { failStreak--; retry('injected failure (--inject-fail, test only)'); continue; }
-        const verdict = judge({ os, measured: m.measured, created: m, preset: task.preset, allowedVersions, seen, headless: args.headless, noise });
+        const verdict = judge({ os, measured: m.measured, created: m, preset: task.preset, allowedVersions, seen, headless: args.headless, noiseMode });
         if (!verdict.ok) { retry(verdict.fails.join('; ')); continue; }
         everPassed = true;
         failStreak = 0;

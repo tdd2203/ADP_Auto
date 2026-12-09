@@ -38,6 +38,8 @@ import { savedProxies, proxyUsage, proxyHistory, proxyIdOf, isTestEmail, profile
 import { mailboxes } from './settings.js';
 import { publicGate } from './new-profile-gate.js';
 import { latestScores } from './scores.js';
+import { osFromUa } from './profile-os.js';
+import { readHiddenTrash } from './hidden-trash.js';
 
 export const PLAN_LIMIT_FILE = path.join(UI_DATA_DIR, 'plan-limit.json');
 export const DEFAULT_PLAN_LIMIT = 52;
@@ -179,7 +181,7 @@ export async function recycleBin(ads) {
 // held every "Đã lưu" cell on its placeholder. The vault keeps the last read for a minute; the server forgets it as soon
 // as a job starts or ends (deletes and restores are jobs). Checks that decide something (create, restore) call
 // recycleBin() itself, never this copy.
-const BIN_TTL_MS = 60_000;
+export const BIN_TTL_MS = 60_000;
 let binCache = null;
 export async function recycleBinCached(ads, { now = Date.now() } = {}) {
   if (binCache && now - binCache.at < BIN_TTL_MS) return binCache.list;
@@ -216,19 +218,23 @@ export function baselineBundles() {
 /** Where a profile id stands right now: active / stored / expired / lost, plus what we know of it. */
 function profileState(id, { monitor, binById, bundles }) {
   const p = monitor.profile(id);
-  if (p) return { status: 'active', profile: { id, no: p.no, name: p.name, groupName: p.groupName, open: monitor.openIds.has(id) } };
+  // The system the profile was made as (profile-os.js: from its User-Agent, kept after a delete; else the User-Agent of its saved bundle). '' = unknown: no logo.
+  const os = monitor.os?.of?.(id) || osFromUa(bundles.get(id)?.ua);
+  const withOs = (o) => (os ? { ...o, os } : o);
+  if (p) return { status: 'active', profile: withOs({ id, no: p.no, name: p.name, groupName: p.groupName, open: monitor.openIds.has(id) }) };
   const hit = binById.get(id);
   const b = bundles.get(id);
-  const profile = hit
+  const profile = withOs(hit
     ? { id, no: String(hit.profile_no ?? ''), name: String(hit.name ?? ''), groupName: String(hit.group_name ?? '') }
     : b
       ? { id, no: b.source.no, name: b.source.name, groupName: b.source.groupName }
-      : { id, no: '', name: '', groupName: '' };
+      : { id, no: '', name: '', groupName: '' });
   if (hit) return { status: 'stored', profile, daysLeft: daysLeft(hit), deletedAt: Number(hit.delete_time) * 1000 || null };
   return { status: b ? 'expired' : 'lost', profile, deletedAt: b?.deletedAt ? Date.parse(b.deletedAt) : null };
 }
 
-export async function buildVault({ ads, monitor, state, store }) {
+/** observe({ bin }): what was read from AdsPower, for the local database (the caller keeps only public columns). */
+export async function buildVault({ ads, monitor, state, store, observe = null }) {
   // Right after a server restart the profile list is not loaded yet: every count would read 0.
   if (!monitor.profilesAt) await monitor.tick({ full: true });
   // Read side by side: the recycle bin, the proxy list and the mailbox API do not wait for one another.
@@ -241,6 +247,7 @@ export async function buildVault({ ads, monitor, state, store }) {
       return null;
     }),
   ]);
+  try { observe?.({ bin }); } catch { /* a cache failure is not a failed read */ }
   const boxByEmail = new Map((boxes ?? []).map((m) => [m.email, m]));
   const binById = new Map(bin.map((x) => [String(x.profile_id), x]));
   const bundles = baselineBundles();
@@ -286,8 +293,9 @@ export async function buildVault({ ads, monitor, state, store }) {
     unlinked.push({ ...profileState(id, ctx), bundle: bundles.get(id) ?? null, fidelity: fidelitySummary(state.fidelity[id]), gate: publicGate(state.gate?.[id], monitor.profile(id)), score: scores.get(id) ?? null, ...extra });
   };
   for (const p of monitor.profiles) push(p.id, { isTest: p.isTest, proxyId: proxyIdOf(proxies, p) });
-  for (const x of bin) if (!String(x.name ?? '').startsWith('TEST')) push(String(x.profile_id), { isTest: false });
-  for (const [id, b] of bundles) push(id, { isTest: String(b.source.name).startsWith('TEST') });
+  const hidden = readHiddenTrash(); // "Xóa khỏi danh sách" (hidden-trash.js): still in AdsPower's bin, no longer shown here
+  for (const x of bin) if (!String(x.name ?? '').startsWith('TEST') && !hidden[String(x.profile_id)]) push(String(x.profile_id), { isTest: false });
+  for (const [id, b] of bundles) if (!hidden[id]) push(id, { isTest: String(b.source.name).startsWith('TEST') });
   const plan = planLimitInfo({ used: monitor.profiles.length });
 
   return {

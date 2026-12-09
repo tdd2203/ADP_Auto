@@ -18,10 +18,12 @@
 //   webgpu_switch        WebGLFP file, --disable-features     '1' / omitted: GPUAdapterInfo; '0': WebGPU disabled; '2': neither
 // webgpu_switch is part of webgl_config, which comes from the measurement: kept apart here, merged by rebuildFingerprint.
 // A drawn MAC address / device name is rebuilt as a custom one, so the new profile shows the SAME value.
-// "The computer's own" (MAC / device name / media devices / screen absent, noise off; not
+// "The computer's own" (MAC / device name / media devices / screen absent; not
 // the voices, see below) is never written, only named as a
 // gap: no profile may follow the real machine (owner), and a key AdsPower renamed would look the same as absent.
 // The field is then left out, as before these settings were read.
+// Noise is not part of this: it follows the source's seeds, off included (noiseModesForSeeds), since new macOS
+// profiles are made without canvas / WebGL-image / client-rects noise (owner, 2026-12-06).
 //
 // A Mac profile of the new path stores its screen as --screen-info with screen_resolution 'none' (mac-presets.js):
 // those launch args are carried, and screenForRebuild draws them for a Mac bundle that has none.
@@ -221,20 +223,14 @@ export function settingsForBundle(bundle) {
 const NOISE_MODES = { canvas: 'canvas_id', webgl_image: 'webgl_image_id', audio: 'audio_id', client_rects: 'client_rects_id' };
 
 /**
- * Noise modes for a profile rebuilt from these seeds ({} without seeds): '1' where the source has a seed. A null
- * seed means the source was launched without that noise (measured: audio 2026-11-15; canvas / webgl_image /
- * client_rects 2026-12-02, TEST, 155). Audio then is '0' (rule since 2026-11-15); the other three are left out, so
- * AdsPower's default (noise) applies: off would show the real machine's hash. noiseGaps names them.
+ * Noise modes for a profile rebuilt from these seeds ({} without seeds): '1' where the source has a seed, '0' where
+ * its seed is null, which means it was launched without that noise (measured: audio 2026-11-15; canvas /
+ * webgl_image / client_rects 2026-12-02, TEST, 155). The rebuild comes back as the source was. Leaving a mode out
+ * would turn the noise on (AdsPower's default): measured 2026-12-07 on 155 and 158 (out/score/round-29/), a source
+ * without canvas noise came back with another canvas and WebGL image. Without noise both show the computer's own.
  */
 export function noiseModesForSeeds(seeds) {
   return Object.fromEntries(Object.entries(NOISE_MODES)
-    .filter(([mode, id]) => seeds && id in seeds && (mode === 'audio' || seeds[id] !== null))
+    .filter(([, id]) => seeds && id in seeds)
     .map(([mode, id]) => [mode, seeds[id] === null ? '0' : '1']));
-}
-
-/** Gaps for the noises the source was launched without and a rebuild turns on (see noiseModesForSeeds). */
-export function noiseGaps(seeds) {
-  return Object.entries(NOISE_MODES)
-    .filter(([mode, id]) => mode !== 'audio' && seeds && seeds[id] === null)
-    .map(([mode]) => `${mode} noise is off on the source and on in the rebuilt profile`);
 }

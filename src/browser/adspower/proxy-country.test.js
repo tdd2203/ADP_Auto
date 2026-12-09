@@ -150,3 +150,29 @@ test('a measured profile is no longer "freshly created": the direct delete of ru
   await ads.measureProfileCountry('new');
   assert.equal(opens[0].gateOpen, undefined);
 });
+
+// Owner 2026-12-09: a deleted profile's proxy could not be used again (its country came from that profile only).
+test('keepProfileCountries: the country a profile about to be deleted tells is kept for its proxy, dated by its last open', async () => {
+  const now = Date.parse('2026-12-09T00:00:00Z');
+  const opened = Math.floor((now - 2 * 86_400_000) / 1000);
+  const leaving = { ...profile('a', PROXIES[0], 'vn'), last_open_time: String(opened) };
+  const ads = new FakeAds({ profiles: [leaving, profile('c', PROXIES[1], 'us')] });
+  assert.deepEqual(await ads.keepProfileCountries([leaving], { now }), ['1']);
+  ads.profiles = ads.profiles.filter((p) => p.profile_id !== 'a'); // deleted
+  assert.deepEqual(await ads.proxyCountry('1', { now }), { country: 'VN', source: 'open', measuredAt: new Date(opened * 1000).toISOString() });
+  assert.deepEqual([...new Set(ads.commands())].sort(), ['get-browser-list', 'get-proxy-list']); // nothing opened, nothing written to AdsPower
+});
+
+test('keepProfileCountries keeps nothing on doubt: other profiles disagree, an own measurement, no or old open, no country', async () => {
+  const now = Date.parse('2026-12-09T00:00:00Z');
+  const at = (days) => String(Math.floor((now - days * 86_400_000) / 1000));
+  const a = { ...profile('a', PROXIES[0], 'vn'), last_open_time: at(1) };
+  const ads = new FakeAds({ profiles: [a, profile('b', PROXIES[0], 'us')] });
+  assert.deepEqual(await ads.keepProfileCountries([a], { now }), []); // conflict stays a conflict
+  const stale = { ...profile('s', PROXIES[1], 'us'), last_open_time: at(40) };
+  const none = { ...profile('n', PROXIES[1], 'us') };
+  const blank = { ...profile('x', PROXIES[2], ''), last_open_time: at(1) };
+  const ads2 = new FakeAds({ profiles: [stale, none, blank] });
+  assert.deepEqual(await ads2.keepProfileCountries([stale, none, blank], { now }), []);
+  assert.equal(fs.existsSync(ads2.cfg.proxyCountryFile), false);
+});

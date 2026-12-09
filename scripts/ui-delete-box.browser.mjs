@@ -13,7 +13,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const PUB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'ui', 'public');
+const PUB = process.env.UI_PUBLIC ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'ui', 'public');
 const CHROME = [process.env.CHROME_BIN, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', '/usr/bin/google-chrome'].find((p) => p && fs.existsSync(p));
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -149,15 +149,16 @@ try {
   assert.equal(await ev(`document.querySelector('#dlg-title').textContent`), 'Xóa 3 profile');
   assert.equal(await ev(`[...document.querySelectorAll('#dlg li')].map((l) => l.textContent.trim()).join('|')`), '#1 khach1@example.com|#2 khach2@example.com|#3 khach3@example.com');
   assert.equal(await ev(`document.querySelectorAll('#dlg input[type="text"], #dlg input.input, #dlg textarea, #dlg select, #dlg input[type="radio"], #dlg [data-confirm], #dlg .note').length`), 0, 'no typing, no explanation box');
-  assert.equal(await ev(`document.querySelectorAll('#dlg input[type="checkbox"]').length + '|' + document.querySelector('#f-del-save').checked`), '1|false', 'one tick, off');
+  assert.equal(await ev(`document.querySelectorAll('#dlg input[type="checkbox"]').length + '|' + document.querySelector('#f-del-save').checked`), '1|true', 'one tick, on by default (owner 2026-12-07)');
   const texts = JSON.parse(await ev(`JSON.stringify([...document.querySelectorAll('#dlg h2, #dlg label, #dlg .del-line, #dlg button')].map((e) => e.textContent.trim()).filter(Boolean))`));
-  assert.ok(texts.includes('Đăng nhập sẽ mất.') && texts.every((t) => words(t) <= 6), `short texts: ${texts.join(' / ')}`);
+  assert.ok(texts.includes('Lưu rồi mới xóa.') && texts.every((t) => words(t) <= 6), `short texts: ${texts.join(' / ')}`);
   assert.match(await ev(`document.querySelector('#dlg [data-ok]').className`), /btn-danger/);
   assert.equal(await ev(`document.querySelector('#dlg [data-ok]').textContent + '|' + document.querySelector('#dlg [data-ok]').disabled`), 'Xóa 3 profile|false', 'one click is enough');
   await click('#f-del-save');
-  assert.equal(await ev(`document.querySelector('#f-del-line').textContent`), 'Lưu rồi mới xóa.');
-  await click('#f-del-save');
   assert.equal(await ev(`document.querySelector('#f-del-line').textContent`), 'Đăng nhập sẽ mất.');
+  await click('#f-del-save');
+  assert.equal(await ev(`document.querySelector('#f-del-line').textContent`), 'Lưu rồi mới xóa.');
+  await click('#f-del-save'); // unticked for the request below
   if (SHOTS) fs.writeFileSync(path.join(SHOTS, 'delete-3.png'), Buffer.from((await cdp('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
   // Unticked, one click: the server hears save:false and the three ids, nothing typed.
   await ev(`S.selected.add('p:p1'); S.selected.add('p:p2'); S.selected.add('p:p3'); S.selected.add('p:p4')`);
@@ -169,15 +170,14 @@ try {
   assert.equal(await ev(`S.moveErr.get('p:p2') + '|' + S.moveErr.get('p:p3')`), 'Đang mở. Đóng trước.|Chưa rõ: Làm mới');
   assert.equal(await ev(`!!byId('p1')`), false, 'the deleted row left the list at once');
   assert.equal(await ev(`document.querySelector('#dlg').open`), false);
-  // Not remembered: a new box starts unticked even after a ticked one.
+  // Not remembered: a new box starts ticked even after an unticked one.
   await ev(`deleteDialog(['p4'])`);
-  await click('#f-del-save');
   assert.equal(await ev(`document.querySelector('#f-del-line').textContent`), 'Lưu rồi mới xóa.');
   await click('#dlg [data-ok]');
   await until(`!document.querySelector('#dlg').open`, 'second box closed');
   assert.deepEqual([posted[1].profileIds, posted[1].save], [['p4'], true]);
   await ev(`deleteDialog(['p4'])`);
-  assert.equal(await ev(`document.querySelector('#f-del-save').checked`), false, 'the tick is not remembered');
+  assert.equal(await ev(`document.querySelector('#f-del-save').checked`), true, 'the tick is not remembered: on again');
   await ev(`document.querySelector('#dlg').close()`);
 
   // More than 8 profiles: the list scrolls inside itself, the box stays within 85 % of the window.

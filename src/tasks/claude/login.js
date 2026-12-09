@@ -251,7 +251,7 @@ async function typeEmailReliably(tab, email, log) {
   throw new Error(`Could not type the email correctly after 3 attempts — the field may have lost focus`);
 }
 
-async function loginClaudeAi(tab, { email, mail, log }) {
+async function loginClaudeAi(tab, { email, mail, log, stopAfterLink = false }) {
   // 1. Type the email and verify it landed (retries on focus loss)
   log('  typing email (human-like, verified)');
   await typeEmailReliably(tab, email, log);
@@ -289,6 +289,12 @@ async function loginClaudeAi(tab, { email, mail, log }) {
   //    navigation. The link is used only here, never opened on the mail server page.
   log('  opening login link in a new AdsPower tab');
   const magic = await tab.newTab(link);
+  // stopAfterLink (owner 2026-12-07, «khi dán link xong k cần thao tác gì cả, tất cả các việc sau tôi sẽ làm»):
+  // the link is open in the profile; no captcha wait, no check, nothing more.
+  if (stopAfterLink) {
+    log('  login link opened: the rest is left to the person');
+    return { success: false, href: '', linkOpened: true, handedOver: true };
+  }
   await sleep(5000);
 
   // 7. Handle captcha after magic link (second checkpoint), in the new tab
@@ -298,7 +304,7 @@ async function loginClaudeAi(tab, { email, mail, log }) {
   const href = await magic.run('location.href').catch(() => '');
   const success = !!href && !/\/login\b/.test(href);
   log(success ? '  login succeeded' : `  login may have failed (at ${href || 'unknown'})`);
-  return { success, href };
+  return { success, href, linkOpened: true };
 }
 
 // ---- registry -------------------------------------------------------------
@@ -311,14 +317,15 @@ export const SITE_LOGINS = {
  * Attempt to log into a site in an open profile's browser.
  * @param {string} wsUrl  CDP websocket from openProfile().ws
  * @param {string} site   e.g. "claude.ai"
- * @param {{ email:string, mail:import('./email-client.js').EmailClient, log?:Function }} opts
+ * @param {{ email:string, mail:import('./email-client.js').EmailClient, log?:Function, stopAfterLink?:boolean }} opts
+ *   stopAfterLink: return as soon as the login link is open (the browser is left to the person).
  */
-export async function loginSite(wsUrl, site, { email, mail, log = console.log }) {
+export async function loginSite(wsUrl, site, { email, mail, log = console.log, stopAfterLink = false }) {
   const spec = SITE_LOGINS[site];
   if (!spec) throw new Error(`No login handler for ${site}. Supported: ${Object.keys(SITE_LOGINS).join(', ')}`);
   const tab = await openTab(wsUrl, spec.url);
   try {
-    return await spec.handler(tab, { email, mail, log });
+    return await spec.handler(tab, { email, mail, log, stopAfterLink });
   } finally {
     await tab.close();
   }

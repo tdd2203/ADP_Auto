@@ -291,7 +291,7 @@ test('a create stores the public score of its gate run, without identity values'
 }));
 
 test('runNewProfileGate keeps the checks long enough to score them; a gate that could not measure has no score', async () => {
-  const created = { profile_id: 'p1', chrome_version: '155', host_os: 'windows', hardware_preset: 'desktop_rtx4060', launch_args: ['a'], languages: ['vi-VN'], country: 'VN', screen_resolution: '1920_1080' };
+  const created = { profile_id: 'p1', fingerprint_config: { canvas: '1', webgl_image: '1', client_rects: '1' }, chrome_version: '155', host_os: 'windows', hardware_preset: 'desktop_rtx4060', launch_args: ['a'], languages: ['vi-VN'], country: 'VN', screen_resolution: '1920_1080' };
   const r = await runNewProfileGate({ newProfileVersions: () => ['155'] }, created, { measure: async () => ({ probe: {}, gate: {}, kernel: '156' }) });
   assert.equal(r.score.score < 100, true);
   assert.ok(r.score.groups.some((g) => g.key === 'version' && g.state === 'fail'));

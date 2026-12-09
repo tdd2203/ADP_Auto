@@ -1,6 +1,7 @@
 // What this machine asks of saved data. The fact itself lives in src/platform (HOST_TRAITS); the
 // dashboard only reads it, so no operating-system branch exists here.
 import { HOST_TRAITS, detectHostOs } from '../platform/index.js';
+import { NOISE_MODES, defaultNoiseMode } from '../browser/adspower/batch-create.js';
 
 /** True where a profile can only be built from a bundle that carries a measurement of its source. */
 export function hostNeedsMeasuredBundle(os) {
@@ -8,6 +9,24 @@ export function hostNeedsMeasuredBundle(os) {
     return Boolean(HOST_TRAITS[os ?? detectHostOs()]?.rebuildNeedsMeasurement);
   } catch {
     return false; // unsupported host: nothing is created there anyway
+  }
+}
+
+/**
+ * The noise modes (noise-modes.js) a new profile may be made with on this host, default first: batch always, middle
+ * where HOST_TRAITS.middleNoise, clean where HOST_TRAITS.cleanNoise. The host's own default leads the list; the
+ * page reads "first = default". Unknown host: none.
+ */
+export function hostNoiseModes(os) {
+  try {
+    const traits = HOST_TRAITS[os ?? detectHostOs()];
+    if (!traits) return [];
+    const can = { batch: true, middle: traits.middleNoise === true, clean: traits.cleanNoise === true };
+    const list = NOISE_MODES.filter((m) => can[m]);
+    const first = defaultNoiseMode(os ?? detectHostOs());
+    return list.includes(first) ? [first, ...list.filter((m) => m !== first)] : list;
+  } catch {
+    return [];
   }
 }
 

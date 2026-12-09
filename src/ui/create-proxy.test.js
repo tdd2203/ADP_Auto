@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createActions, pickRefusal } from './actions.js';
 import { JobManager } from './jobs.js';
+import { createProxyHealth, RETEST_AFTER_MS } from './proxy-health.js';
 
 // 1, 2, 3 real (3 unmeasured); 7, 8 test.
 const PROXIES = [
@@ -26,7 +27,7 @@ function limitFile() {
   return path.join(dir, 'plan-limit.json');
 }
 
-function setup({ proxyLimit = 1, accounts = [], probe, extraAds = {}, reach } = {}) {
+function setup({ proxyLimit = 1, accounts = [], probe, extraAds = {}, reach, health, retest } = {}) {
   const t = { made: [], rows: [], jobs: [], accounts: [...accounts], logs: [], saved: null };
   let n = 0;
   t.ads = {
@@ -55,7 +56,7 @@ function setup({ proxyLimit = 1, accounts = [], probe, extraAds = {}, reach } = 
     },
   };
   t.claims = new Map();
-  t.actions = createActions({ reachOf: reach ?? (async () => ({ ok: true, ms: 1 })) /* never a real proxy */, listMailboxes: async () => null, /* never the real email system */ proxyBook: false, ads: t.ads, state: { gate: {} }, persist: () => {}, store, needsMeasured: false, limitFile: limitFile(),
+  t.actions = createActions({ ...(health ? { health } : {}), ...(retest ? { retest } : {}), reachOf: reach ?? (async () => ({ ok: true, ms: 1 })) /* never a real proxy */, listMailboxes: async () => null, /* never the real email system */ proxyBook: false, ads: t.ads, state: { gate: {} }, persist: () => {}, store, needsMeasured: false, limitFile: limitFile(),
     monitor: { profiles: [], raw: [], groups: [], openIds: new Set(), profile: () => null, tick: async () => {}, publish: () => {}, emailFor: () => '' },
     jobs: { create: (job) => { t.jobs.push(job); for (const c of job.claims ?? []) t.claims.set(c, t.jobs.length); return { id: t.jobs.length }; }, claims: t.claims },
     runGate: async () => ({ ok: true, passed: 26, total: 26, fails: [], reported: [], identity: null, score: null }),
@@ -101,10 +102,11 @@ test('request refused -> vault unchanged (nothing added, no start pages saved, n
   busy.claims.set('email:b@x.com', 9);
   await untouched(busy, { emails: two }, /Đang bận/);
   await untouched(setup(), { emails: ['xin chao'] }, /Không tạo profile nào/);
-  // a read that fails inside addEmails comes before its write too
+  // a read that fails inside addEmails comes before its write too (the saved proxies are read once, owner 2026-12-07)
   let reads = 0;
-  const flaky = setup({ extraAds: { call: async (cmd) => { if (cmd === 'get-proxy-list') { if (++reads > 1) throw new Error('đọc proxy lỗi'); return { list: PROXIES }; } return { list: [] }; } } });
+  const flaky = setup({ extraAds: { call: async (cmd) => { if (cmd === 'get-proxy-list') { reads++; throw new Error('đọc proxy lỗi'); } return { list: [] }; } } });
   await untouched(flaky, { emails: two }, /đọc proxy lỗi/);
+  assert.equal(reads, 1, 'one read of the saved proxies for the whole check');
 });
 
 test('room for one of two: the request goes on, the other row is refused in the job', async () => {
@@ -184,16 +186,16 @@ test('mixed: an automatic row before a picked one does not take its place', asyn
   assert.deepEqual([t.proxyOf('a@x.com'), t.proxyOf('b@x.com')], ['2', '1'], 'a would take #1 (lowest) without the hold');
 });
 
-test('the same proxy picked twice over the limit: the second row is refused alone with a reason, the first goes on', async () => {
+test('the same proxy picked twice over the limit: the second row (another domain) is refused alone with a reason, the first goes on', async () => {
   const t = setup();
-  await t.actions.quickCreate({ mode: 'email', emails: ['a@x.com', 'b@x.com', 'c@x.com'], proxies: { 'a@x.com': '1', 'b@x.com': '1' } });
+  await t.actions.quickCreate({ mode: 'email', emails: ['a@x.com', 'b@y.com', 'c@x.com'], proxies: { 'a@x.com': '1', 'b@y.com': '1' } });
   const job = t.jobs.at(-1);
-  assert.deepEqual(job.items.map((i) => i.key), ['a@x.com', 'c@x.com', 'b@x.com']);
+  assert.deepEqual(job.items.map((i) => i.key), ['a@x.com', 'c@x.com', 'b@y.com']);
   await t.run();
   assert.equal(t.proxyOf('a@x.com'), '1');
   assert.equal(t.proxyOf('c@x.com'), '2');
-  assert.equal(t.proxyOf('b@x.com'), undefined);
-  assert.deepEqual(t.row('b@x.com').slice(1), ['skipped', 'Proxy real-a.example: đang được dùng']);
+  assert.equal(t.proxyOf('b@y.com'), undefined);
+  assert.deepEqual(t.row('b@y.com').slice(1), ['skipped', 'Proxy real-a.example: đang được dùng']);
 });
 
 test('an unmeasured proxy, a test proxy for a real email, a missing proxy: each row refused alone; nothing is probed', async () => {
@@ -212,7 +214,7 @@ test('an unmeasured proxy, a test proxy for a real email, a missing proxy: each 
 test('a pick checked again when its turn comes: taken meanwhile -> that row errors, no profile', async () => {
   const t = setup();
   await t.actions.quickCreate({ mode: 'email', emails: ['a@x.com'], proxies: { 'a@x.com': '1' } });
-  t.accounts.push({ email: 'other@x.com', profileId: 'p9', proxyId: '1' }); // someone took #1 since the request
+  t.accounts.push({ email: 'other@y.com', profileId: 'p9', proxyId: '1' }); // someone of another domain took #1 since the request
   const r = await t.run();
   assert.equal(r.failed, 1);
   assert.match(t.row('a@x.com')[2], /Proxy real-a\.example: đang được dùng/);
@@ -374,4 +376,122 @@ test('what did not connect for one row is not tried again for the next, and "no 
   assert.equal(r.failed, 1);
   assert.equal(tried.filter((id) => id === '1').length, 1);
   assert.ok(t.rows.some((x) => x[0] === 'b@x.com' && x[2] === 'Hết proxy trống kết nối được'), JSON.stringify(t.rows.filter((x) => x[1] === 'error')));
+});
+
+// ---- D4: "Hết proxy trống" is not said while proxies are out only for an OLD failure ------------------------------------
+const lostAt = (clock, ageMs) => [{ id: '1', host: 'real-a.example', port: '1', kind: 'lost', at: clock - ageMs }, { id: '2', host: 'real-b.example', port: '1', kind: 'lost', at: clock - ageMs }];
+
+test('every free proxy is out for a failure older than the retest age: they are tried once more before "Hết proxy trống"', async () => {
+  const clock = 1_800_000_000_000;
+  const tried = [];
+  const reach = async (p) => { tried.push(p.id); return { ok: true, ms: 1 }; };
+  const health = createProxyHealth({ reach, now: () => clock });
+  health.load(lostAt(clock, RETEST_AFTER_MS + 60_000));
+  assert.deepEqual(health.downIds([{ id: '1', host: 'real-a.example', port: '1' }, { id: '2', host: 'real-b.example', port: '1' }]), ['1', '2'], 'both are out');
+  const t = setup({ health, reach });
+  await t.actions.quickCreate({ mode: 'email', emails: ['a@x.com'] });
+  const r = await t.run();
+  assert.equal(r.failed, 0, JSON.stringify(t.rows.filter((x) => x[1] === 'error')));
+  assert.ok(tried.length >= 2, `the old failures were tested again (${tried})`);
+  assert.equal(t.made.length, 1, 'and a profile was made with one of them');
+});
+
+test('a failure younger than the retest age is not retried (it is still believed); and the retest happens once, not in a loop', async () => {
+  const clock = 1_800_000_000_000;
+  const tried = [];
+  const reach = async (p) => { tried.push(p.id); return { ok: false, why: 'quá 8 giây' }; };
+  const young = createProxyHealth({ reach, now: () => clock });
+  young.load(lostAt(clock, 60_000));
+  const t1 = setup({ health: young, reach });
+  await t1.actions.quickCreate({ mode: 'email', emails: ['a@x.com'] });
+  await t1.run();
+  assert.deepEqual(tried, [], 'nothing was tested: they failed a minute ago');
+  assert.ok(t1.rows.some((x) => x[2] === 'Hết proxy trống kết nối được'));
+  const old = createProxyHealth({ reach, now: () => clock });
+  old.load(lostAt(clock, RETEST_AFTER_MS + 1000));
+  const t2 = setup({ health: old, reach });
+  await t2.actions.quickCreate({ mode: 'email', emails: ['a@x.com'] });
+  await t2.run();
+  assert.deepEqual([...tried].sort(), ['1', '2'], 'each old failure is tested exactly once');
+  assert.ok(t2.rows.some((x) => x[2] === 'Hết proxy trống kết nối được'), 'still dead: now it is said');
+  assert.equal(t2.made.length, 0);
+});
+
+// ---- the retest before "Hết proxy trống" is bounded ---------------------------------------------------------------------
+function manyOld(n) {
+  const added = Array.from({ length: n }, (_, i) => ({ proxy_id: String(100 + i), type: 'http', host: `old-${i}.example`, port: '1' }));
+  for (const p of added) { PROXIES.push(p); COUNTRY[p.proxy_id] = 'VN'; }
+  return () => { for (const p of added) { PROXIES.splice(PROXIES.indexOf(p), 1); delete COUNTRY[p.proxy_id]; } };
+}
+const lostMany = (clock, ageMs, n) => Array.from({ length: n }, (_, i) => ({ id: String(100 + i), host: `old-${i}.example`, port: '1', kind: 'lost', at: clock - ageMs }));
+
+test('the retest of old failures tries at most 5 proxies, 3 at a time', async () => {
+  const undo = manyOld(10);
+  try {
+    const clock = 1_800_000_000_000;
+    const tried = [];
+    let now = 0;
+    let most = 0;
+    const reach = async (p) => {
+      tried.push(p.id);
+      most = Math.max(most, ++now);
+      await new Promise((r) => setTimeout(r, 15));
+      now--;
+      return { ok: false, why: 'quá 8 giây' };
+    };
+    const health = createProxyHealth({ reach, now: () => clock, gapMs: 0 });
+    health.load([...lostAt(clock, RETEST_AFTER_MS + 1000), ...lostMany(clock, RETEST_AFTER_MS + 1000, 10)]);
+    const t = setup({ health, reach });
+    await t.actions.quickCreate({ mode: 'email', emails: ['a@x.com'] });
+    await t.run();
+    assert.ok(tried.length >= 1 && tried.length <= 5, `tried ${tried.length} old proxies, ${tried}`);
+    assert.ok(most <= 3, `at most 3 at once (saw ${most})`);
+  } finally {
+    undo();
+  }
+});
+
+test('the retest gives up after its time cap: a proxy that never answers does not hold the row', async () => {
+  const undo = manyOld(2);
+  try {
+    const clock = 1_800_000_000_000;
+    const reach = (p) => (/^old-/.test(p.host) || /^real-/.test(p.host) ? new Promise(() => {}) : Promise.resolve({ ok: true, ms: 1 }));
+    const health = createProxyHealth({ reach, now: () => clock });
+    health.load([...lostAt(clock, RETEST_AFTER_MS + 1000), ...lostMany(clock, RETEST_AFTER_MS + 1000, 2)]);
+    const t = setup({ health, reach, retest: { ms: 60 } });
+    await t.actions.quickCreate({ mode: 'email', emails: ['a@x.com'] });
+    const began = Date.now();
+    await t.run();
+    assert.ok(Date.now() - began < 3000, 'the row ended');
+    assert.ok(t.rows.some((x) => x[2] === 'Hết proxy trống kết nối được' || x[1] === 'error'), JSON.stringify(t.rows));
+  } finally {
+    undo();
+  }
+});
+
+// Owner 2026-12-08: «nếu 1 email chung gốc domain cho phép nó sử dụng chung proxy».
+test('emails of one root domain may pick the same proxy; an email of another domain may not', async () => {
+  const t = setup();
+  await t.actions.quickCreate({ mode: 'email', emails: ['a@shop.example', 'b@mail.shop.example', 'c@other.example'], proxies: { 'a@shop.example': '1', 'b@mail.shop.example': '1', 'c@other.example': '1' } });
+  await t.run();
+  assert.deepEqual([t.proxyOf('a@shop.example'), t.proxyOf('b@mail.shop.example')], ['1', '1']);
+  assert.equal(t.proxyOf('c@other.example'), undefined);
+  assert.match(t.row('c@other.example')[2], /đang được dùng/);
+});
+
+test('a picked proxy an email of the same root domain holds is taken; a public mailbox provider is never a domain', async () => {
+  const same = setup({ accounts: [{ email: 'old@shop.example', profileId: 'p9', proxyId: '1' }] });
+  await same.actions.quickCreate({ mode: 'email', emails: ['n@shop.example'], proxies: { 'n@shop.example': '1' } });
+  await same.run();
+  assert.equal(same.proxyOf('n@shop.example'), '1');
+  const gmail = setup({ accounts: [{ email: 'old@gmail.com', profileId: 'p9', proxyId: '1' }] });
+  await assert.rejects(gmail.actions.quickCreate({ mode: 'email', emails: ['n@gmail.com'], proxies: { 'n@gmail.com': '1' } }), /đang được dùng/);
+  assert.equal(gmail.jobs.length, 0);
+});
+
+test('the automatic pick never shares: a row with no pick still gets an unused proxy', async () => {
+  const t = setup({ accounts: [{ email: 'old@shop.example', profileId: 'p9', proxyId: '1' }] });
+  await t.actions.quickCreate({ mode: 'email', emails: ['n@shop.example'] });
+  await t.run();
+  assert.equal(t.proxyOf('n@shop.example'), '2');
 });

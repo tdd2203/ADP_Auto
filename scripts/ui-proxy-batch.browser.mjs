@@ -21,7 +21,7 @@ import { readJson } from '../src/ui/read-json.js';
 import { JobManager } from '../src/ui/jobs.js';
 import { publicProfile } from '../src/ui/monitor.js';
 
-const PUB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'ui', 'public');
+const PUB = process.env.UI_PUBLIC ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'ui', 'public');
 const CHROME = [process.env.CHROME_BIN, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', '/usr/bin/google-chrome'].find((p) => p && fs.existsSync(p));
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -186,7 +186,7 @@ try {
     const base = dlg.open ? dlg : document.querySelector('#bulk');
     const d = base.getBoundingClientRect(); const body = dlg.open ? dlg.querySelector('.q2-body, .dlg-body') : base;
     const long = [...base.querySelectorAll('button, label > span, .q2-rlab, .q2-lbl, .pw-note, .note, summary, h2, .bulk-count')].filter(seen).filter((e) => !e.closest('.q2-prow, .cr-px, .q2-pxl .q2-rlab, .cr-pk')).map((e) => e.innerText.trim()).filter((t) => t.split(/\\s+/).filter((w) => w !== '·').length > 6);
-    return { hp: +(d.height / innerHeight * 100).toFixed(1), w: Math.round(d.width), x: body.scrollWidth - body.clientWidth, scroll: dlg.open ? body.scrollHeight - body.clientHeight : 0, long, numbers: [...base.querySelectorAll('.q2-pname, .cr-px, .pw, .bulk, .q2-det-h')].map((e) => e.innerText).join().match(/#\\d+/g)?.join() ?? '' }; })()`;
+    return { hp: +(document.querySelector('dialog').matches(':modal') ? d.height / innerHeight * 100 : 0).toFixed(1), w: Math.round(d.width), x: body.scrollWidth - body.clientWidth, scroll: dlg.open ? body.scrollHeight - body.clientHeight : 0, long, numbers: [...base.querySelectorAll('.q2-pname, .cr-px, .pw, .bulk, .q2-det-h')].map((e) => e.innerText).join().match(/#\\d+/g)?.join() ?? '' }; })()`;
   const faults = [];
   const look = async (name) => {
     for (const [w, h, theme] of [[1440, 900, 'dark'], [2560, 1300, 'dark'], [1440, 900, 'light']]) {
@@ -264,6 +264,8 @@ try {
   // ---- 3. Cài đặt › Proxy: tag many at once, and a tag for a whole paste ----
   await ev(`S.selected.clear(); renderRows(); openSettings('proxy', false)`);
   await until(`document.querySelectorAll('[data-q2-tick]').length >= 16`, 'settings list with ticks');
+  // Opening the list tests nothing by itself (owner 2026-12-05): "Thử tất cả" asks for it.
+  await ev(`document.querySelector('[data-q2-reach="all"]').click()`);
   await until(`!REACH.busy && REACH.by.size >= 16`, 'connections tried');
   const state = (i) => ev(`document.querySelector('.q2-prow[data-q2-row="${i}"] .q2-pst').textContent + '|' + (document.querySelector('.q2-prow[data-q2-row="${i}"] .q2-pst .dot')?.className ?? '')`);
   assert.equal(await state(13), 'Mất kết nối|dot bad', 'free and not connecting: said instead of "Trống"');

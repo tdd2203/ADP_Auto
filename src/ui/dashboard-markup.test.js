@@ -45,8 +45,10 @@ test('top bar: no Công cụ menu; its entries live in Cài đặt (owner 2026-1
   const html = read('index.html');
   const app = read('app.js');
   const views = read('views.js');
-  const bar = html.slice(html.indexOf('<div class="bar">'), html.indexOf('</div>\n    <nav'));
-  assert.deepEqual([...bar.matchAll(/<button id="([\w-]+)"/g)].map((m) => m[1]), ['btn-refresh', 'btn-settings', 'btn-create']);
+  // v23: the toolbar holds the sidebar toggle, refresh and Tạo profile; the gear (Cài đặt) is at the foot of the sidebar
+  const bar = html.slice(html.indexOf('<div class="bar">'), html.indexOf('</header>'));
+  assert.deepEqual([...bar.matchAll(/<button id="([\w-]+)"/g)].map((m) => m[1]), ['btn-side', 'btn-refresh', 'btn-create']);
+  assert.match(html.slice(html.indexOf('<aside'), html.indexOf('</aside>')), /<button id="btn-settings"/);
   assert.doesNotMatch(html + app, /btn-tools|openToolsMenu|data-menu="tools"/);
   // Thêm email vào kho (no profile made) and the full Chrome table stay reachable from Cài đặt.
   assert.match(views, /id="q2-sys-add"/);

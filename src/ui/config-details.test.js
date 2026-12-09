@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { OS_ICON_SOURCE } from './os-icon-source.js';
 
 const css = fs.readFileSync(new URL('./public/style.css', import.meta.url), 'utf8');
 const rule = (sel) => {
@@ -24,7 +25,7 @@ function loadViews() {
     icon: () => '', $: () => null, $$: () => [], S: {}, api: async () => ({}), skeleton: () => '', info: () => '', setHtml: noop,
   };
   vm.createContext(ctx);
-  vm.runInContext(`${fs.readFileSync(new URL('./public/views.js', import.meta.url), 'utf8')}\n;globalThis.__t = { cfgDetails, cfgItem, say, sourceName, hasMore, CFG };`, ctx);
+  vm.runInContext(`${OS_ICON_SOURCE}\n${fs.readFileSync(new URL('./public/views.js', import.meta.url), 'utf8')}\n;globalThis.__t = { cfgDetails, cfgItem, say, sourceName, hasMore, CFG };`, ctx);
   return ctx.__t;
 }
 

@@ -135,6 +135,15 @@ function rebuiltMacScreen(input) {
 /** AdsPower's replaced SpeechVoices list on macOS has exactly this many entries (reference, measured there). */
 export const MAC_FAKE_VOICE_COUNT = 67;
 
+/**
+ * Kernel majors whose canvas gives another raster on its FIRST read than on the later ones, with the exact size of
+ * that step on the gate probe's drawing: bytes that differ and the largest difference. Only a value measured with
+ * the installed Chrome of that major belongs here; a major that is not listed must read the same every time.
+ * 158 (2026-12-07, installed Chrome 158.0.8127.108 and AdsPower kernel 158.0.8127.37, noise off and on, this Mac
+ * Studio M4 Max; out/score/round-29/): 14 bytes by 1. Another chip or macOS may give other numbers: measure again.
+ */
+export const MAC_CANVAS_READ_SHIFT = Object.freeze({ 158: Object.freeze({ bytes: 14, maxDelta: 1 }) });
+
 export const GATE_RULES = Object.freeze({
   windows: Object.freeze({
     arch: 'x86',
@@ -229,6 +238,7 @@ export const GATE_RULES = Object.freeze({
     windowFitsWhenHidden: true,
     menuBarWhenShown: true,
     canvasStableEnforced: true, // the reference's root cause
+    canvasReadShift: MAC_CANVAS_READ_SHIFT,
     voices: (gate) => Number(gate.voicesCount) > 0 && Number(gate.voicesCount) !== MAC_FAKE_VOICE_COUNT,
     ownFonts: (gate) => gate.fontsMacOnly,
     foreignFonts: (gate) => gate.fontsWindowsOnly,

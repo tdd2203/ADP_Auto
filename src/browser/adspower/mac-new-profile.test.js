@@ -8,6 +8,7 @@ import path from 'node:path';
 import { AdsPower } from './index.js';
 import { presetsForOs, pickPreset, MAC_PRESETS, WINDOWS_PRESETS } from './hardware-presets.js';
 import { verifyProfile, identityOf, newSeen, addSeen } from './fingerprint-verify.js';
+import { judge } from './batch-create.js';
 import { screenSwitches } from './noise.js';
 import { HOST_TRAITS, GATE_RULES, macScreenLaunchArgs, macClientHints, macUserAgent, parseScreenInfoArg, parseMacDisplays, versionNumber } from '../../platform/index.js';
 
@@ -262,3 +263,128 @@ test('parseMacDisplays: logical size and dpr per display, from system_profiler',
   assert.deepEqual(parseMacDisplays(json), [{ width: 3840, height: 2160, dpr: 1 }, { width: 1512, height: 982, dpr: 2 }, { width: 1470, height: 956, dpr: 2 }]);
   assert.deepEqual(parseMacDisplays({}), []);
 });
+
+// ---- noise modes (noise-modes.js): the gate judges the seeds of the mode the profile was created with --------------
+const middleSeeds = { canvas_id: 11, webgl_image_id: null, audio_id: 13, client_rects_id: null };
+const MODE_ARGS = { noiseMode: 'middle', seeds: middleSeeds };
+const NOISE_CHECKS = ['noise:canvas_id', 'noise:webgl_image_id', 'noise:audio_id', 'noise:client_rects_id', 'noiseExtra:webgl_image_id', 'noiseExtra:client_rects_id'];
+const noiseChecks = (over) => verifyProfile(args(over)).checks.filter((c) => NOISE_CHECKS.includes(c.id)).map((c) => `${c.id}=${c.ok}`);
+
+test('noise mode middle: canvas_id and audio_id present, webgl_image_id and client_rects_id absent, the other 24 checks as before', () => {
+  const r = verifyProfile(args({ ...MODE_ARGS, seen: newSeen() }));
+  assert.deepEqual(r.fails, []);
+  assert.deepEqual(noiseChecks(MODE_ARGS), ['noise:canvas_id=true', 'noise:audio_id=true', 'noiseExtra:webgl_image_id=true', 'noiseExtra:client_rects_id=true']);
+  assert.ok(r.checks.some((c) => c.id === 'dedupCanvas' && c.ok), 'canvas dedup still runs: canvas hash + canvas_id');
+  assert.ok(r.checks.some((c) => c.id === 'canvasStable' && c.enforced), 'canvas stays enforced as in batch');
+});
+
+test('noise mode middle: each way the seeds do not match the mode fails with its own check name', () => {
+  const fails = (seeds, extra = {}) => verifyProfile(args({ noiseMode: 'middle', seeds: { ...middleSeeds, ...seeds }, ...extra })).fails;
+  assert.deepEqual(fails({ webgl_image_id: 12 }), ['noiseOn(webgl_image_id) but mode middle has it off']);
+  assert.deepEqual(fails({ client_rects_id: -5 }), ['noiseOn(client_rects_id) but mode middle has it off']);
+  assert.deepEqual(fails({ canvas_id: null }), ['noiseOff(canvas_id)']);
+  assert.deepEqual(fails({ audio_id: null }), ['noiseOff(audio_id)']);
+  assert.deepEqual(fails({ canvas_id: null }, { seen: newSeen() }).sort(), ['noCanvasSeed', 'noiseOff(canvas_id)']);
+  // the canvas hash and canvas_id are still deduplicated against earlier profiles of the run
+  const seen = addSeen(newSeen(), identityOf({ os: 'mac', probe: good().probe, gate: good().gate, seeds: middleSeeds }));
+  assert.ok(fails({}, { seen }).some((f) => /^duplicateCanvas/.test(f)));
+  // an unstable canvas read-back fails as in batch
+  assert.equal(fails({}, withGate({ canvasDiff1b: 3 })).length, 1);
+  assert.match(fails({}, withGate({ canvasDiff1b: 3 }))[0], /canvasInstability/);
+  assert.throws(() => verifyProfile(args({ noiseMode: 'mid' })), /unknown noise mode/);
+});
+
+test('noise mode batch needs the three seeds as before; clean needs none; the boolean noise still works and noiseMode wins', () => {
+  assert.deepEqual(noiseChecks({ noiseMode: 'batch' }), ['noise:canvas_id=true', 'noise:webgl_image_id=true', 'noise:audio_id=true']);
+  assert.deepEqual(failedIds({ noiseMode: 'batch', seeds: middleSeeds }), ['noise:webgl_image_id']); // a middle profile judged as batch: 25/26, round 24
+  assert.deepEqual(noiseChecks({ noiseMode: 'clean', seeds: { canvas_id: null, webgl_image_id: null, audio_id: 13, client_rects_id: null }, ...withGate({ canvasDecodedDiff: 0 }) }), []);
+  assert.deepEqual(failedIds({ noise: true }), failedIds({ noiseMode: 'batch' }));
+  assert.deepEqual(failedIds({ noise: true, seeds: middleSeeds }), ['noise:webgl_image_id']);
+  assert.deepEqual(noiseChecks({ noise: false }), []);
+  assert.deepEqual(failedIds({ noise: false }), ['canvasStable']); // decodedDiff 21 with canvas noise off
+  assert.deepEqual(failedIds({ noise: false, noiseMode: 'batch' }), []); // noiseMode wins over the boolean
+  assert.deepEqual(failedIds({ noise: true, noiseMode: 'clean', ...withGate({ canvasDecodedDiff: 0 }) }), []);
+  assert.deepEqual(failedIds({}), []); // no parameter: batch, as before
+});
+
+test('judge takes noiseMode; middle is refused with a clear message on Windows, whose gate keeps judging batch', () => {
+  const created = { chrome_version: '155', languages: ['en-US', 'en'], country: 'us', screen_resolution: 'none', launch_args: ARGS };
+  const judged = (extra) => judge({ os: 'mac', measured: good(), created, preset: m4max, allowedVersions: ['155'], seen: newSeen(), headless: true, hostChip: 'Apple M4 Max', ...extra });
+  assert.deepEqual(judged({ noiseMode: 'middle', measured: { ...good(), seeds: middleSeeds } }).fails, []);
+  assert.deepEqual(judged({ noise: true, measured: { ...good(), seeds: middleSeeds } }).fails, ['noiseOff(webgl_image_id)']);
+  assert.deepEqual(judged({ noiseMode: 'batch' }).fails, []);
+  assert.throws(() => verifyProfile({ ...args({ os: 'windows' }), os: 'windows', noiseMode: 'middle' }), (e) => e.code === 'MIDDLE_REFUSED' && /cannot be judged on Windows/.test(e.message));
+});
+
+// ---- per-field noise: any of the 8 combinations of canvas / webgl_image / client_rects is judged per field ---------------
+import { noiseFieldsOf, isMeasuredNoise, noiseModeOf, noiseFields as namedFields, NOISE_MODES, noiseOverrides } from './batch-create.js';
+
+const COMBOS = [0, 1, 2, 3, 4, 5, 6, 7].map((n) => ({ canvas: String(n & 1), webgl_image: String((n >> 1) & 1), client_rects: String((n >> 2) & 1), audio: '1' }));
+const SEED_OF = { canvas: 'canvas_id', webgl_image: 'webgl_image_id', client_rects: 'client_rects_id', audio: 'audio_id' };
+const seedsFor = (fields) => Object.fromEntries(Object.entries(SEED_OF).map(([f, k], i) => [k, fields[f] === '1' ? 11 + i : null]));
+const fieldGate = (fields) => (fields.canvas === '0' ? withGate({ canvasDecodedDiff: 0 }) : {});
+const failsOf = (fields, seeds) => verifyProfile(args({ noiseFields: fields, seeds, seen: newSeen(), ...fieldGate(fields) })).fails;
+
+test('per-field noise: all 8 combinations pass with the seeds of their fields, fail on a seed that should be absent or is missing', () => {
+  for (const fields of COMBOS) {
+    const label = JSON.stringify(fields);
+    assert.deepEqual(failsOf(fields, seedsFor(fields)), [], label);
+    for (const [field, key] of Object.entries(SEED_OF)) {
+      if (field === 'audio' || isClean(fields)) continue; // clean keeps its exact legacy check set: no seed check (count 22)
+      if (fields[field] === '0') {
+        assert.ok(failsOf(fields, { ...seedsFor(fields), [key]: 99 }).some((f) => f.startsWith(`noiseOn(${key})`)), `${label}: ${key} present while off`);
+      } else if (!(field === 'client_rects' && modeFieldsAreBatch(fields))) {
+        assert.ok(failsOf(fields, { ...seedsFor(fields), [key]: null }).some((f) => f === `noiseOff(${key})`), `${label}: ${key} absent while on`);
+      }
+    }
+  }
+});
+const isClean = (f) => f.canvas === '0' && f.webgl_image === '0' && f.client_rects === '0';
+const modeFieldsAreBatch = (f) => f.canvas === '1' && f.webgl_image === '1' && f.client_rects === '1';
+
+test('per-field noise: canvas off judges like clean (decodedDiff 0, canvas out of the dedup), canvas on like middle / batch', () => {
+  for (const fields of COMBOS) {
+    const r = verifyProfile(args({ noiseFields: fields, seeds: seedsFor(fields), seen: newSeen(), ...fieldGate(fields) }));
+    assert.equal(r.checks.some((c) => c.id === 'dedupCanvas'), fields.canvas === '1', JSON.stringify(fields));
+    if (fields.canvas === '0') assert.deepEqual(failedIds({ noiseFields: fields, seeds: seedsFor(fields) }), ['canvasStable'], 'decodedDiff 21 fails with canvas noise off');
+  }
+});
+
+test('per-field noise: the named modes equal their field path, with the same checks', () => {
+  for (const mode of NOISE_MODES) {
+    const fields = namedFields(mode);
+    const extra = { seeds: seedsFor(fields), seen: newSeen(), ...fieldGate(fields) };
+    const named = verifyProfile(args({ noiseMode: mode, ...extra }));
+    const perField = verifyProfile(args({ noiseFields: fields, ...extra }));
+    assert.deepEqual(perField.checks, named.checks, mode);
+    assert.equal(noiseModeOf(fields), mode);
+    assert.ok(isMeasuredNoise(fields), mode);
+  }
+});
+
+test('per-field noise: isMeasuredNoise is true for the three measured combinations on macOS only; fields read from a config fill host defaults', () => {
+  const measured = COMBOS.filter((f) => isMeasuredNoise(f));
+  assert.equal(measured.length, 3);
+  assert.equal(isMeasuredNoise(namedFields('batch'), 'windows'), false);
+  assert.deepEqual(noiseFieldsOf({}, 'mac'), namedFields('clean'));
+  assert.deepEqual(noiseFieldsOf({ webgl_image: 1 }, 'mac'), { canvas: '0', webgl_image: '1', audio: '1', client_rects: '0' });
+  assert.deepEqual(noiseFieldsOf({}, 'windows'), namedFields('batch'));
+  assert.throws(() => noiseFieldsOf({ audio: '0' }), /audio/);
+  assert.throws(() => noiseFieldsOf({ canvas: 'x' }), /0 or 1/);
+});
+
+test('per-field noise: Windows keeps refusing every combination without rules; the create path takes explicit fields', () => {
+  for (const fields of COMBOS) {
+    const named = modeOfFieldsName(fields);
+    if (named === 'batch') { assert.doesNotThrow(() => verifyProfile({ ...args({ os: 'windows' }), os: 'windows', noiseFields: fields })); continue; }
+    if (named === 'middle') { assert.throws(() => verifyProfile({ ...args({ os: 'windows' }), os: 'windows', noiseFields: fields }), (e) => e.code === 'MIDDLE_REFUSED'); continue; }
+    if (named === 'clean') continue; // judged as before (the create path refuses it)
+    assert.throws(() => verifyProfile({ ...args({ os: 'windows' }), os: 'windows', noiseFields: fields }), (e) => e.code === 'NOISE_REFUSED', JSON.stringify(fields));
+    assert.throws(() => noiseOverrides(fields, 'windows'), (e) => e.code === 'NOISE_REFUSED');
+    assert.deepEqual(noiseOverrides(fields, 'mac'), { canvas: fields.canvas, webgl_image: fields.webgl_image, client_rects: fields.client_rects });
+  }
+  assert.deepEqual(noiseOverrides('clean', 'mac'), { canvas: '0', webgl_image: '0', client_rects: '0' });
+  assert.deepEqual(noiseOverrides({ canvas: '1' }, 'mac'), { canvas: '1', webgl_image: '0', client_rects: '0' });
+});
+function modeFieldsName(f) { return NOISE_MODES.find((m) => ['canvas', 'webgl_image', 'client_rects'].every((k) => namedFields(m)[k] === f[k])) ?? null; }
+const modeOfFieldsName = modeFieldsName;

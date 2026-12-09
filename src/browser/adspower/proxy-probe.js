@@ -11,9 +11,11 @@ import { pickByShare } from './kernel.js';
 import { readLedgerVersions } from './kernel-settings.js';
 import { localCheck } from './proxy-detect.js';
 import { FRESH_FORBIDDEN } from './new-profile-plan.js';
-import { COUNTRY_OPEN, ProxyCountryError, measureProfileCountry, proxyCountries, savedProxies, ofProxy, ofProfile } from './proxy-country.js';
+import { COUNTRY_OPEN, ProxyCountryError, measureProfileCountry, proxyCountries, savedProxies, ofProxy, ofProfile, isProbeName } from './proxy-country.js';
 
 export const PROBE_PREFIX = 'PROBE-';
+/** A probe left behind is nobody's use of its proxy (proxy-book.js). */
+export { isProbeName };
 
 export class ProbeError extends Error {
   /**
@@ -196,13 +198,18 @@ export async function assertDeletable(ads, registry, profileId) {
   if (!openedOnlyByUs(entry, found.last_open_time)) refuse(profileId, 'PROBE_OPENED_ELSEWHERE', 'AdsPower ghi một lần mở không phải lần đo');
 }
 
-/** The direct delete of the exception. Closes first, checks every condition, deletes this one profile. */
-async function deleteProbe(ads, registry, profileId) {
+/**
+ * The direct delete of the exception. Closes first (`closed`: the measurement already closed it and saw it Inactive),
+ * checks every condition, deletes this one profile.
+ */
+async function deleteProbe(ads, registry, profileId, { closed = false } = {}) {
   if (!registry.has(profileId)) ownProbe(registry, profileId); // throws before anything touches the profile
-  try {
-    await ads.closeAndConfirm(profileId);
-  } catch (err) {
-    throw new ProbeError('PROBE_STILL_OPEN', `Không xóa thẳng profile dò ${profileId}: trình duyệt chưa đóng được. ${KEEP}`, { profileId, cause: err });
+  if (!closed) {
+    try {
+      await ads.closeAndConfirm(profileId);
+    } catch (err) {
+      throw new ProbeError('PROBE_STILL_OPEN', `Không xóa thẳng profile dò ${profileId}: trình duyệt chưa đóng được. ${KEEP}`, { profileId, cause: err });
+    }
   }
   await assertDeletable(ads, registry, profileId);
   // Something may have been sent to the profile while the list call ran: look once more, nothing awaited between.
@@ -216,8 +223,8 @@ async function deleteProbe(ads, registry, profileId) {
 }
 
 /** Is a profile on this proxy open right now? The probe must not run beside it. */
-async function openOnProxy(ads, endpoint, account) {
-  const sharing = (await ads.listProfiles({}, { account })).filter((p) => ofProfile(p) === endpoint);
+async function openOnProxy(ads, endpoint, account, profiles) {
+  const sharing = profiles.filter((p) => ofProfile(p) === endpoint);
   if (!sharing.length) return [];
   const opened = new Set(((await ads.call('get-opened-browser', undefined, { account }))?.list ?? []).map((b) => b.user_id ?? b.profile_id));
   const open = [];
@@ -228,25 +235,28 @@ async function openOnProxy(ads, endpoint, account) {
 /**
  * The country of one saved proxy: what is already known, else measured through a probe profile.
  * Needs one free slot of the AdsPower plan; nothing is ever deleted to make one.
+ * The saved proxies and the profiles are read once (`pre`: a read the caller has just made).
+ * onCountry({proxyId, country, profileId}) runs once the probe is closed and deleted, before the caller's own tidying.
  * @returns {Promise<{proxyId:string, country:string, source:'open'|'profiles', measuredAt:string|null, probed:boolean, profileId?:string}>}
  * @throws {ProbeError|ProxyCountryError} .proxyId; .profileId and .probeDeleted when a probe was created
  */
-export async function probeProxyCountry(ads, registry, proxyId, { timeoutMs, pollMs, now } = {}) {
+export async function probeProxyCountry(ads, registry, proxyId, { timeoutMs, pollMs, now, onCountry, pre } = {}) {
   const id = String(proxyId);
   const account = 'real'; // createProfile puts every profile not named TEST on the real account
   const fail = (err) => { err.proxyId ??= id; return err; };
-  const known = (await proxyCountries(ads, { proxyIds: [id], account })).get(id);
+  const saved = pre?.saved ?? await savedProxies(ads, account);
+  const profiles = pre?.profiles ?? await ads.listProfiles({}, { account });
+  const known = (await proxyCountries(ads, { proxyIds: [id], saved, profiles, account })).get(id);
   if (!known.error) return { proxyId: id, country: known.country, source: known.source, measuredAt: known.measuredAt, probed: false };
   // Disagreeing records are measurements too: the exception is for a proxy with none.
   if (known.error !== 'PROXY_COUNTRY_UNMEASURED') throw fail(new ProxyCountryError(known.error, known.message, { countries: known.countries }));
-  const proxy = (await savedProxies(ads, account)).find((p) => String(p.proxy_id) === id);
-  if (!proxy) throw fail(new ProxyCountryError('PROXY_NOT_FOUND', `AdsPower không có proxy đã lưu số ${id}.`)); // gone meanwhile
+  const proxy = saved.find((p) => String(p.proxy_id) === id); // there: proxyCountries found it in this list
   const endpoint = ofProxy(proxy);
   // A probe browses through the proxy: never through an address of this machine.
   if ((await localCheck(String(proxy.host ?? '').split('@').pop(), proxy.port, { apiPort: ads.cfg.port, resolve: ads.resolveHost })).local) {
     throw fail(new ProbeError('PROXY_ADDRESS_LOCAL', `Proxy ${id} ở địa chỉ nội bộ của máy: không dò.`));
   }
-  const busy = await openOnProxy(ads, endpoint, account);
+  const busy = await openOnProxy(ads, endpoint, account, profiles);
   if (busy.length) throw fail(new ProbeError('PROXY_IN_USE', `Proxy ${id} đang được ${busy.length} profile mở: đo sau khi đóng.`, { profiles: busy }));
 
   const settings = ads.getKernelSettings();
@@ -275,13 +285,13 @@ export async function probeProxyCountry(ads, registry, proxyId, { timeoutMs, pol
   let measured = null;
   let measureError = null;
   try {
-    measured = await measureProfileCountry(ads, profileId, { account, proxyId: id, onRead: (p, phase) => registry.saw(profileId, p, phase), ...(timeoutMs ? { timeoutMs } : {}), ...(pollMs ? { pollMs } : {}), ...(now ? { now } : {}) });
+    measured = await measureProfileCountry(ads, profileId, { account, proxyId: id, saved, onRead: (p, phase) => registry.saw(profileId, p, phase), ...(timeoutMs ? { timeoutMs } : {}), ...(pollMs ? { pollMs } : {}), ...(now ? { now } : {}) });
   } catch (err) {
     measureError = err;
   } finally {
     // Runs whatever happened above. A refusal here wins over the measurement's own error, which rides along.
     try {
-      await deleteProbe(ads, registry, profileId);
+      await deleteProbe(ads, registry, profileId, { closed: measured !== null });
     } catch (err) {
       const refused = err instanceof ProbeError ? err
         : new ProbeError('PROBE_DELETE_FAILED', `Chưa xóa được profile dò ${profileId} (${why(err)}).`, { profileId, cause: err });
@@ -290,6 +300,11 @@ export async function probeProxyCountry(ads, registry, proxyId, { timeoutMs, pol
     }
   }
   if (measureError) throw Object.assign(fail(measureError), { profileId, probeDeleted: true });
+  try {
+    onCountry?.({ proxyId: id, country: measured.country, profileId });
+  } catch {
+    // telling is not measuring
+  }
   return { proxyId: id, country: measured.country, source: 'open', measuredAt: measured.measuredAt, probed: true, profileId };
 }
 
@@ -305,7 +320,9 @@ export async function probeProxyCountry(ads, registry, proxyId, { timeoutMs, pol
  *   kept:{proxyId:string, profileId:string, code:string, message:string}[]}>}  kept: probes left behind, to retire
  */
 export async function probeUnmeasuredProxies(ads, registry, { proxyIds, onProgress, ...measure } = {}) {
-  const all = await proxyCountries(ads, { proxyIds, account: 'real' });
+  const saved = await savedProxies(ads, 'real');
+  const profiles = await ads.listProfiles({}, { account: 'real' });
+  const all = await proxyCountries(ads, { proxyIds, saved, profiles, account: 'real' });
   const todo = [...all].filter(([, v]) => proxyIds || v.error === 'PROXY_COUNTRY_UNMEASURED').map(([id]) => id);
   const results = [];
   let stopped = null;
@@ -313,7 +330,8 @@ export async function probeUnmeasuredProxies(ads, registry, { proxyIds, onProgre
     const started = Date.now();
     let result;
     try {
-      const r = await probeProxyCountry(ads, registry, id, measure);
+      // Only the first proxy may use the lists above: by the next one a probe has taken minutes of them.
+      const r = await probeProxyCountry(ads, registry, id, { ...measure, ...(index === 0 ? { pre: { saved, profiles } } : {}) });
       result = { proxyId: id, status: r.probed ? 'measured' : 'known', country: r.country, ...(r.probed ? { profileId: r.profileId, probeDeleted: true } : {}) };
     } catch (err) {
       const skipped = ['PROXY_IN_USE', 'PROXY_NOT_FOUND', 'PROXY_COUNTRY_CONFLICT', 'PROXY_ADDRESS_LOCAL'].includes(err.code);

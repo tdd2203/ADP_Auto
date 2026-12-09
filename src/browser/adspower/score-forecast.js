@@ -42,7 +42,7 @@ const TOUCHES = {
 };
 
 /** The group a value the gate rejects fails. */
-const REJECTS = { hardware_preset: 'gpuLabel', speech_switch: 'voices', webgpu_switch: 'webgpu', canvas: 'dedup', webgl_image: 'dedup', audio: 'dedup' };
+const REJECTS = { hardware_preset: 'gpuLabel', speech_switch: 'voices', webgpu_switch: 'webgpu', canvas: 'dedup', webgl_image: 'dedup', client_rects: 'dedup', audio: 'dedup' };
 
 /** Groups outside the gate that depend on the claimed macOS version: not covered while one not visited can be drawn. */
 const BY_SYSTEM = ['externalSites'];

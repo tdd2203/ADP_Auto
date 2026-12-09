@@ -815,6 +815,24 @@ test('PROXY_IN_USE: another profile on it, AdsPower counts one, or it is held by
   unwritten(held);
 });
 
+test('mayShare: the caller lets a profile join the profiles on a proxy (one email root domain), only when all are listed', async () => {
+  const proxies = PROXIES();
+  const asked = [];
+  const yes = (id, others) => { asked.push([id, others]); return true; };
+  const ads = mover({ proxies, profiles: [profileOn('used', proxies[0]), profileOn('other', proxies[1])] });
+  assert.equal((await ads.changeProfileProxy('used', '2', { mayShare: yes })).changed, true);
+  assert.deepEqual(asked, [['used', ['other']]]);
+  assert.equal(ads.sent('update-browser').length, 1);
+  const no = mover({ proxies: PROXIES(), profiles: [profileOn('used', proxies[0]), profileOn('other', proxies[1])] });
+  await fails(no.changeProfileProxy('used', '2', { mayShare: () => false }), 'PROXY_IN_USE');
+  const counted = PROXIES();
+  counted[1].profile_count = '1'; // AdsPower counts a user the list does not name: never shared
+  const unknown = mover({ proxies: counted });
+  await fails(unknown.changeProfileProxy('used', '2', { mayShare: yes }), 'PROXY_IN_USE');
+  unwritten(no);
+  unwritten(unknown);
+});
+
 test('two changes to one proxy at once: one wins', async () => {
   const proxies = PROXIES();
   const ads = mover({ proxies, profiles: [profileOn('used', proxies[0]), profileOn('other', proxies[0])] });
@@ -923,4 +941,29 @@ test('usedBy: a proxyid of another proxy, or 0, does not count', async () => {
   const profiles = [{ profile_id: 'a', name: 'TEST-a', proxyid: '0', user_proxy_config: {} }, { profile_id: 'b', name: 'TEST-b', proxyid: '99', user_proxy_config: {} }];
   const list = await new FakeAds({ proxies, profiles }).listProxies();
   assert.deepEqual(list.map((p) => p.usedBy), [1, 0, 0, 0, 0]); // proxy 1: AdsPower's own count
+});
+
+test('a PROBE profile left behind is no user of its proxy: shown free and picked; the delete still keeps the proxy', async () => {
+  const proxies = PROXIES();
+  // Two probes a restart left on proxy 2, which AdsPower counts and names; proxy 10 has one and a real profile.
+  Object.assign(proxies[1], { profile_count: '2', related_profile_no: ['1374', '1375'] });
+  Object.assign(proxies[3], { profile_count: '2', related_profile_no: ['1376', '40'] });
+  const probe = (id, no, proxy) => ({ ...profileOn(id, proxy, ''), name: `PROBE-p${proxy.proxy_id}-a7b27${no.at(-1)}`, profile_no: no });
+  const ads = new FakeAds({ proxies, profiles: [probe('x', '1374', proxies[1]), probe('y', '1375', proxies[1]), probe('z', '1376', proxies[3]), { ...profileOn('real', proxies[3]), profile_no: '40' }] });
+  const views = await ads.listProxies();
+  const of = (id) => views.find((v) => v.proxyId === id);
+  assert.deepEqual([of('2').usedBy, of('2').profiles, of('10').usedBy, of('10').profiles.map((p) => p.profileId)], [0, [], 1, ['real']]);
+  assert.deepEqual(ids(await ads.pickFreeProxies(1, { exclude: ['1', '3'] })), ['2']);
+  // A profile a person named PROBE-something is a user like any other.
+  const own = new FakeAds({ profiles: [{ ...profileOn('mine', PROXIES()[1]), name: 'PROBE-my-shop' }] });
+  assert.equal((await own.listProxies()).find((v) => v.proxyId === '2').usedBy, 1);
+  const call = ads.call.bind(ads);
+  ads.call = async (command, params, options) => (command === 'get-recycle-bin-list' ? { list: [], page: params.page, limit: params.limit } : call(command, params, options));
+  const [deleted] = await ads.deleteProxies(['2']);
+  assert.equal(deleted.outcome, 'in-use');
+});
+
+test('an open probe gives its proxy no country, so nothing picks the proxy meanwhile', async () => {
+  const ads = new FakeAds({ countries: {}, profiles: [{ ...profileOn('x', PROXIES()[1], 'vn'), name: 'PROBE-p2-a7b271' }] });
+  assert.equal((await ads.listProxies()).find((v) => v.proxyId === '2').country, null);
 });

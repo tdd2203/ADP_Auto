@@ -13,7 +13,7 @@ import { SERVER_ERROR_TEXT, learnSecrets, logDetail } from './error-reply.js';
 import { isTestEmail, proxyHistory, savedProxies } from './accounts.js';
 import { proxyReach } from './proxy-reach.js';
 import crypto from 'node:crypto';
-import { DOWN, createProxyHealth, reachKind } from './proxy-health.js';
+import { DOWN, FORCE_MAX, createProxyHealth, reachKind } from './proxy-health.js';
 
 /** Profiles, proxies or pasted lines one batch takes. */
 export const BATCH_MAX = LIST_MAX;
@@ -155,7 +155,7 @@ export function heldBack(views, store, health = null) {
   const history = proxyHistory(views.map((x) => ({ id: String(x.proxyId), host: x.host, port: x.port })), store?.removed?.() ?? []);
   const waiting = new Set([...history].filter(([, h]) => h.needsChange).map(([id]) => String(id)));
   const holders = new Map((store?.all?.() ?? []).filter((a) => a.proxyId).map((a) => [String(a.proxyId), a]));
-  const down = new Set(health ? health.downIds(views) : []); // did not connect lately
+  const down = new Set(health ? (health.recentDownIds ?? health.downIds)(views) : []); // did not connect lately (a failure older than RETEST_AFTER_MS is not believed: it is tested when used)
   return { waiting, holders, down };
 }
 
@@ -180,7 +180,9 @@ export function distinct(views) {
  * May line `item` go to the row it was dealt to? Throws the refusal of the whole batch. row: {test, email?, profileId?}.
  * A new line is never a test proxy (those are named in .env), so a TEST row only takes a saved test proxy.
  */
-export function checkLine(item, row, views, back) {
+// mayShare(saved, row): the proxy is used only by emails of the row's root domain (owner 2026-12-08: a pasted proxy of
+// the same root domain is taken however many profiles use it; the page warns).
+export function checkLine(item, row, views, back, mayShare = () => false) {
   const saved = savedOf(item, views);
   const no = (text) => new HttpError(409, `Dòng ${item.line}: ${text}`);
   if (!saved) {
@@ -193,8 +195,8 @@ export function checkLine(item, row, views, back) {
   if (back.waiting.has(id)) throw no('proxy đang chờ đổi');
   const own = (a) => (row.email && a.email === row.email) || (row.profileId && a.profileId === row.profileId);
   const holder = back.holders.get(id);
-  if (holder && !own(holder)) throw no('proxy đã dành sẵn');
-  if (saved.usedBy > 0 && !saved.profiles?.some((p) => p.profileId === row.profileId)) throw no('proxy đang dùng');
+  if (holder && !own(holder) && !mayShare(saved, row)) throw no('proxy đã dành sẵn');
+  if (saved.usedBy > 0 && !saved.profiles?.some((p) => p.profileId === row.profileId) && !mayShare(saved, row)) throw no('proxy đang dùng');
   return saved;
 }
 
@@ -251,12 +253,12 @@ export function createProxyBatch({ ads, jobs, monitor, store = null, measure = n
   }
 
   /** What a few tests at a time found about these saved proxies, into `results`. No new test starts from `end` on. */
-  async function deadAmong(saved, ids, results = {}, end = Infinity) {
+  async function deadAmong(saved, ids, results = {}, end = Infinity, force = false) {
     const todo = saved.filter((p) => ids.includes(p.id));
     const worker = async () => {
       while (todo.length && now() < end) {
         const p = todo.shift();
-        const r = await health.reach(p).catch(() => ({ ok: null }));
+        const r = await health.reach(p, { force }).catch(() => ({ ok: null }));
         results[p.id] = reachKind(r);
       }
     };
@@ -710,10 +712,30 @@ export function createProxyBatch({ ads, jobs, monitor, store = null, measure = n
    * Does each saved proxy (or each of proxyIds) connect now (proxy-reach.js: one tunnel, no request)? Only the answer
    * leaves: 'ok', 'lost', or 'unknown' for a kind that is not tried.
    */
-  async function reachAll({ proxyIds } = {}) {
+  async function reachAll({ proxyIds, force: forced = false, storedOnly = false } = {}) {
+    const force = forced === true;
     const asked = proxyIds === undefined ? null : idList(proxyIds, 'proxy');
+    if (force && asked && asked.length > FORCE_MAX) throw new HttpError(400, `Tối đa ${FORCE_MAX} proxy`);
     const saved = await call(() => savedProxies(ads));
-    return { results: await deadAmong(saved, asked ?? saved.map((p) => p.id)) };
+    const ids = asked ?? saved.map((p) => p.id);
+    // A forced run with no ids means "all of them": the same cap holds, or one press would test the whole book.
+    if (force && ids.length > FORCE_MAX) throw new HttpError(400, `Tối đa ${FORCE_MAX} proxy`);
+    const results = {};
+    const checked = {};
+    const old = [];
+    const todo = [];
+    for (const p of saved.filter((x) => ids.includes(x.id))) {
+      const s = !force && health.stored ? health.stored(p) : null;
+      if (s) {
+        // A kept result answers (owner 2026-12-05); past its validity it is said to be old and is NOT tested by itself.
+        results[p.id] = s.kind;
+        checked[p.id] = s.at;
+        if (!s.valid) old.push(p.id);
+      } else if (!storedOnly) todo.push(p.id);
+    }
+    await deadAmong(saved, todo, results, Infinity, force);
+    for (const p of saved) if (todo.includes(p.id)) checked[p.id] = health.stored?.(p)?.at ?? now();
+    return { results, checked, old };
   }
 
   return { plan, changeMany, tagMany, reachAll };

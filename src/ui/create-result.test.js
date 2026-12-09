@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import { OS_ICON_SOURCE } from './os-icon-source.js';
 import { createActions, shortWhy } from './actions.js';
 import { JobManager } from './jobs.js';
 import { learnLimitFrom } from './vault.js';
@@ -219,10 +220,10 @@ test('a key only one system sends (Mac only) is a difference, said as "—" wher
 const part = (from, to) => src.slice(src.indexOf(from), src.indexOf(to));
 function page() {
   const c = {
-    RUNNING_ITEM: new Set(['working', 'checking']), NIL: '—', S: { snap: { groups: [] } }, RES: { sending: new Set(), applied: new Map() },
+    RUNNING_ITEM: new Set(['working', 'checking']), NIL: '—', S: { snap: { groups: [], profiles: [] } }, RES: { sending: new Set(), applied: new Map() },
     esc: (v) => String(v ?? ''), say: (v) => String(v ?? ''), countryFlag: () => '', skeleton: () => 'đang đọc',
   };
-  vm.runInNewContext(`${part('// result start', '// result end')}\nconst rsName = (r) => (String(r.key).startsWith('blank:') ? '' : r.info?.name || r.label);\n${part('function resultTable(', 'function renderProgress(')}\nthis.f = { resultTable, paramsView, rsWord };`, c);
+  vm.runInNewContext(`${OS_ICON_SOURCE}\n${part('// result start', '// result end')}\nconst rsName = (r) => (String(r.key).startsWith('blank:') ? '' : r.info?.name || r.label);\n${part('function resultTable(', 'function renderProgress(')}\nthis.f = { resultTable, paramsView, rsWord };`, c);
   return c;
 }
 

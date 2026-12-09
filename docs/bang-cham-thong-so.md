@@ -574,3 +574,214 @@ Agent Sonnet 5.5 đo (`node out/score/round-22/measure.mjs`), phiên điều ph�
 - F vẫn bật nhiễu audio.
 - CHƯA ĐO: WebGL `readPixels` so với `toDataURL`; WebGL2; WebGL trong worker; AnalyserNode; dò qua stack lỗi / thời gian; Chrome 155 thật; có cửa sổ; preset / hệ điều hành khác; hơn 3 số nhiễu; hình khác ngoài hai hình đã vẽ.
 - Profile không phải của agent 18 → 18; 4 profile `TEST-r22-…` đã xóa, còn 0.
+
+## Vòng 23: nhiễu lộ ở đâu, đo kỹ (2026-12-06)
+
+Agent Sonnet 5.5 đo (`node out/score/round-23/measure.mjs && node out/score/round-23/analyse.mjs`), phiên điều phối đọc lại `analysis.txt`. N1–N3: nhân 155 bật nhiễu; F: nhân 155 tắt; N158 / F158: nhân 158 bật / tắt; R: Chrome 158 thật không cửa sổ. Ẩn, tắt tiếng.
+
+**Sửa vòng 22:** "`getImageData` lệch PNG tới 5" là do cách giải mã PNG của vòng 22 (đọc lại qua canvas nên nhiễu bị cộng hai lần), không phải hai đường đọc lệch nhau. Giải mã PNG bằng JS thuần (kiểm trên R và F: 0 điểm lệch) thì ở nhân 155 mọi đường đọc khớp nhau; nhiễu được chèn như nhau ở `getImageData`, `toDataURL`, `toBlob` (16 điểm, lệch 1 so với F).
+
+| Phép thử tự phát hiện (không cần hash chuẩn) | N1 / N2 / N3 | N158 | F, F158, R |
+|---|---|---|---|
+| Canvas 2D: xuất PNG → vẽ lại lên canvas → đọc, so với điểm ảnh của chính PNG (nền trong suốt + một `fillText` màu đặc) | 12/3, 12/5, 10/3 (điểm / lệch tối đa) | 10/3 | 0/0 |
+| WebGL và WebGL2: `readPixels` so với PNG của cùng canvas, alpha 1,0 | 1 điểm, lệch 202 / 198 / 203 | chưa đọc lại | 0/0 |
+| WebGL trong Worker | như trang chính | chưa đọc lại | 0/0 |
+
+- Canvas 2D không lộ khi: nền đặc hoặc `alpha:false`; hình không có chữ; chỉ có chữ alpha 0,5; tắt nhiễu. Lộ ở mọi cỡ đã thử (16×16 đến 500×200), cả `willReadFrequently`, OffscreenCanvas. Ngưỡng cần ≥ 2 vì R và F158 tự lệch 1 ở một số đường.
+- Ổn định: 69/69 trường hợp giống nhau khi lặp và sau tải lại. Mỗi profile lệch một tập con khác của cùng các điểm mép chữ (Jaccard 0,47–0,83).
+- WebGL: PNG của canvas WebGL giống nhau ở mọi profile bật nhiễu (`c245c66789e6`), chỉ `readPixels` bị đổi, ở đúng một điểm (x = 0, hàng dưới cùng).
+- Nhân 158: lệch 15 điểm / 1 đơn vị giữa `getImageData` trước và sau khi xuất có ở R, F158, N158; F (155) là 0/0 → khác biệt 155 so với 158, không phải nhiễu.
+- Thời gian: `toDataURL` không phân biệt được bật / tắt; `getImageData` chênh 3–4 µs mỗi lần gọi, không ổn định giữa các lượt, dưới độ phân giải đồng hồ 0,1 ms.
+- Không dùng làm phép thử: `display-p3` (R và F cũng lệch 1594 điểm), JPEG / WebP (sai số codec trên R tới 255).
+- CHƯA ĐO: tương quan với `canvas_id`; AnalyserNode sống; có cửa sổ; nhân 156 / 157; preset và hệ điều hành khác; đo thời gian xen kẽ.
+- Profile không phải của agent 18 → 18; profile `TEST-r23-…` còn 0.
+
+## Vòng 24: mức nhiễu trung gian (2026-12-06)
+
+Agent Sonnet 5.5 đo (`node out/score/round-24/measure.mjs && node out/score/round-24/analyse.mjs`; thêm `exp-webgl.mjs`), phiên điều phối đọc lại `analysis.txt`. M1–M3: canvas + audio bật, webgl_image + client_rects tắt; N1: bật hết; F1: tắt canvas / webgl_image / client_rects; R: Chrome 158 thật không cửa sổ. Nhân 155, preset `mac_studio_m4_max_16c`, ẩn, tắt tiếng.
+
+| Phép đo | M1 / M2 / M3 | N1 | F1 | R |
+|---|---|---|---|---|
+| Số nhiễu có mặt (canvas, webgl_image, audio, client_rects) | có, không, có, không | có cả bốn | chỉ audio | — |
+| Hash canvas | 3 giá trị khác nhau | riêng | `f438be…` | `f438be…` |
+| Ảnh WebGL, phần `readPixels` | `1d2e3e74ecb197` ×3, bằng F1 và R | `5c0c6a…` | `1d2e3e…` | `1d2e3e…` |
+| Ảnh WebGL, phần `toDataURL` (sau một lần xuất 2D) | 3 giá trị khác nhau, khác F1 / R | riêng | `fd1d29…` | `fd1d29…` |
+| Audio | 3 giá trị khác nhau | riêng | riêng | — |
+| Canvas 2D: PNG so với đọc lại (nền trong suốt + chữ đặc) | 14/5, 9/3, 12/5 | 11/5 | 0/0 | 0/0 |
+| WebGL / WebGL2 `readPixels` so với PNG, tab mới | 0/0 | 1/198; 15/253 | 0/0 | 0/0 |
+| Như trên, sau một lần `toDataURL` 2D trong tab, cảnh alpha 0,5 | 15/1, 12/1, 17/1 | 15/253 | 0/0 | 0/0 |
+| Như trên, cảnh alpha 1,0; và trong Worker | 0/0 | 1/198; 1/253 | 0/0 | 0/0 |
+| Chín phép thử vòng 22 | nhất quán | nhất quán | nhất quán | nhất quán |
+| Cổng, `noise: true` | 25/26, trượt `noiseOff(webgl_image_id)` | 26/26 | 23/26 | — |
+| Cổng, `noise: false` | 21/22, trượt `canvasStable` | 21/22 | 22/22 | — |
+
+- Mức trung gian có hiệu lực: chỉ còn `canvas_id` và `audio_id`.
+- Phép WebGL lộ mạnh (1 điểm lệch ~200) biến mất ở M. Còn lại: phép canvas 2D như N, và một chỗ mới yếu hơn: sau khi tab đã `toDataURL` một canvas 2D, PNG của canvas WebGL có điểm bán trong suốt bị nhiễu canvas đổi 1 đơn vị (12–19 điểm), `readPixels` thì sạch; R và F1 là 0. Cảnh đặc không bị.
+- Luật "trung gian" nếu dùng: nhận `webgl_image_id` vắng khi `canvas_id` có; đường `noise: true` chỉ vướng đúng một mục đó.
+- CHƯA ĐO: nhân 158, preset khác, có cửa sổ, thời gian; chỗ nhiễu sau xuất 2D có ở N không (N đã nhiễu ở `readPixels`).
+- Profile không phải của agent 18 → 18; `TEST-r24-…` còn 0.
+
+## Vòng 25: ba mức nhiễu, thử sống qua cổng dashboard; mặc định macOS = Tắt (2026-12-06)
+
+Quyết định: chủ dự án «cái nào hợp lý cảm thấy đứng đắn thì làm…» và «Dưới 10 tài khoản» (mỗi nền tảng). Ba mức trong `src/browser/adspower/noise-modes.js`: `clean` (Tắt, MẶC ĐỊNH macOS: canvas / webgl_image / client_rects tắt, audio bật), `middle` (canvas + audio bật), `batch` (bật hết; mặc định Windows, không đổi). Thay quyết «Giữ nhiễu». Bằng mẫu "lô ≤ 10" của bản hướng dẫn gốc.
+
+Agent Sonnet 5.5 thử (`node out/score/round-25/measure.mjs`), phiên điều phối đọc lại `raw.json` và tự đếm profile. Tạo theo dạng lệnh của dashboard, chạy `runNewProfileGate` của `src/ui/new-profile-gate.js` (không qua HTTP, không bấm hộp Tạo). Lúc thử mặc định còn là `middle`.
+
+| Profile `TEST-` | Mức cổng đọc | Số nhiễu có mặt | Cổng |
+|---|---|---|---|
+| middle ×2 | middle | canvas, audio | 27/27 |
+| không truyền mục nhiễu ×1 | middle | canvas, audio | 27/27 |
+| batch ×2 | batch | cả bốn | 26/26 |
+| clean ×2 | clean | chỉ audio | 22/22 |
+| tổ hợp lạ (0/1/0), `created` giả | không nhận | — | từ chối "Mức nhiễu của profile không rõ", không mở profile |
+
+- Chống trùng xuyên 7 profile: không trùng nhầm; `clean` chỉ lưu audio + `audio_id`, hai profile `clean` đều được nhận.
+- CHƯA CHỨNG MINH: `--mute-audio` (truyền qua `openArgs` nhưng không đọc lại được ở 7/7); `data/ui/state.json` không bị tiến trình thử ghi (không lấy hash trước; các hàm đã gọi không ghi file).
+- Agent xóa 7 profile `TEST-r25-…` bằng `delete-browser` trực tiếp vì `deleteTestProfiles` chỉ nhận tên `TEST-auto-xoa-duoc…`. Profile khác 18 → 18 (tôi đếm lại: 18, không còn `r25`).
+- CHƯA THỬ: mặc định `clean` end-to-end trên profile sống sau khi đổi (đã có test tự động); bấm qua hộp Tạo; có cửa sổ; Windows.
+- Lỗ có từ trước ở `src/browser/session/` (chưa sửa, vùng phiên khác): `noiseGaps` còn lời cũ; sau khi mặc định là `clean`, gốc `clean` dựng lại đúng là `clean`.
+
+## Sau vòng 25: nhiễu bật / tắt theo từng mục; chấm theo tổ hợp (2026-12-07)
+
+Lời chủ dự án: «Lôi UI khi thao tác, nó chỉ tắt thôi chứ không phải không cho bật lại. đừng có hard code»; «nhiễu trung gian không khả thi»; «tự mà phân tích đúng sai,». Qua phiên giao diện (không gõ ở phiên điều phối): «mức nhiều k cần thể hiện ở đây đâu, cứ dể trong cài đặt».
+
+- Cổng nhận mọi tổ hợp của ba mục canvas / ảnh WebGL / khung chữ trên macOS (`judge({ noiseFields })`, `noiseFieldsOf`, `noiseSeedChecks` trong `src/browser/adspower/`); tổ hợp ngoài ba tổ hợp đã đo (000, 100, 111) được tạo nhưng mang nhãn "chưa đo". Windows vẫn chỉ nhận 111.
+- Cài đặt › Cấu hình profile: ba mục bật / tắt và lưu được; mặc định macOS 000. Hộp Tạo bỏ thẻ "Mức nhiễu", dùng giá trị đã lưu (vùng `src/ui/`, phiên giao diện làm).
+- Xét "trung gian" (100) theo số đo vòng 23–25: tạo được và qua cổng (27/27 ×3); tốt hơn 111 ở mọi phép đã đo; vẫn tự phát hiện được (canvas 2D 9–14 điểm, lệch tới 5; PNG của canvas WebGL 12–19 điểm lệch 1 sau một lần xuất 2D); 000 là tổ hợp duy nhất về 0 ở mọi phép. Kết luận: dùng được, không phải lựa chọn tốt nhất khi dưới 10 tài khoản mỗi nền tảng.
+- Lời chấm trong `setting-options.js` theo đó: ảnh WebGL tắt cạnh canvas bật = "rủi ro" (còn chỗ lộ nhẹ); cạnh canvas tắt = "hợp lý" (như Chrome thật); khung chữ tắt = "hợp lý" (nhiễu này không hiện ra ở phép thử nào). Không ghi "canvas riêng mà ảnh WebGL chung là không có ở máy thật": câu đó sai (hai thứ phụ thuộc phần khác nhau của máy).
+- Nhãn "Danh sách ngôn ngữ rút" đổi thành "Ngôn ngữ được rút" (giới hạn nhãn 5 từ).
+- Test (phiên điều phối tự chạy 2026-12-07): 1402/1402 trước khi đổi lời chấm; sau khi đổi 1401/1402, dòng trượt là `src/ui/noise-levels.test.js:287` còn ghim "hợp lý" cho tổ hợp 100, đã nhắn phiên giao diện sửa.
+- Dashboard 8790 được nạp lại lúc 23:46:05 ngày 2026-12-06 (giờ máy), không phải do phiên điều phối hay phiên giao diện; nó đang chạy bản code của thời điểm đó (mặc định Tắt, ba mục nhiễu còn khóa).
+
+**Thử sống qua đường tạo của dashboard (2026-12-07).** Agent Sonnet của phiên giao diện đo; phiên điều phối đọc báo cáo, tự chạy test và tự đếm profile. Bản dashboard riêng cổng 8791 chạy từ bản chép cây code với `data/` trống; lưu ba mục nhiễu qua Cài đặt rồi gửi đúng request "Tạo nhanh"; profile `TEST-ui-…`, ẩn, Chrome 155, proxy thử.
+
+| Cài đặt (canvas / ảnh WebGL / khung chữ) | Trường tạo ra (+ audio) | Cổng | Nhãn |
+|---|---|---|---|
+| 000 | 0/0/0/1 | 22/22 | đã đo |
+| 100 | 1/0/0/1 | 27/27 | đã đo; lưu phải xác nhận rủi ro |
+| 010 | 0/1/0/1 | 26/26 | chưa đo; vẫn tạo và chấm, không bị từ chối |
+
+- Phiên điều phối tự kiểm: test 1402/1402; AdsPower liệt kê 19 profile = 18 không phải `TEST-` + `TEST-chu-du-an-kiem-2026-12-05`, `TEST-ui-…` còn 0; `data/ui/state.json` thật sửa lần cuối 01:26:46, trước lượt thử.
+- Cả ba dòng kết thúc với cảnh báo "CHƯA đặt giao diện sáng". Đọc code: `setNewProfileAppearance` tìm thư mục dữ liệu của profile dưới `ADS_CACHE_DIR`, mà bản chép đặt biến này về một thư mục giả để cô lập → nhiều khả năng do cách dựng bản thử. CHƯA ĐO trên bản thật.
+- `--mute-audio` không có trong `src/`: đường cổng chạy ẩn, không có cờ tắt tiếng; trang dò là trang `localhost` của dự án. Các vòng đo trước truyền cờ này từ script trong `out/`.
+- CHƯA THỬ: bấm tay trong hộp Tạo của trang (đã gửi đúng request của trang); 8790 thật; các tổ hợp 001, 011, 101, 110, 111 qua đường này; có cửa sổ; Windows. Kiểm số nhiễu đều tay (000 chưa kiểm "không có số nhiễu thừa", 111 chưa kiểm `client_rects_id`) chưa làm.
+- Dashboard 8790 nạp lại 2026-12-07 11:08:24 (giờ máy) theo lời chủ dự án «Có, nạp lại», một lần, bằng `launchctl kickstart -k`; trước đó test 1402/1402 và 0 việc đang chạy. Sau nạp lại, `/api/new-profile?country=VN` trả ba mục nhiễu `editable: true`, giá trị hiện tại 0/0/0, nhãn "Nhiễu ảnh WebGL" và "Ngôn ngữ được rút"; snapshot đọc được 19 profile.
+
+## Vòng 26: profile mặc định mới so với Chrome thật (2026-12-07)
+
+Lời chủ dự án: «đối chiếu với trình duyệt thật đi». Phiên Sonnet "Vòng 26" đo (`node out/score/round-26/measure.mjs`, `verify.mjs`, `score.py`, `analyse.py`); phiên điều phối đọc lại `REPORT.md`, `score.txt`, `analysis.txt`, soi hash trong `raw.json` và tự đếm profile. P1–P3: tạo theo đúng đường quick-create của dashboard, mặc định (canvas / webgl_image / client_rects tắt, audio bật), nhân 155.0.8059.40, preset `mac_studio_m4_max_16c`, màn 2K; C158: cùng đường, nhân 158.0.8127.37 (file tỉ lệ tạm, `data/kernel-settings.json` không đụng); R: Chrome 158.0.8127.108 thật, `--headless=new`, ×2. Ẩn, tắt tiếng, proxy thử, chỉ trang `localhost`.
+
+| | P1 / P2 / P3 (155) | C158 | Ghi chú |
+|---|---|---|---|
+| Cổng dự án | 22/22 ×3 | 21/22 (`canvasInstability`) | R cũng đo đúng `diff1b=14`: cổng hiệu chỉnh cho 155 |
+| Bảng 55 điểm so với R | 45/55 ×3 | 48/55 | mục 19 và 23 không đo, tính là trượt; trên phần đã đo: 45/51 và 48/51 |
+| Mục trượt | 6 (GPU, 3đ), 21 (1đ), 22 (2đ) | 21, 22 | 6 hết ở C158 → do 155 so với 158 |
+| Ảnh WebGL, khung chữ | giống R | giống R | `1d2e3e74ecb197`, `df3878ffc2332` |
+| Canvas | `1a05235648416`, khác R (`17f24bf73f5c5d`) | giống R | khác biệt 155 so với 158, không phải nhiễu |
+
+- Mọi khác biệt so với R xếp được vào: (a) chủ ý (ngôn ngữ theo nước proxy, màn khai báo, `platformVersion` bốc trong danh sách, tắt Topics API, R chạy ẩn nên có `HeadlessChrome` và màn 800x600); (b) nhân 155 so với 158, hết khi dùng nhân 158 (canvas, giải mã ảnh, WebGL2 extensions 36/37, WebGPU features 23/25, 7 tên `window` + `navigator.install`); (d) nhiễu audio bật.
+- **Một mục chưa giải thích (c):** `queryLocalFonts` ở profile vi-VN (P1, P2) trả tên đầy đủ khác R ở 48 mặt chữ (kiểu `Galvji-Bold` thay vì `Galvji Bold`); profile en-US (P3, C158) thì 48 mặt đó giống R. Giả thuyết chưa thử: Chrome thật dùng danh sách ngôn ngữ hệ thống (vi, fr, en), profile chỉ truyền một ngôn ngữ.
+- Mục 22 (2đ) vẫn trượt như vòng 7–9: mọi profile một kiểu máy (1 preset, 16 nhân, 32 GB), theo quyết «Chỉ Mac Studio».
+- Điểm không so thẳng với 45/55 (vòng 7) và 48/55 (vòng 9): đối chứng lần này là Chrome 158 thật chạy ẩn; mục màn hình chấm "đúng khai báo".
+- CHƯA ĐO: Chrome 155 thật; Chrome thật có cửa sổ (màn, gam màu); mục 19 (trang chấm ngoài), 23 (ẩn so với hiện); profile vi-VN trên nhân 158; nguyên nhân mục font.
+- Profile khác 19 → 19 trong lúc đo; `TEST-r26-…` còn 0 (5 profile đã xóa bằng `delete-browser` qua lớp bọc). Phiên điều phối đếm sau đó: 20 = 19 không phải `TEST-` + `TEST-chu-du-an-kiem-2026-12-05`; profile thứ 19 xuất hiện giữa hai lượt chạy, không phải của phiên đo.
+
+## Vòng 27: tên đầy đủ font ở profile tiếng Việt (2026-12-07)
+
+Lời chủ dự án: «Có, mở vòng kế». Phiên Sonnet "Vòng 27" đo (`node out/score/round-27/real.mjs <tmp>`, `profiles.mjs`, `languages.mjs <tmp>`, `analyse.py`), có người chấm độc lập của phiên đó; phiên điều phối đọc lại `REPORT.md`, `analysis.txt` và tự đếm profile. Ẩn, tắt tiếng, proxy thử, chỉ trang `localhost`; Chrome 158.0.8127.108 thật, nhân 155 và 158.
+
+| Thử | Số mặt chữ khác `fullName` so với Chrome thật (danh sách ngôn ngữ của máy) |
+|---|---|
+| Chrome thật, không tham số (×2) | 0, 0 |
+| Chrome thật `-AppleLanguages (vi)` | 48; danh sách tên trùng profile mặc định từng tên |
+| Chrome thật `(vi,en-US)`, `(vi,en)`, danh sách của máy `(vi-VN,en-VN,zh-Hans-VN)` | 0 |
+| Chrome thật `(en-US)` | 9; trùng profile `en-US` từng tên |
+| Chrome thật `--lang=vi`, `--accept-lang=vi` | 0 |
+| Profile `vi` mặc định, nhân 155 và 158 | 48 và 48 |
+| Profile `vi` với `(vi,en-US)` đã lưu, nhân 155 và 158 | 0 và 0 |
+| Profile `vi`, thêm `(vi,en-US)` chỉ lúc mở | 48 (tiến trình vẫn nhận `(vi)`) |
+
+- **Nguyên nhân (đã chứng minh):** profile mới chạy với `-AppleLanguages (vi)`, một ngôn ngữ, không có tiếng Anh dự phòng; mặt chữ không có tên tiếng Việt thì lấy tên dạng khác. Không phải do nhân, không phải dấu riêng của AdsPower: Chrome thật với cùng tham số cho đúng các tên đó. Tức profile đang giống một máy Mac chỉ đặt một ngôn ngữ, không giống máy này (có tiếng Anh đứng sau).
+- Ngôn ngữ khác cũng vậy (đo trên Chrome thật, `(X)` so với `(X,en-US)`): de, es, fr, id, it, ko, nl, pt-BR, ru, th khác 48; ja 45; en-AU/CA/GB/IN 0.
+- `(vi,en-US)` trên profile `vi` đứng đầu: `navigator.languages`, `Accept-Language`, `Intl`, câu báo lỗi ô nhập, giọng mặc định không đổi. Trên profile `en-US` đứng đầu thì KHÔNG dùng được (giọng và câu báo lỗi thành tiếng Việt).
+- Cổng với `(vi,en-US)`: 21/22, trượt `launchArgs` (cổng đòi đúng `(vi)` và không đọc được giá trị có dấu phẩy).
+- Độ lộ: `queryLocalFonts` cần quyền (`prompt`). Không có quyền: 106 tên thử qua `local()` và canvas cho kết quả giống nhau giữa Chrome thật và mọi profile.
+- Chỗ phải sửa nếu làm (chưa sửa): `src/platform/mac-presets.js` `macUiLanguageArgs`; đọc giá trị có dấu phẩy ở `src/browser/adspower/noise.js` `screenSwitches` và `create-preview.js` `shownLaunchArgs`; mục `launchArgs` của `fingerprint-verify.js` và `src/browser/session/settings.js:116`.
+- CHƯA ĐO: hiện cửa sổ (vòng 10: AdsPower thay `-AppleLanguages` đã lưu bằng giá trị của nó, nên sửa có thể chỉ có tác dụng khi ẩn và làm ẩn khác hiện); profile ngôn ngữ ngoài vi / en-US; kênh không cần quyền khác; 9 mặt của profile `en-US`.
+- Profile `TEST-r27-…` còn 0; phiên điều phối đếm: 20 = 19 không phải `TEST-` + `TEST-chu-du-an-kiem-2026-12-05`.
+
+**Vòng 27b: hiện cửa sổ (2026-12-07).** Lời chủ dự án: «Có, đo hiện cửa sổ». Cùng phiên Sonnet đo, có người chấm riêng; phiên điều phối đọc lại mục 27b của `out/score/round-27/REPORT.md` (số thô `raw-visible.json`) và tự đếm profile. Profile `vi-VN,vi,en-US,en`, tắt tiếng, proxy thử; mốc so là Chrome thật chạy ẩn.
+
+| Trạng thái | `-AppleLanguages` tiến trình nhận | Mặt chữ khác, nhân 155 / 158 |
+|---|---|---|
+| a. lưu `(vi)`, ẩn | `(vi)` | 48 / 48 |
+| b. lưu `(vi)`, hiện | `(vi)` | 48 / 48 |
+| c. lưu `(vi,en-US)`, ẩn | `(vi,en-US)` | 0 / 0 |
+| d. lưu `(vi,en-US)`, hiện | `(vi)` (AdsPower tự đặt) | 48 / 48 |
+
+- Khi hiện cửa sổ AdsPower tự đặt `-AppleLanguages (vi)`, bỏ qua giá trị đã lưu và giá trị thêm lúc mở (đã thử: lưu ở đầu danh sách, không lưu gì, thêm lúc mở). `page_language_switch = "0"` cho `(en-US)` nhưng làm giọng và câu báo lỗi thành tiếng Anh trên profile tiếng Việt: tệ hơn.
+- Nếu sửa `macUiLanguageArgs`: ẩn 0, hiện 48 → ẩn hết bằng hiện. Hiện trạng: ẩn = hiện (48 = 48).
+- **Quyết của phiên điều phối: không sửa.** Hiện trạng là cấu hình có thật (máy Mac một ngôn ngữ), chỉ thấy khi trang được cấp quyền đọc font, và nhất quán giữa ẩn và hiện.
+- CHƯA ĐO: mở từ nút trong app AdsPower (đo qua Local API); profile ngôn ngữ khác; đổi `language` / `language_switch` kèm tham số lúc mở; độ lộ không cần quyền khi hiện.
+- Số lần hiện cửa sổ: 9 trên nhân 155, 2 trên nhân 158. `TEST-r27-…` còn 0; phiên điều phối đếm: 20 = 19 không phải `TEST-` + `TEST-chu-du-an-kiem-2026-12-05`.
+
+## Vòng 28: profile nhân 158 so với Chrome 158 thật (2026-12-07)
+
+Lời chủ dự án: «sử dụng nhân 158 đo với 158 đi». Phiên Sonnet "Vòng 26" đo (`out/score/round-28/measure.mjs`, `reopen.mjs`, `score.py`, `analyse.py`), người chấm riêng của phiên đó chấm hai vòng; phiên điều phối đọc lại `REPORT.md`, `score.txt` và tự đếm profile. P1–P3: đường quick-create mặc định, nhân 158.0.8127.37 (file tỉ lệ tạm; `data/kernel-settings.json` không đụng), ngôn ngữ `vi-VN,vi,en-US,en` / `vi-VN,vi` / `en-US,en,vi-VN,vi`; R: Chrome 158.0.8127.108 thật `--headless=new` ×2. Ẩn, tắt tiếng, proxy thử, chỉ `localhost`.
+
+| | P1 / P2 / P3 (158) | Vòng 26 (155) |
+|---|---|---|
+| Bảng 55 điểm | 48/55 ×3 (48/51 trên phần đã đo) | 45/55 ×3 (45/51) |
+| Mục trượt | 21 (audio, 1đ), 22 (một kiểu máy, 2đ) | thêm mục 6 (GPU, 3đ) |
+| Canvas, ảnh WebGL, khung chữ, bề mặt GPU | bằng R ở cả ba | canvas và GPU khác R |
+| Cổng dự án | 21/22 ×3, trượt `canvasInstability(diff1b=14)`; R cũng đo đúng số đó | 22/22 ×3 |
+| Mục lệch chưa giải thích | 0 | 1 (font vi, nay đã giải thích ở vòng 27) |
+
+- Còn khác R, đều có lý do: bản vá .37 so với .108; ngôn ngữ theo nước proxy; màn khai báo; `platformVersion` bốc trong danh sách; tắt Topics API; tên font theo `-AppleLanguages` một ngôn ngữ (48 mặt ở profile vi, 9 ở en-US, bằng R chạy cùng tham số); nhiễu audio; WebRTC và `connection` đi qua proxy.
+- Bề mặt API đổi theo số lần mở (mất 4 API Fenced Frame, thêm `navigator.globalPrivacyControl` = false từ lần mở thứ 2): R giữ thư mục dữ liệu cũng đổi y như vậy qua 5 lần mở (`reopen.json`). Nguyên nhân (suy ra: variations seed) chưa chứng minh. P1 mất API nhưng không có thuộc tính mới: tổ hợp này chưa thấy ở R.
+- Cổng dự án hiệu chỉnh cho 155: nếu dùng 158 cho profile thật thì mục `canvasInstability` phải chỉnh theo nhân (chưa làm).
+- CHƯA ĐO: hiện cửa sổ; mục 19, 23; nhân AdsPower đúng bản vá .108 (máy chỉ có .37); nhân 155 mở 5 lần; dựng lại từ gói trên 158.
+- `TEST-r28-…` còn 0; phiên điều phối đếm: 20 = 19 không phải `TEST-` + `TEST-chu-du-an-kiem-2026-12-05`.
+
+## Vòng 29: chuẩn bị nhân 158 cho profile mới (2026-12-07)
+
+Lời chủ dự án: «Có, chuẩn bị 158» (trả lời câu hỏi chuẩn bị gồm chỉnh cổng, đo hiện cửa sổ, thử dựng lại từ gói). Phiên Sonnet "Vòng 29" làm, người chấm riêng 40/43 rồi sửa 7 lỗi; phiên điều phối tự chạy test (1422/1422), đọc `out/score/round-29/REPORT.md`, đọc `MAC_CANVAS_READ_SHIFT` và `noiseModesForSeeds`, tự đếm profile. Tỉ lệ nhân KHÔNG đổi; profile mới vẫn 155. Chưa commit, 8790 chưa nạp lại.
+
+- **Cổng theo nhân** (`src/platform/gate-rules.js` `MAC_CANVAS_READ_SHIFT`, `fingerprint-verify.js` `canvasStable`, `gate-probe.js`, 3 test mới trong `os-gate.test.js`): nhân không có trong bảng (155, 156, 157) giữ luật cũ; 158 phải đúng như Chrome 158 thật đo trên máy này (lần đọc `getImageData` đầu lệch 14 byte / 1 đơn vị, các lần sau trùng). Sống: 158 mặc định 22/22 ×3; 155 mặc định 22/22 ×1; profile bật nhiễu trên 158 và 155 nếu chấm như tắt nhiễu thì trượt `canvasStable` (21/22), tức nhiễu vẫn bị phân biệt.
+- **Ẩn so với hiện, 158** (2 profile, 2 cửa sổ, 16 và 18 giây): khác ở `isExtended` (false / true), danh sách màn (1 / 3 màn thật), profile khai 2K thấy màn 3840×2160 thật khi hiện; như 155 ở vòng 19. Cổng 22/22 ở cả 6 lượt. Khi hiện, profile khai 2K thấy màn 4K nhưng không P3 (cổng chỉ xét gam màu khi ẩn).
+- **Retire → dựng lại từ gói, 158 và đối chứng 155:** chạy được; đúng nhân gốc (158.0.8127.37 / 155.0.8059.40); cookie, localStorage, IndexedDB còn; cổng bản dựng lại đạt; phiếu 54 mục: 49 khớp, 1 lệch (tên, do script), 4 "đã biết" (`profile_id`, ghi chú, canvas, ảnh WebGL).
+- **LỖI tìm ra (không riêng 158):** profile gốc tắt nhiễu canvas / ảnh WebGL / khung chữ (mặc định hiện tại) khi dựng lại bị BẬT cả ba: `noiseModesForSeeds` (`src/browser/session/settings.js:229`) cố ý bỏ trống ba mục khi gốc không có số nhiễu, nên mặc định của AdsPower (bật) được áp; hash canvas và ảnh WebGL của bản dựng lại khác gốc. Phiếu đối chiếu xếp là "đã biết", cổng dựng lại vẫn đạt. **Đính chính:** ghi chú trước đây của phiên điều phối "gốc `clean` dựng lại đúng là `clean`" là SAI (đọc code, chưa đo); số đo vòng này bác bỏ. Chưa sửa (vùng `src/browser/session/`).
+- Để chuyển sang 158 còn: nạp lại 8790; chủ dự án đặt tỉ lệ (155: 0, 158: 1) trên dashboard; `setting-options.js:77` chỉ có dự báo điểm cho 155; luật 7 trong `CLAUDE.md` cần câu cho phép 158 làm bản của profile mới.
+- CHƯA ĐO: Chrome 155 thật; máy / macOS khác (bước 14 / 1 đo trên máy này; khác thì profile 158 trượt cổng chứ không lọt); kéo cửa sổ sang màn 2K; dựng lại trên profile thật.
+- Dọn: `TEST-r29-…` còn 0; 11 profile thử của vòng này nằm trong thùng rác AdsPower (không dọn); gói và bản chép trong `data/` do vòng này tạo đã gỡ. Phiên điều phối đếm: 20 = 19 không phải `TEST-` + `TEST-chu-du-an-kiem-2026-12-05`.
+
+**Vòng 29b: sửa lỗi dựng lại bật nhiễu (2026-12-07).** Phiên Sonnet "Vòng 29" sửa và thử sống; phiên điều phối tự chạy test (1423/1423), đọc `noiseModesForSeeds` sau sửa và mục 29b của `out/score/round-29/REPORT.md` (số thô `raw-29b.json`), tự đếm profile. Chưa commit.
+
+- Sửa: `noiseModesForSeeds` (`src/browser/session/settings.js`) đặt '0' khi số nhiễu của gốc là null, '1' khi có số; gói cũ không ghi `seeds` giữ như trước. `noiseGaps` bỏ (`lifecycle.js`, `index.js`); chữ trong `import.js`, `README.md` sửa theo; `settings.test.js` sửa 1, thêm 1 test. Phiên điều phối chỉ giao sửa `settings.js`; phiên đó sửa rộng hơn và ghi căn cứ là lời chủ dự án gõ trong chính phiên đó («Có, sửa ở đây»), phiên điều phối không thấy trực tiếp lời này.
+
+| Retire → dựng lại, ẩn | 158 mặc định | 155 mặc định | 155 canvas bật (100) |
+|---|---|---|---|
+| Hash canvas, ảnh WebGL so với gốc | giống | giống | giống |
+| Số nhiễu khi mở (gốc = bản dựng lại) | audio | audio | canvas, audio |
+| Phiếu đối chiếu | 51/54 khớp, 1 lệch (tên, do script), 2 đã biết | như trái | như trái |
+| `compare` của CLI | 23/23 | 23/23 | 23/23 |
+| localStorage / IndexedDB / cookie | còn | còn | còn |
+
+- Còn lại: `src/ui/fidelity.js:29-30`, `:46` vẫn xếp lệch canvas / ảnh WebGL là "đã biết" (đã nhắn phiên giao diện); `src/browser/session/gate.js` chấm mọi bản dựng lại như bật đủ nhiễu (`noise: true`), nên lỗi cùng loại tái diễn thì cổng dựng lại không bắt được (chưa sửa).
+- CHƯA ĐO: Windows (chỉ đọc code và một test tạm 19/19); gốc bật cả bốn nhiễu sau sửa; các tổ hợp khác; khôi phục qua dashboard; profile thật.
+- `TEST-r29-…` còn 0; phiên điều phối đếm: 20 = 19 không phải `TEST-` + `TEST-chu-du-an-kiem-2026-12-05`.
+
+**Sau vòng 29b: phiếu đối chiếu trên dashboard (2026-12-07).** Phiên giao diện sửa `src/ui/fidelity.js` (có agent Sonnet chấm riêng); phiên điều phối tự chạy test: 1439/1439. Chưa commit, 8790 chưa nạp lại, chưa thử trên AdsPower.
+
+- Gốc tắt nhiễu (số nhiễu null): canvas / ảnh WebGL lệch sau khi dựng lại là lệch thật ("Gốc tắt nhiễu: phải khớp"); khớp thì chỉ ghi là thông tin, không tính vào số khớp ("Khớp nhưng chứng minh ít…"), vì vòng 21, 26, 28 đo: tắt nhiễu thì mọi profile cùng nhân trên máy này ra cùng hash (3 đến 5 profile, một preset; preset / GPU khác chưa đo).
+- Gói có số nhiễu nhưng số hỏng: dashboard tính là lệch thật, như `compareFingerprints` của công cụ.
+- Còn lệch giữa hai lớp (chưa sửa): `weakFieldsForSeeds` phía `src/browser/session/` chỉ đánh dấu audio, nên đối chiếu bằng CLI vẫn tính canvas / ảnh WebGL khớp là khớp khi gốc tắt nhiễu; hàm đó còn đánh dấu audio yếu cả khi số hỏng. Chưa có test cho tổng và kết luận qua `fidelityReport`.
+
+**Vòng 29c: cổng dựng lại so nhiễu với gốc; CLI thống nhất với dashboard (2026-12-07).** Phiên Sonnet "Vòng 29" sửa, người chấm riêng 3 vòng (6/6 ở vòng cuối); phiên điều phối tự chạy test (1441/1441), đọc mục 29c của `out/score/round-29/REPORT.md` và `sameNoise` trong `src/browser/session/gate.js`. Chưa commit, 8790 chưa nạp lại.
+
+- Cổng dựng lại (`src/browser/session/gate.js` `sameNoise`): với mỗi số nhiễu gói có ghi, bản dựng lại phải có đúng số đó, hoặc đúng là không có nếu gốc không có; thay cho dòng kiểm cũ viết cho profile bật đủ nhiễu. Một luật cho mọi hệ điều hành; số gói không ghi thì giữ dòng cũ. Phiên đó ghi căn cứ thêm là lời chủ dự án gõ trong chính phiên đó («cần phải xem xetd như nào là hơph lý đừng có như này»); phiên điều phối không thấy trực tiếp.
+- Thử sống, 155 mặc định, ẩn: bản dựng lại đúng đạt 24/24 (`restore`) và 25/25 (`compare`); đưa cho cổng bản sao gói bị sửa trong bộ nhớ (gốc không có audio / gốc có số audio khác) thì trượt `noise:audio_id`; `compare` của CLI 23/23; phiếu 49/52 khớp, 1 lệch (tên, do script), 2 đã biết. Trường hợp lỗi thật (bật thêm ba nhiễu) chỉ có test đơn vị.
+- `weakFieldsForSeeds` (`src/browser/session/fingerprint.js`): thêm `canvas`, `webglImage` khi gốc không có số; số nhiễu hỏng thì không đánh dấu yếu trường nào. Chỉ test đơn vị.
+- Khác đề nghị ban đầu: `canvasStable` của bản dựng lại vẫn không đòi `decodedDiff` 0. Chú thích ở `src/ui/fidelity.js:74-75` nay lỗi thời (vùng phiên giao diện).
+- CHƯA ĐO: Windows (test tạm 22/22); nhân 158 sau 29c; dựng lại profile thật; khôi phục qua dashboard.
+- Dashboard 8790 nạp lại lần hai 2026-12-07 theo lời chủ dự án «Có, nạp lại» (sau vòng 29c), một lần, bằng `launchctl kickstart -k`; trước đó test 1441/1441, chờ việc "Xóa profile #1329" của chủ dự án xong rồi mới nạp (0 việc đang chạy lúc nạp).

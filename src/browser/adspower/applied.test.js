@@ -119,7 +119,7 @@ for (const [hostOs, table] of [['mac', MAC_PRESETS], ['windows', WINDOWS_PRESETS
 test('on/off fields carry the sent flag and its state', async () => {
   const { result } = await make(new FakeAds(), { name: 'TEST-applied', proxyid: '1', fingerprint_config: { canvas: '0', webrtc: 'proxy' } }, { os: 'mac', preset: MAC_PRESETS[0], country: 'VN' });
   const items = byKey(result.applied);
-  assert.deepEqual([items.get('canvas').value, items.get('canvas').state, items.get('webgl_image').state], ['Tắt', 'off', 'on']);
+  assert.deepEqual([items.get('canvas').value, items.get('canvas').state, items.get('webgl_image').state], ['Tắt', 'off', 'off']); // webgl_image: off in the default mode (clean)
   assert.equal(items.get('webrtc').value, 'Theo proxy');
 });
 

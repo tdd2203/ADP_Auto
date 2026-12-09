@@ -296,16 +296,25 @@ test('PROBE_CREATE_FAILED keeps its own words in a run result and stays a ProbeE
   assert.match(out.results[0].message, /Không tạo được profile dò "PROBE-p1-/);
 });
 
-test('PROXY_NOT_FOUND: a proxy that goes away between the two reads; nothing is created', async () => {
+test('PROXY_NOT_FOUND: a proxy the list does not hold; nothing is created', async () => {
   const ads = new FakeAds();
-  let reads = 0;
-  const answer = ads.answer.bind(ads);
-  ads.answer = async (command, params) => {
-    if (command === 'get-proxy-list' && ++reads === 2) ads.proxies = ads.proxies.slice(1);
-    return answer(command, params);
-  };
+  ads.proxies = ads.proxies.slice(1);
   const err = await fails(ads.probe('1'), 'PROXY_NOT_FOUND');
   assert.deepEqual([err.proxyId, ads.made], ['1', 0]);
+});
+
+test('speed: one read of each list before the create, one close, and the country is told once the probe is gone', async () => {
+  const ads = new FakeAds({ profiles: [realProfile('a', PROXIES[1], 'us')] });
+  const told = [];
+  const out = await ads.probeUnmeasuredProxies({ proxyIds: ['1'], onCountry: (c) => told.push([c, ads.sent('close-browser').length, ads.sent('delete-browser').length]) });
+  assert.equal(out.results[0].status, 'measured');
+  assert.deepEqual(told, [[{ proxyId: '1', country: 'VN', profileId: 'probe1' }, 1, 1]]);
+  const order = ads.calls.map(([command]) => command);
+  const before = order.slice(0, order.indexOf('create-browser'));
+  assert.deepEqual([before.filter((c) => c === 'get-proxy-list').length, before.filter((c) => c === 'get-browser-list').length], [1, 1]);
+  assert.equal(ads.sent('get-proxy-list').length, 1);
+  assert.equal(ads.sent('close-browser').length, 1);
+  assert.equal(ads.sent('delete-browser').length, 1);
 });
 
 test('an expired measurement counts as unmeasured', async () => {
@@ -372,7 +381,7 @@ const whileChecking = (ads, then) => {
   let done = false;
   ads.answer = async (command, params) => {
     const list = await answer(command, params);
-    if (!done && command === 'get-browser-list' && params.profile_id && ads.sent('close-browser').length > 1) { done = true; await then(ads.find(params.profile_id[0]), list.list[0]); }
+    if (!done && command === 'get-browser-list' && params.profile_id && ads.sent('close-browser').length > 0) { done = true; await then(ads.find(params.profile_id[0]), list.list[0]); }
     return list;
   };
 };

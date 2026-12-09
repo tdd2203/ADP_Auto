@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseExportedCookies } from './cookies.js';
 import { newBundle } from './bundle.js';
-import { probeFingerprint, configFromMeasurement, readSeeds, readSettings } from './fingerprint.js';
+import { probeFingerprint, configFromMeasurement, readSeeds, readSettings, canCopySeeds, seedsProblem } from './fingerprint.js';
+import { settingsFromLaunch } from './settings.js';
 import { findCacheDir } from './cache.js';
 import { NO_START_PAGE } from './open-options.js';
 
@@ -126,6 +127,10 @@ export function fingerprintFromUA(ua, engineVersion = null, options = {}) {
  *   (WebGL renderer, CPU, memory) so a recreated profile matches more closely. Refuses if the
  *   profile is already open, so a browser someone is using is never closed by us.
  * @param {boolean} [options.show] measure with a visible window (default: wrapper default, hidden)
+ * @param {{probe:object, seeds:object|null, launch?:object|null, switches?:object|null, launchProblem?:string, mode:'hidden'|'visible'}} [options.measured]
+ *   a measurement already taken in this profile's ONE open, by the same FINGERPRINT_PROBE and the same process read
+ *   (measureProfile with settings: true: the check after a create). Used in place of `measure`: the profile is not
+ *   opened again (owner 2026-12-07, «cần phải cải thiện tốc độ tạo»: the first save opened it a second time).
  * @returns {Promise<import('./bundle.js').Bundle>}
  */
 export async function exportProfile(ads, profileId, options = {}) {
@@ -140,7 +145,21 @@ export async function exportProfile(ads, profileId, options = {}) {
   let measuredConfig = {};
   let clientHints = null;
   let gaps = [];
-  if (options.measure) {
+  if (options.measured) {
+    const m = options.measured;
+    if (!m.probe) throw new Error(`Profile ${profileId}: the measurement given has no probe result.`);
+    if (canCopySeeds(ads)) {
+      const problem = seedsProblem(m.seeds);
+      if (problem) throw new Error(`Reading the noise seeds of ${profileId} failed: ${problem}`);
+      seeds = m.seeds;
+    }
+    if (m.launch) settings = settingsFromLaunch(m.launch, m.switches);
+    else settingsProblem = m.launchProblem ?? 'not read with the measurement';
+    measured = { ...m.probe, mode: m.mode };
+    ({ config: measuredConfig, clientHints, gaps } = configFromMeasurement(measured, { noiseSeeds: Boolean(seeds), speech: settings?.config.speech_switch }));
+    if (settings) gaps = [...gaps, ...settings.gaps];
+    else gaps = [...gaps, `launch settings NOT read${settingsProblem ? ` (${settingsProblem})` : ''}`];
+  } else if (options.measure) {
     if ((await ads.getActive(profileId)).active) {
       throw new Error(`Profile ${profileId} is open. Close it first (measuring needs to open and close it).`);
     }

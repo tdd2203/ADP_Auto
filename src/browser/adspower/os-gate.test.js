@@ -63,9 +63,10 @@ test('newProfileFingerprint: per-OS defaults, caller wins', () => {
   for (const fp of [win, mac]) {
     assert.equal(fp.webrtc, 'forward');
     assert.equal(fp.speech_switch, '0');
-    assert.equal(fp.canvas, '1');
-    assert.equal(fp.webgl_image, '1');
-    assert.equal(fp.client_rects, '1');
+    assert.equal(fp.canvas, fp === win ? '1' : '0');
+    // Noise mode: macOS clean (canvas, WebGL image + clientRects off), Windows batch (all on; middle is refused there).
+    assert.equal(fp.webgl_image, fp === win ? '1' : '0');
+    assert.equal(fp.client_rects, fp === win ? '1' : '0');
     assert.equal(fp.audio, '1');
     assert.equal(fp.media_devices, '1');
     assert.equal(fp.device_name_switch, '1');
@@ -487,7 +488,9 @@ test('batch: plan per OS, resume split, data only after the gate, clean mode ref
   assert.deepEqual(fillFields({ tabs: [] }), {});
   assert.throws(() => noiseOverrides('clean', 'windows'), (e) => e.code === 'CLEAN_REFUSED');
   assert.deepEqual(noiseOverrides('clean', 'mac'), { canvas: '0', webgl_image: '0', client_rects: '0' });
-  assert.deepEqual(noiseOverrides('batch', 'windows'), {});
+  assert.deepEqual(noiseOverrides('batch', 'windows'), { canvas: '1', webgl_image: '1', client_rects: '1' });
+  assert.deepEqual(noiseOverrides('middle', 'mac'), { canvas: '1', webgl_image: '0', client_rects: '0' });
+  assert.throws(() => noiseOverrides('middle', 'windows'), (e) => e.code === 'MIDDLE_REFUSED');
   assert.throws(() => planBatch([{ rowNumber: 2, name: 'x', proxytype: 'noproxy', tabs: [] }], 'windows'), (e) => e.code === 'NO_PROXY');
   assert.deepEqual(prepared.map((p) => p.languages.join()), ['vi-VN,vi,en-US,en', 'en-US,en', 'en-US,en', 'en-US,en']);
   assert.deepEqual(languagesForRow(recs[0], { country: 'us' }), LANGS, "the row's own country wins");
@@ -903,4 +906,46 @@ test('language variants: profiles without a name do not all share one list', asy
     for (let i = 0; i < 40; i++) seen.add(String((await ads.createProfile({ proxyid: '5' }, { os: 'windows', country: 'VN' })).languages));
     assert.equal(seen.size, 3);
   });
+});
+
+// ---- canvas read-back by kernel major (values measured 2026-12-07, out/score/round-29/) ---------------------------
+const READS_155 = { canvasDiff1b: 0, canvasDiffMax1b: 0, canvasSameUrl: true, canvasSettledDiff: 0, canvasTwinDiff: 0, canvasTwinSameUrl: true, canvasFreshSameUrl: true };
+const READS_158 = { ...READS_155, canvasDiff1b: 14, canvasDiffMax1b: 1, canvasSameUrl: false }; // installed Chrome 158 and kernel 158
+const canvasCheck = (major, reads, over = {}) => {
+  const g = goodMac();
+  const kernel = `${major}.0.0.1`;
+  return verifyProfile(macArgs({ kernel, gate: { ...g.gate, canvasDecodedDiff: 0, ...reads }, noise: false, ...over })).checks.find((c) => c.id === 'canvasStable');
+};
+
+test('canvas read-back: kernel 155 must read the same every time, as before; the 158 step fails there', () => {
+  assert.equal(canvasCheck(155, READS_155).ok, true);
+  assert.equal(canvasCheck(155, READS_158).ok, false);
+  assert.equal(canvasCheck(155, { ...READS_155, canvasDiff1b: 14 }).ok, false);
+  assert.equal(canvasCheck(155, { ...READS_155, canvasSameUrl: false }).ok, false);
+  for (const major of [156, 157, 159]) assert.equal(canvasCheck(major, READS_158).ok, false, `${major}: not measured, no step accepted`);
+});
+
+test('canvas read-back: kernel 158 must show exactly the step Chrome 158 shows, and be stable otherwise', () => {
+  assert.equal(canvasCheck(158, READS_158).ok, true);
+  const wrong = {
+    'no step at all': READS_155,
+    'a larger step': { canvasDiff1b: 15 },
+    'a smaller step': { canvasDiff1b: 13 },
+    'a step of 2': { canvasDiffMax1b: 2 },
+    'read canvas exports like a never-read one': { canvasSameUrl: true },
+    'third read differs': { canvasSettledDiff: 1 },
+    'twin canvas reads differ': { canvasTwinDiff: 1 },
+    'twin canvas exports differ': { canvasTwinSameUrl: false },
+    'never-read canvases differ': { canvasFreshSameUrl: false },
+    'history not measured': { canvasSettledDiff: undefined },
+  };
+  for (const [name, over] of Object.entries(wrong)) assert.equal(canvasCheck(158, { ...READS_158, ...over }).ok, false, name);
+  assert.match(canvasCheck(158, { ...READS_158, canvasDiff1b: 15 }).detail, /canvasInstability\(diff1b=15.*Chrome 158 steps 14\/1/);
+});
+
+test('canvas read-back: canvas noise is told apart on 155 and on 158 by the same decodedDiff rule', () => {
+  for (const [major, reads, decodedDiff] of [[155, READS_155, 20], [158, READS_158, 15]]) { // noise-on profiles of round 29
+    assert.equal(canvasCheck(major, reads, { gate: { ...goodMac().gate, ...reads, canvasDecodedDiff: decodedDiff } }).ok, false, `${major}: judged as canvas off`);
+    assert.equal(canvasCheck(major, reads, { noise: true, gate: { ...goodMac().gate, ...reads, canvasDecodedDiff: decodedDiff } }).ok, true, `${major}: judged as canvas on`);
+  }
 });

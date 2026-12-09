@@ -2,6 +2,7 @@
 // the same ones. Every value goes through one check, whichever of the two it came from.
 import fs from 'node:fs';
 import { newProfileVersions } from './fingerprint-verify.js';
+import { NOISE_MODES } from './noise-modes.js';
 
 /** Rule 3: at most 5 requests per second, so requests start at least this far apart. */
 export const MIN_WRITE_INTERVAL_MS = 200;
@@ -13,6 +14,7 @@ const int = (min) => (v, label) => {
   return Math.max(min, Number(v));
 };
 const text = (v, label) => (typeof v === 'string' && v.trim() ? v.trim() : fail(`${label} must be a text`, 'BAD_VALUE'));
+const noiseMode = (v, label) => (NOISE_MODES.includes(v) ? v : fail(`${label} must be one of ${NOISE_MODES.join(', ')}, got ${JSON.stringify(v)}`, 'BAD_VALUE'));
 const flag = (v, label) => (typeof v === 'boolean' ? v : fail(`${label} must be true or false`, 'BAD_VALUE'));
 
 function writeInterval(v, label) {
@@ -52,7 +54,7 @@ const OPTIONS = {
   maxRetries: ['--max-retries', int(0)],
   writeIntervalMs: ['--write-interval-ms', writeInterval],
   kernel: ['--kernel', (v, label) => (/^\d+$/.test(String(v)) ? String(v) : fail(`${label} must be a Chrome major version such as 155, got ${JSON.stringify(v)}`, 'BAD_VALUE'))],
-  noiseMode: ['--noise-mode', text],
+  noiseMode: ['--noise-mode', noiseMode],
   langMode: ['--lang-mode', langMode],
   country: ['--country', (v, label) => text(v, label).toLowerCase()],
   languages: ['--languages', languages],
@@ -61,7 +63,7 @@ const OPTIONS = {
 /** Never from a config file: tests only, and turning the gate off, which must be said on every run. */
 const CLI_ONLY = { verify: ['--no-verify', flag, false], injectFail: ['--inject-fail', int(0)], os: ['--os', text] };
 
-const DEFAULTS = { concurrency: 8, maxRetries: 10, noiseMode: 'batch', offset: 0, limit: 0, verify: true, headless: true, langMode: 'country' };
+const DEFAULTS = { concurrency: 8, maxRetries: 10, noiseMode: 'clean', offset: 0, limit: 0, verify: true, headless: true, langMode: 'country' };
 
 const SECRET_KEY = /key|secret|token|pass|pwd|proxy|cookie|auth|user|credential|2fa|totp/i;
 
@@ -125,7 +127,9 @@ export function parseBatchArgs(argv, readFile) {
     else positional.push(k);
   }
   const [file, group, groupRemark = ''] = positional;
-  return { ...DEFAULTS, ...(config && !given.help ? configOptions(config, readFile) : {}), ...given, file, group, groupRemark };
+  const fromConfig = config && !given.help ? configOptions(config, readFile) : {};
+  // noiseModeDefaulted: nobody chose a mode, so the caller may use the host's default (platform: clean on macOS, batch on Windows).
+  return { ...DEFAULTS, ...fromConfig, ...given, file, group, groupRemark, noiseModeDefaulted: !('noiseMode' in fromConfig) && !('noiseMode' in given) };
 }
 
 /**
@@ -154,7 +158,8 @@ export const BATCH_HELP = `usage: node scripts/browser/adspower-batch-create.mjs
                          1-request-per-second endpoints keep their own, longer interval
   --kernel V             Chrome version for every row; only a version with a weight above 0 in the kernel
                          settings (rule 7). Default: drawn by the weights
-  --noise-mode batch|clean   batch (default): noise ON. clean: macOS only
+  --noise-mode middle|batch|clean   clean (default on macOS): canvas, WebGL-image + clientRects noise off, audio on.
+                             batch: all noise ON (Windows default). middle: canvas + audio on, WebGL-image + clientRects off
   --lang-mode country    the only working mode (alias: clean): an explicit list of the proxy's country.
                          "ip" is refused: AdsPower's by-IP list injects a stray fr-FR
   --country cc           country of the proxy for rows without a countrycode (vn, us, id, ...)

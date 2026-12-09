@@ -21,7 +21,7 @@ import { readJson } from '../src/ui/read-json.js';
 import { JobManager } from '../src/ui/jobs.js';
 import { publicProfile } from '../src/ui/monitor.js';
 
-const PUB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'ui', 'public');
+const PUB = process.env.UI_PUBLIC ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'ui', 'public');
 const CHROME = [process.env.CHROME_BIN, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', '/usr/bin/google-chrome'].find((p) => p && fs.existsSync(p));
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";

@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gateRebuilt, expectedOfBundle, excused } from './gate.js';
+import { scoreProfile } from '../adspower/profile-score.js';
 import { WINDOWS_PRESETS } from '../adspower/hardware-presets.js';
 
 const preset = WINDOWS_PRESETS.find((p) => p.key === 'desktop_rtx4060');
@@ -122,7 +123,6 @@ test('bundles made earlier: no settings, no webgpu key, unknown country', async 
 test('a faithful rebuild of a source made otherwise is not a failure; the same value that is NOT the source\'s is', async () => {
   const cases = {
     memory: [(m, b) => { m.probe.deviceMemory = 4; if (b) b.fingerprint.measured.deviceMemory = 4; }],
-    'noise:audio_id': [(m, b) => { m.seeds.audio_id = null; if (b) b.noise = { seeds: { canvas_id: 1, webgl_image_id: 2, audio_id: null, client_rects_id: 4 } }; }],
     webgpu: [(m, b) => { m.gate.webgpuAdapter = false; if (b) b.settings.webgpu_switch = '0'; }],
     voices: [(m, b) => { m.gate.voicesLocal = 0; if (b) b.settings.config.speech_switch = '1'; }],
     launchArgs: [(m, b) => { m.switches = { scaleFactor: null, windowSize: null }; if (b) b.settings.launch_args = null; }],
@@ -159,4 +159,49 @@ test('gpuCaps on a rebuild: listed with the real values, excused (bundles do not
   assert.match(ex.gpuCaps, /cannot be checked: the bundle did not record the GPU capabilities/);
   const exp = expectedOfBundle(bundle(), { os: 'windows' });
   assert.deepEqual([exp.preset.gpu_caps.subgroup_min, exp.preset.gpu_caps.webgl_max_vertex_uniform_vectors], [32, 4095], 'an NVIDIA source is expected to have NVIDIA values');
+});
+
+test('noise of a rebuild is the source\'s, field by field: gained, lost or other noise fails', async () => {
+  const seeds = { canvas_id: null, webgl_image_id: null, audio_id: 3, client_rects_id: null };
+  const b = () => bundle({ noise: { seeds } });
+  const as = (now) => ({ ...good(), seeds: now });
+  const faithful = await run(as({ ...seeds }), b());
+  assert.deepEqual([faithful.verdict, failing(faithful)], ['pass', []]);
+  // the bug of round 29: the rebuild ran with all four noises
+  const gained = await run(good(), b());
+  assert.deepEqual(failing(gained).sort(), ['noiseExtra:canvas_id', 'noiseExtra:client_rects_id', 'noiseExtra:webgl_image_id']);
+  assert.deepEqual(failing(await run(as({ ...seeds, audio_id: null }), b())), ['noise:audio_id'], 'lost');
+  const other = await run(as({ ...seeds, audio_id: 99887766 }), b());
+  assert.deepEqual(failing(other), ['noise:audio_id'], 'another seed');
+  assert.ok(!JSON.stringify(other).includes('99887766'), 'no seed value in the result');
+  // a source with every noise: its client rects seed counts too
+  const all = bundle({ noise: { seeds: good().seeds } });
+  assert.deepEqual(failing(await run(as({ ...good().seeds, client_rects_id: 5 }), all)), ['noise:client_rects_id']);
+  // an older bundle without seeds, or without one of them, is not guessed at
+  assert.equal((await run(good(), bundle())).verdict, 'pass');
+  assert.equal((await run(good(), bundle({ noise: { seeds: { audio_id: 3 } } }))).verdict, 'pass');
+  // audio off on the source: kept off passes, gained fails on the code the score table has
+  const silent = { ...good().seeds, audio_id: null };
+  assert.equal((await run(as({ ...silent }), bundle({ noise: { seeds: silent } }))).verdict, 'pass');
+  assert.deepEqual(failing(await run(good(), bundle({ noise: { seeds: silent } }))), ['noise:audio_id']);
+  // a faithful rebuild without noise has no failing noise row left, so the score takes nothing for it
+  assert.deepEqual(faithful.checks.filter((c) => c.id.startsWith('noise') && !c.ok), []);
+  assert.ok(!scoreProfile(faithful).lost.some((x) => x.key === 'dedup'));
+  assert.ok(scoreProfile(gained).lost.some((x) => x.key === 'dedup'));
+  // seeds that cannot be read are said to be unreadable, not "gained" or "another"
+  const unread = await run(as(null), b());
+  assert.equal(unread.verdict, 'fail');
+  assert.ok(unread.fails.some((d) => /noise\(audio_id\) could not be read/.test(d)));
+  assert.ok(!unread.fails.some((d) => /noiseOn\(|noiseOff\(|is not the source/.test(d)));
+  assert.equal(unread.fails.length, 4);
+  // the dashboard scores every rebuild, whichever noises the source ran without
+  for (const off of Object.keys(good().seeds)) {
+    const one = { ...good().seeds, [off]: null };
+    for (const now of [one, good().seeds]) {
+      const r = await run(as(now), bundle({ noise: { seeds: one } }));
+      assert.doesNotThrow(() => scoreProfile(r), off);
+    }
+  }
+  // nothing measured stays a failure
+  assert.equal((await run({ ...as({ ...seeds }), probe: null, gate: null }, b())).verdict, 'fail');
 });

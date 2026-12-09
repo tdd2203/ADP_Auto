@@ -29,7 +29,7 @@ export function kernelForBundle(bundle, allowed) {
  * audio:'1', and with audio noise off every profile has the same audio hash. createProfile now defaults
  * audio to '1', so a source WITHOUT audio_id must be recreated with audio:'0' (else the copy gets audio
  * noise the source never had), and one with audio_id with audio:'1' (then writeNoiseSeeds sets the value).
- * The other three modes: noiseModesForSeeds (settings.js).
+ * The other three modes follow the seeds the same way: noiseModesForSeeds (settings.js).
  */
 export function audioModeForSeeds(seeds) {
   return noiseModesForSeeds(seeds).audio;

@@ -254,13 +254,20 @@ export function compareFingerprints(source, rebuilt, { seedsWritten = false, hin
 }
 
 /**
- * Extra "equal proves nothing" notes for this bundle's seeds. Measured 2026-11-15 (API / noise sessions):
- * without audio noise (no audio_id) every profile has the same audio hash.
+ * Extra "equal proves little" notes for this bundle's seeds, one per field whose noise the source ran without; a
+ * DIFFERENCE there stays a difference. Audio, measured 2026-11-15 (API / noise sessions): without audio noise every
+ * profile has the same audio hash. Canvas and WebGL image, rounds 21, 26 and 28 (docs/bang-cham-thong-so.md): without
+ * their noise every profile of one kernel on one computer gives the same hash. Nothing is weak when the seeds are
+ * not a usable set (seedsProblem): no equality is explained away then.
  */
 export function weakFieldsForSeeds(seeds) {
-  return seeds && seeds.audio_id === null
-    ? { audio: 'the source has audio noise off (no audio_id): every such profile has the same audio hash, so equal proves nothing' }
-    : {};
+  if (seedsProblem(seeds)) return {};
+  const notes = {
+    audio: ['audio_id', 'the source has audio noise off (no audio_id): every such profile has the same audio hash, so equal proves nothing'],
+    canvas: ['canvas_id', 'the source has canvas noise off (no canvas_id): every profile of this kernel on this computer has the same hash, so equal proves little'],
+    webglImage: ['webgl_image_id', 'the source has WebGL image noise off (no webgl_image_id): every profile of this kernel on this computer has the same hash, so equal proves little'],
+  };
+  return Object.fromEntries(Object.entries(notes).filter(([, [key]]) => seeds[key] === null).map(([field, [, note]]) => [field, note]));
 }
 
 /**

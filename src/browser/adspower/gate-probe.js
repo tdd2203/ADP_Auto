@@ -46,11 +46,37 @@ async function gateProbe() {
     const d = ctx3.getImageData(0, 0, 200, 40).data;
     let decodedDiff = 0;
     for (let i = 0; i < a.length; i++) if (a[i] !== d[i]) decodedDiff++;
-    return { diff1b, sameUrl, decodedDiff };
+    // Read history: some kernels return another raster on the FIRST read of a canvas than on the later ones
+    // (Chrome 158, installed Chrome as well). These compare like with like, after everything above, so the
+    // three values above are what they always were. The gate reads them only for a major with a measured
+    // first-read step (gate-rules.js canvasReadShift).
+    let diffMax1b = 0;
+    for (let i = 0; i < a.length; i++) diffMax1b = Math.max(diffMax1b, Math.abs(a[i] - b[i]));
+    const later = ctx1.getImageData(0, 0, 200, 40).data;
+    let settledDiff = 0;
+    for (let i = 0; i < b.length; i++) if (b[i] !== later[i]) settledDiff++;
+    // A twin of c1: same drawing, same two reads, then the same export.
+    const t = document.createElement('canvas'); t.width = 200; t.height = 40;
+    const ctxT = t.getContext('2d'); draw(ctxT);
+    const ta = ctxT.getImageData(0, 0, 200, 40).data;
+    const tb = ctxT.getImageData(0, 0, 200, 40).data;
+    let twinDiff = 0;
+    for (let i = 0; i < a.length; i++) { if (a[i] !== ta[i]) twinDiff++; if (b[i] !== tb[i]) twinDiff++; }
+    const twinSameUrl = t.toDataURL() === url1;
+    // Two canvases that were never read export the same picture.
+    const f = document.createElement('canvas'); f.width = 200; f.height = 40;
+    draw(f.getContext('2d'));
+    const freshSameUrl = f.toDataURL() === c2.toDataURL();
+    return { diff1b, sameUrl, decodedDiff, diffMax1b, settledDiff, twinDiff, twinSameUrl, freshSameUrl };
   });
   out.canvasDiff1b = canvas?.diff1b ?? null;
   out.canvasSameUrl = canvas?.sameUrl ?? null;
   out.canvasDecodedDiff = canvas?.decodedDiff ?? null;
+  out.canvasDiffMax1b = canvas?.diffMax1b ?? null;
+  out.canvasSettledDiff = canvas?.settledDiff ?? null;
+  out.canvasTwinDiff = canvas?.twinDiff ?? null;
+  out.canvasTwinSameUrl = canvas?.twinSameUrl ?? null;
+  out.canvasFreshSameUrl = canvas?.freshSameUrl ?? null;
   out.canvasError = typeof canvas === 'string' ? canvas : null;
 
   // ---- audio determinism: the same offline render twice must give the same sum ---------------

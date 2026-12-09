@@ -35,7 +35,9 @@
 //   launchArgs         the stored launch args really reached     same (--screen-info and --window-size)
 //                      the browser process (hidden or visible)
 //   canvasStable       REPORTED only (GPU-2D read-back wobbles)  ENFORCED (diff1b 0, sameUrl; noise off:
-//                                                                decodedDiff 0)
+//                                                                decodedDiff 0). A kernel major with a measured
+//                                                                first-read step (gate-rules.js, 158) must show
+//                                                                exactly that step and be stable otherwise
 //   audioStable        two renders equal                         same
 //   voices             at least one local voice                  count readable and !== 67
 //   fonts              Windows fonts present, no macOS-only      macOS fonts present, no Windows-only
@@ -47,9 +49,10 @@
 //                      the first part is only reported)
 //   noise + dedup      seeds present; canvas/audio SEEDS unique  seeds present; canvas HASH / audio VALUE
 //                                                                AND seeds unique
-import { assertHostOs, GATE_RULES, parseScreenInfoArg, parseScreenLayout, parseScreenPlace, macScreenMismatch, MAC_SRGB_PROFILE_ARG, MAC_SCROLLBAR_ARG, macUiLanguageArgs } from '../../platform/index.js';
+import { assertHostOs, HOST_TRAITS, GATE_RULES, parseScreenInfoArg, parseScreenLayout, parseScreenPlace, macScreenMismatch, MAC_SRGB_PROFILE_ARG, MAC_SCROLLBAR_ARG, macUiLanguageArgs } from '../../platform/index.js';
 import { zoneIsInCountry, offsetsOfZone } from './timezones.js';
 import { DEVICE_MEMORY } from './hardware-presets.js';
+import { NOISE_MODES, resolveNoiseFields, modeOfFields, noiseSeedChecks } from './noise-modes.js';
 
 /** The noise seeds that must exist for a config-E new profile (clientRects is written but unproven). */
 export const REQUIRED_NOISE_SEEDS = ['canvas_id', 'webgl_image_id', 'audio_id'];
@@ -99,6 +102,20 @@ export function newProfileVersions(kernelSettings) {
 const j = (v) => JSON.stringify(v ?? null);
 
 /**
+ * Is the canvas read-back of the gate probe the one a browser of this kernel major gives?
+ * @param {object} gate            the gate probe's canvas* values
+ * @param {{bytes:number, maxDelta:number}|null} shift the major's measured first-read step (GATE_RULES
+ *                                 canvasReadShift); null: every read must be the same
+ */
+function canvasReadsStable(gate, shift) {
+  if (!shift) return gate.canvasDiff1b === 0 && gate.canvasSameUrl === true;
+  // The step is exactly the measured one; the export of a read canvas then differs from a never-read one; and
+  // canvases with the same history must agree in every byte.
+  return gate.canvasDiff1b === shift.bytes && gate.canvasDiffMax1b === shift.maxDelta && gate.canvasSameUrl === false &&
+    gate.canvasSettledDiff === 0 && gate.canvasTwinDiff === 0 && gate.canvasTwinSameUrl === true && gate.canvasFreshSameUrl === true;
+}
+
+/**
  * Check one probed profile against its intended machine. Pure (does NOT mutate `seen`): the caller adds
  * a PASSING profile's identity to `seen` itself (addSeen), so a failed-and-deleted profile never
  * reserves a value.
@@ -118,7 +135,13 @@ const j = (v) => JSON.stringify(v ?? null);
  * @param {string|null} [args.country]    country of the proxy's exit IP (ISO-3166 alpha-2)
  * @param {{canvas:Set, audio:Set}} [args.seen]  identities already taken by PASSED profiles
  * @param {boolean} [args.headless]       the browser was opened hidden (default true)
- * @param {boolean} [args.noise]          canvas / WebGL-image noise is ON for this profile (default true)
+ * @param {'middle'|'batch'|'clean'} [args.noiseMode] the noise mode the profile was created with (noise-modes.js);
+ *                                        wins over `noise`. middle: canvas_id + audio_id present, webgl_image_id +
+ *                                        client_rects_id absent; batch: canvas, webgl_image, audio present; clean: no seed check
+ * @param {{canvas:string, webgl_image:string, client_rects:string, audio?:string}} [args.noiseFields] the noise fields the profile
+ *                                        was created with ('0'/'1'; absent = the host default); wins over noiseMode and noise.
+ *                                        Any of the 8 combinations of canvas / webgl_image / client_rects is judged per field.
+ * @param {boolean} [args.noise]          legacy: true = batch, false = clean (default true); used when noiseMode is absent
  * @param {string}  [args.screenResolution] the screen_resolution the profile was created with
  * @param {string[]|null} [args.launchArgs] the launch args stored on the profile
  * @param {{width:number, height:number, dpr:number}|null} [args.hostScreen] host screen, for a 'none' profile
@@ -135,9 +158,23 @@ const j = (v) => JSON.stringify(v ?? null);
  */
 export function verifyProfile({
   os, probe, gate, kernel, seeds, switches, preset, chromeVersion, allowedVersions, languages, country, seen,
-  headless = true, noise = true, screenResolution, launchArgs, hostScreen, hostChip, hostDisplays, hostLayout,
+  headless = true, noise: noiseFlag, noiseMode, noiseFields: noiseFieldsArg, screenResolution, launchArgs, hostScreen, hostChip, hostDisplays, hostLayout,
 }) {
   assertHostOs(os);
+  if (noiseMode !== undefined && noiseMode !== null && !NOISE_MODES.includes(noiseMode)) throw new Error(`unknown noise mode ${JSON.stringify(noiseMode)} (use ${NOISE_MODES.join(', ')})`);
+  const noiseSet = resolveNoiseFields({ noiseFields: noiseFieldsArg, noiseMode, noise: noiseFlag }, os);
+  const mode = modeOfFields(noiseSet);
+  if (mode === 'middle' && !HOST_TRAITS[os].middleNoise) {
+    const err = new Error("noise mode 'middle' cannot be judged on Windows: it was measured on macOS only and the Windows gate has no rules for it");
+    err.code = 'MIDDLE_REFUSED';
+    throw err;
+  }
+  if (mode === null && !HOST_TRAITS[os].cleanNoise) {
+    const err = new Error('this noise combination cannot be judged on Windows: only the measured modes have Windows rules (use batch)');
+    err.code = 'NOISE_REFUSED';
+    throw err;
+  }
+  const noise = noiseSet.canvas === '1'; // canvas noise is on
   const rules = GATE_RULES[os];
   const isObject = (v) => v !== null && typeof v === 'object';
   if (!isObject(probe) || !isObject(gate)) {
@@ -302,8 +339,11 @@ export function verifyProfile({
   }
 
   // ---- canvas read-back and audio stability -----------------------------------------------------
-  check('canvasStable', gate.canvasDiff1b === 0 && gate.canvasSameUrl === true && (noise || gate.canvasDecodedDiff === 0),
-    `canvasInstability(diff1b=${gate.canvasDiff1b},sameUrl=${gate.canvasSameUrl},decodedDiff=${gate.canvasDecodedDiff})`,
+  // By the major the browser RUNS: some kernels step once between the first and the later reads, as Chrome does.
+  const shift = rules.canvasReadShift?.[got.kernel] ?? null;
+  check('canvasStable', canvasReadsStable(gate, shift) && (noise || gate.canvasDecodedDiff === 0),
+    `canvasInstability(diff1b=${gate.canvasDiff1b},sameUrl=${gate.canvasSameUrl},decodedDiff=${gate.canvasDecodedDiff})` +
+    (shift ? ` Chrome ${got.kernel} steps ${shift.bytes}/${shift.maxDelta} once: maxDelta=${gate.canvasDiffMax1b} settled=${gate.canvasSettledDiff} twin=${gate.canvasTwinDiff}/${gate.canvasTwinSameUrl} fresh=${gate.canvasFreshSameUrl}` : ''),
     rules.canvasStableEnforced);
   check('audioStable', gate.audioDeterministic === true, `audioNonDeterministic(${gate.audioA1}/${gate.audioA2})`);
 
@@ -350,10 +390,12 @@ export function verifyProfile({
     Boolean(country));
 
   // ---- noise and "no two profiles are the same device" -----------------------------------------
-  if (rules.seedsRequired && noise) {
-    for (const key of REQUIRED_NOISE_SEEDS) {
-      check(`noise:${key}`, seeds?.[key] !== null && seeds?.[key] !== undefined, `noiseOff(${key})`);
-    }
+  if (rules.seedsRequired) {
+    // Per field, from what was really sent: an on field's seed must exist, an off field's must not (a seed that should
+    // not exist means the setting was not applied). The measured modes keep their exact check sets (noiseSeedChecks).
+    const { present, absent } = noiseSeedChecks(noiseSet);
+    for (const { key, enforced } of present) check(`noise:${key}`, seeds?.[key] !== null && seeds?.[key] !== undefined, `noiseOff(${key})`, enforced);
+    for (const key of absent) check(`noiseExtra:${key}`, seeds?.[key] === null || seeds?.[key] === undefined, `noiseOn(${key}) but ${mode ? `mode ${mode}` : 'its noise'} has it off`);
   }
   if (seen) {
     // Reported on every run, passing or not. An identity that could not be read cannot be told apart from
@@ -376,6 +418,26 @@ export function verifyProfile({
       for (const reason of bad) check(`dedup${Name}`, false, reason);
     }
   }
+
+  // What was measured, short, for the score dialog (public traits only: never seeds or identity values).
+  const has = (v) => v !== null && v !== undefined && v !== '';
+  const measuredValue = {
+    version: `UA ${got.ua ?? '?'} · nhân ${got.kernel ?? '?'}`,
+    arch: has(ua.architecture) ? `${ua.architecture} · ${ua.bitness ?? '?'} bit` : null,
+    osIdentity: has(ua.platform) ? `${ua.platform} · ${gate.navigatorPlatform ?? '?'}` : null,
+    osVersion: has(ua.platformVersion) ? `${ua.platformVersion}` : null,
+    cores: has(probe.hardwareConcurrency) ? `${probe.hardwareConcurrency} nhân` : null,
+    memory: has(probe.deviceMemory) ? `${probe.deviceMemory} GB` : null,
+    renderer: rendererOf(probe),
+    glVendor: vendorOf(probe),
+    webgpu: has(gate.webgpuVendor) ? `${gate.webgpuVendor}${has(gate.webgpuArch) ? ` / ${gate.webgpuArch}` : ''}` : null,
+    gpuCaps: has(gate.webgpuSubgroupMin) ? `subgroup ${gate.webgpuSubgroupMin}–${gate.webgpuSubgroupMax} · uniform ${gate.webglMaxVertexUniformVectors}` : null,
+    screen: has(gate.screenW) ? `${gate.screenW}×${gate.screenH} · dpr ${gate.dpr}` : null,
+    voices: has(gate.voicesCount) ? `${gate.voicesCount} giọng` : null,
+    languages: has(probe.languages) ? String(probe.languages) : null,
+    timezone: has(gate.timezone) ? `${gate.timezone}${country ? ` · ${country}` : ''}` : null,
+  };
+  for (const c of checks) if (has(measuredValue[c.id])) c.value = String(measuredValue[c.id]);
 
   const fails = checks.filter((c) => c.enforced && !c.ok).map((c) => c.detail);
   return { ok: fails.length === 0, fails, checks };

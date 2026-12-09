@@ -27,9 +27,10 @@ function signature(cookies) {
     .join('\n');
 }
 
-/** First save of a profile: a new bundle. measure opens the (closed) profile hidden once. */
-export async function saveBaseline(ads, profileId, { measure = true } = {}) {
-  const bundle = await exportProfile(ads, profileId, { measure });
+/** First save of a profile: a new bundle. measure opens the (closed) profile hidden once; measured: a measurement
+ * from the profile's one open (the check after a create), used instead and nothing is opened. */
+export async function saveBaseline(ads, profileId, { measure = true, measured = null } = {}) {
+  const bundle = await exportProfile(ads, profileId, measured ? { measured } : { measure });
   const file = saveBundle(bundle);
   return { file: path.basename(file), bundle };
 }

@@ -19,7 +19,8 @@ import { GATE_PROBE } from './gate-probe.js';
 import { verifyProfile, identityOf, addSeen } from './fingerprint-verify.js';
 import { screenInfoArg, HOST_TRAITS, GATE_RULES, hostGpuChip, hostDisplays as readHostDisplays, hostMonitors as readHostMonitors } from '../../platform/index.js';
 
-export const NOISE_MODES = ['batch', 'clean'];
+import { NOISE_MODES, noiseCreateFields, noiseFieldsOf, modeOfFields, NOISE_VARYING_FIELDS } from './noise-modes.js';
+export { NOISE_MODES, NOISE_MODE_TABLE, DEFAULT_NOISE_MODE, noiseModeOf, noiseFields, noiseSeedRules, defaultNoiseMode, noiseFieldsOf, isMeasuredNoise, modeOfFields, resolveNoiseFields, noiseSeedChecks } from './noise-modes.js';
 
 /** Window sizes for a hidden open, so the first visible open is not a tiny 800x600 window (reference). */
 export const HIDDEN_WINDOW_SIZES = ['1200,880', '1240,900', '1280,900', '1320,920', '1360,920', '1400,940'];
@@ -42,20 +43,40 @@ export function hiddenWindowSize(index, hostScreen = null) {
 export const GATE_OPEN = Object.freeze({ ip_tab: '0', proxy_detection: '0', last_opened_tabs: '0', gateOpen: true });
 
 /**
- * fingerprint_config overrides for a noise mode. 'batch' = the new-profile defaults (noise ON).
+ * fingerprint_config overrides for a noise mode: the three fields that differ between modes (noise-modes.js; audio is '1' in all), always explicit (the
+ * new-profile default is 'middle', so 'batch' must say its fields too).
  * 'clean' (canvas / WebGL image / clientRects noise OFF, audio ON) shows the HOST's own canvas and
  * WebGL-image hashes on every profile, so it is allowed only on macOS, where the reference measured it
  * for small batches; on Windows the owner's rule is noise ON, and 'clean' is refused.
+ * 'middle' (WebGL image and clientRects off, canvas and audio on) was measured on macOS only (rounds 20-24);
+ * Windows rules for it do not exist, so it is refused there (HOST_TRAITS.middleNoise).
  */
 export function noiseOverrides(noiseMode, os) {
-  if (!NOISE_MODES.includes(noiseMode)) throw new Error(`unknown noise mode ${JSON.stringify(noiseMode)} (use batch or clean)`);
-  if (noiseMode === 'batch') return {};
-  if (!HOST_TRAITS[os]?.cleanNoise) {
+  // Per-field form: an object { canvas, webgl_image, client_rects } of '0'/'1' (any of the 8 combinations). On Windows
+  // only the named combinations have rules, so any other is refused there.
+  if (noiseMode !== null && typeof noiseMode === 'object') {
+    const fields = noiseFieldsOf(noiseMode, os);
+    const mode = modeOfFields(fields);
+    if (mode) return noiseOverrides(mode, os);
+    if (!HOST_TRAITS[os]?.cleanNoise) {
+      const err = new Error('this noise combination is refused on Windows: only the measured modes have Windows rules (use batch)');
+      err.code = 'NOISE_REFUSED';
+      throw err;
+    }
+    return Object.fromEntries(NOISE_VARYING_FIELDS.map((key) => [key, fields[key]]));
+  }
+  if (!NOISE_MODES.includes(noiseMode)) throw new Error(`unknown noise mode ${JSON.stringify(noiseMode)} (use ${NOISE_MODES.join(', ')})`);
+  if (noiseMode === 'clean' && !HOST_TRAITS[os]?.cleanNoise) {
     const err = new Error("noise mode 'clean' is refused on Windows: with canvas / WebGL-image noise off every profile shows this PC's own hashes (owner rule: noise ON)");
     err.code = 'CLEAN_REFUSED';
     throw err;
   }
-  return { canvas: '0', webgl_image: '0', client_rects: '0' };
+  if (noiseMode === 'middle' && !HOST_TRAITS[os]?.middleNoise) {
+    const err = new Error("noise mode 'middle' is refused on Windows: it was measured on macOS only and the Windows gate has no rules for it (use batch)");
+    err.code = 'MIDDLE_REFUSED';
+    throw err;
+  }
+  return noiseCreateFields(noiseMode);
 }
 
 /**
@@ -204,9 +225,10 @@ export function languagesForRow(record, { country, languages } = {}) {
  * is how it will be opened later. A 'none' profile opened hidden gets a window size and the host's screen.
  * @param {string[]|null} [options.launchArgs] the launch args stored on the profile (createProfile's launch_args)
  * @param {string[]|null} [options.openArgs] measurements: exactly these launch args at open ([] = none)
- * @returns {Promise<{probe:object, gate:object, kernel:string, seeds:object|null, switches:object|null}>}
+ * @param {boolean} [options.settings] also read the launch settings (`launch`, or null and `launchProblem`)
+ * @returns {Promise<{probe:object, gate:object, kernel:string, seeds:object|null, switches:object|null, launch?:object|null, launchProblem?:string}>}
  */
-export async function measureProfile(ads, profileId, { url, os, headless = true, index = 0, hostScreen = null, launchArgs = null, openArgs = null }) {
+export async function measureProfile(ads, profileId, { url, os, headless = true, index = 0, hostScreen = null, launchArgs = null, openArgs = null, settings = false }) {
   const open = { ...GATE_OPEN, headless: headless ? '1' : '0' };
   if (openArgs) {
     if (openArgs.length) open.launch_args = openArgs;
@@ -217,6 +239,13 @@ export async function measureProfile(ads, profileId, { url, os, headless = true,
   const expr = `(async () => ({ probe: await ${FINGERPRINT_PROBE}, gate: await ${GATE_PROBE} }))()`;
   return ads.withProfile(profileId, async ({ ws }) => {
     const proc = HOST_TRAITS[os].seeds ? await ads.readBrowserProcess(profileId) : null;
+    // settings: also the launch settings, for a first save that reuses this open (exportProfile's `measured`). Read
+    // apart and never fatal here: a profile is not failed for what only the save needs.
+    let launch;
+    if (settings) {
+      launch = await ads.readBrowserProcess(profileId, { settings: true })
+        .then((r) => ({ launch: r.launch ?? null }), (err) => ({ launch: null, launchProblem: String(err?.message ?? err).split('\n')[0].slice(0, 200) }));
+    }
     const cdp = await connectCdp(ws);
     let kernel;
     try {
@@ -225,7 +254,7 @@ export async function measureProfile(ads, profileId, { url, os, headless = true,
       cdp.close();
     }
     const v = await evaluateInNewTab(ws, expr, { url });
-    return { ...v, kernel, seeds: proc?.seeds ?? null, switches: proc?.switches ?? null };
+    return { ...v, kernel, seeds: proc?.seeds ?? null, switches: proc?.switches ?? null, ...(launch ?? {}) };
   }, open);
 }
 
@@ -262,17 +291,17 @@ function layoutOfHost(os, preset) {
 /**
  * Run the gate for one measured profile.
  * @param {object} args { os, measured (measureProfile), created (createProfile's result), preset,
- *        allowedVersions, seen, headless, noise, hostScreen, hostChip (default: measured on this computer where
+ *        allowedVersions, seen, headless, noise (boolean: true = batch, false = clean), noiseMode ('middle'|'batch'|'clean'; wins over noise), noiseFields ({canvas, webgl_image, client_rects[, audio]} '0'/'1', read from created.fingerprint_config by the caller; wins over both), hostScreen, hostChip (default: measured on this computer where
  *        the host's rules compare it) }
  * @returns verifyProfile's result plus the profile's identity
  */
 export function judge(args) {
-  const { os, measured, created, preset, allowedVersions, seen, headless, noise, hostScreen, hostChip = chipOfHost(os), hostDisplays = displaysOfHost(os, headless) } = args;
+  const { os, measured, created, preset, allowedVersions, seen, headless, noise, noiseMode, noiseFields, hostScreen, hostChip = chipOfHost(os), hostDisplays = displaysOfHost(os, headless) } = args;
   // Default: this computer's, but none when the caller describes another computer by its chip.
   const hostLayout = args.hostLayout !== undefined ? args.hostLayout : args.hostChip === undefined ? layoutOfHost(os, preset) : null;
   const { probe, gate, kernel, seeds, switches } = measured ?? {};
   const result = verifyProfile({
-    os, probe, gate, kernel, seeds, switches, preset, allowedVersions, seen, headless, noise, hostScreen, hostChip, hostDisplays, hostLayout,
+    os, probe, gate, kernel, seeds, switches, preset, allowedVersions, seen, headless, noise, noiseMode, noiseFields, hostScreen, hostChip, hostDisplays, hostLayout,
     chromeVersion: created?.chrome_version, languages: created?.languages, country: created?.country,
     screenResolution: created?.screen_resolution, launchArgs: created?.launch_args,
   });

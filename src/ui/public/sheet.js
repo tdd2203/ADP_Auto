@@ -206,3 +206,87 @@
 
   root.EmailFile = { readEmailFile, csvRows, EMAIL_RE, tabSecret };
 })(typeof window !== 'undefined' ? window : globalThis);
+
+// The ledger of edits made in place (owner 2026-12-05, «ấn enter là lưu luôn đừng thể hiện thời gian load hay chờ»): ONE mechanism
+// for the name, group and note of a profile and the name, note and tags of a proxy. It lives in this file because it is already
+// served as a static file and loads before views.js and app.js; it touches no page element, so a test can run it as it is.
+//   commit  shows the typed value at once, then writes behind: one request at a time per cell, the last typed wins.
+//   reapply puts every still-unwritten value back over a list that was just read again (a snapshot, the proxy book).
+//   Only the LAST write of a cell speaks when it fails: the cell goes back to the last confirmed value and one toast says so.
+//   Newer writes behind it: a failed older one is silent (the newer one decides).
+//   A write nobody knows the end of marks the cell with a small STATIC mark (no spinner) until the next read of that kind.
+(function (root) {
+  const isUnknown = (err) => !err?.status || err.status === 504;
+  function createEditLedger({ toast = () => {}, unknownText = 'Chưa rõ: Làm mới', unknownResult = isUnknown } = {}) {
+    const pending = new Map(); // "entity:field:id" -> { n, base, show, restore, queue }
+    const unsure = new Set();
+    const keyOf = (entity, field, id) => `${entity}:${field}:${id}`;
+    function commit({ entity, field, id, value, prev, failed, show, request, finish, baseOf, restoreTo, paint = () => {} }) {
+      const k = keyOf(entity, field, id);
+      let e = pending.get(k);
+      if (!e) {
+        e = { n: 0, base: prev, queue: Promise.resolve(), restore: restoreTo ?? (() => show(prev)), show: null };
+        pending.set(k, e);
+      }
+      const mine = ++e.n;
+      e.show = () => show(value);
+      unsure.delete(k);
+      e.show();
+      paint();
+      const run = e.queue.then(async () => {
+        try {
+          const answer = await request(e.base, value);
+          finish(answer);
+          e.restore = () => finish(answer);
+          if (baseOf) e.base = baseOf(answer) ?? e.base;
+          if (e.n !== mine) e.show(); // the answer must not wipe a newer typed value
+        } catch (err) {
+          if (e.n === mine) {
+            if (unknownResult(err)) {
+              unsure.add(k);
+              toast(unknownText);
+            } else {
+              e.restore();
+              toast(failed);
+            }
+          }
+        } finally {
+          if (e.n === mine) pending.delete(k);
+          paint();
+        }
+      });
+      e.queue = run;
+      return run;
+    }
+    return {
+      commit,
+      /** After a list of this kind was replaced by a read: what is still being written shows again. */
+      reapply(entity, only) {
+        for (const [k, e] of pending) if (k.startsWith(`${entity}:`) && (!only || only(k.split(':').slice(2).join(':')))) e.show?.();
+      },
+      /** A read of this kind arrived: it confirms whatever the cells hold, so the marks go. */
+      read(entity) {
+        for (const k of [...unsure]) if (k.startsWith(`${entity}:`)) unsure.delete(k);
+      },
+      markUnsure: (entity, field, id) => { unsure.add(keyOf(entity, field, id)); },
+      isUnsure: (entity, field, id) => unsure.has(keyOf(entity, field, id)),
+      marks: () => [...unsure].sort(),
+      isPending: (entity, field, id) => pending.has(keyOf(entity, field, id)),
+    };
+  }
+  root.EditLedger = { create: createEditLedger };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+// The rules of the job popup and its bubble (owner 2026-12-05), pure so that a test can run them as they are.
+(function (root) {
+  const FOLD_MS = 4000; // a job that ended well folds into its bubble after this
+  const GONE_MS = 10000; // and the bubble goes after this more
+  const FADE_MS = 300; // the bubble fades out over this (css opacity transition), it never just vanishes
+  /** May a finished, good job fold by itself? Not when the owner opened the popup after the timer was armed, nor with a captcha, nor when another job is viewed. */
+  const mayFold = ({ armedAt, openedAt = 0, captcha = 0, viewed = true }) => viewed && !captcha && !(openedAt >= armedAt);
+  /** May the bubble go? Only a job that ended well and needs nobody, and only when the owner did not open it again since it folded. */
+  const mayVanish = ({ status, needsOwner, foldedAt, openedAt = 0 }) => status === 'done' && !needsOwner && !(openedAt >= foldedAt);
+  /** The room the page keeps free at its bottom: from the window's bottom to the top of the highest thing shown (popup, bubble, tick bar), plus a gap. */
+  const reserve = ({ innerHeight, tops = [], gap = 24 }) => (tops.length ? Math.max(0, Math.round(innerHeight - Math.min(...tops))) + gap : 0);
+  root.TrayRules = { FOLD_MS, GONE_MS, FADE_MS, mayFold, mayVanish, reserve };
+})(typeof window !== 'undefined' ? window : globalThis);

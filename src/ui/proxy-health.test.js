@@ -2,7 +2,7 @@
 // a proxy is not tried twice within seconds, and the book's list says which are down.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createProxyHealth, reachKind } from './proxy-health.js';
+import { createProxyHealth, reachKind, RETEST_AFTER_MS } from './proxy-health.js';
 import { createProxyBookUi } from './proxy-book-ui.js';
 
 test('a wrong login is told apart from a proxy that cannot be reached', () => {
@@ -65,7 +65,7 @@ test('spacing goes by what is tested, not by the saved id; logins of one host:po
 
 test('the memory has a size limit and forgets the old', async () => {
   let t = 1000;
-  const h = createProxyHealth({ now: () => t, gapMs: 10, endpointGapMs: 1, max: 5, lostMs: 100, wait: async () => {}, reach: async () => ({ ok: false, why: 'x' }) });
+  const h = createProxyHealth({ now: () => t, gapMs: 10, endpointGapMs: 1, max: 5, lostMs: 100, okMs: 100, wait: async () => {}, reach: async () => ({ ok: false, why: 'x' }) });
   const p = (i) => ({ id: String(i), host: `h${i}.example`, port: '80' });
   for (let i = 0; i < 20; i++) await h.reach(p(i));
   assert.equal(h.size, 5);
@@ -74,4 +74,18 @@ test('the memory has a size limit and forgets the old', async () => {
   t += 1000;
   await h.reach(p(50));
   assert.equal(h.size, 1);
+});
+
+test('an old failure is not believed by a plan or a pre-check (RETEST_AFTER_MS), a young one is; both still show as down', () => {
+  let clock = 1_000_000_000_000;
+  const h = createProxyHealth({ now: () => clock });
+  const px = (id) => ({ id: String(id), host: `h${id}.example`, port: '80' });
+  h.load([{ ...px(1), kind: 'lost', at: clock - RETEST_AFTER_MS - 1000 }, { ...px(2), kind: 'lost', at: clock - 10_000 }, { ...px(3), kind: 'ok', at: clock - 5000 }]);
+  const all = [px(1), px(2), px(3)];
+  assert.deepEqual(h.downIds(all), ['1', '2'], 'both failures are still remembered (the list shows them)');
+  assert.deepEqual(h.oldDownIds(all), ['1']);
+  assert.deepEqual(h.recentDownIds(all), ['2'], 'only the young one keeps a proxy out of a plan');
+  clock += RETEST_AFTER_MS;
+  assert.deepEqual(h.recentDownIds(all), [], 'later the young one is old too');
+  assert.ok(RETEST_AFTER_MS >= 60_000 && RETEST_AFTER_MS <= 600_000, 'a few minutes');
 });

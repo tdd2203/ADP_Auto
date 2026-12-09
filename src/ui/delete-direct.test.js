@@ -168,12 +168,12 @@ test('trashProfiles is reachable from the Delete action only', () => {
   const files = ['src', 'scripts'].flatMap((d) => walk(path.join(root, d))).filter((f) => /\.[cm]?js$/.test(f));
   assert.ok(files.some((f) => f.includes(`${path.sep}scripts${path.sep}`)) && files.length > 100, `the scan sees both trees (${files.length})`);
   const users = files.filter((f) => /trashProfiles/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(root, f).split(path.sep).join('/')).sort();
-  // The definition and its own tests, the one caller, and the caller's test (this file).
-  assert.deepEqual(users, ['src/browser/adspower/index.js', 'src/browser/adspower/recycle-bin.test.js', 'src/browser/adspower/trash-profiles.test.js', 'src/ui/actions.js', 'src/ui/delete-direct.test.js']);
+  // The definition and its own tests, the one caller, and the caller's tests (this file, and the proxy-freed one with its fake back end).
+  assert.deepEqual(users, ['src/browser/adspower/index.js', 'src/browser/adspower/recycle-bin.test.js', 'src/browser/adspower/trash-profiles.test.js', 'src/ui/actions.js', 'src/ui/delete-direct.test.js', 'src/ui/proxy-freed.test.js']);
   const src = fs.readFileSync(path.join(HERE, 'actions.js'), 'utf8');
   assert.equal([...src.matchAll(/\.trashProfiles\(/g)].length, 1, 'one call site');
   assert.equal([...src.matchAll(/\[\s*['"`]trashProfiles/g)].length, 0, 'never by a computed name');
-  const start = src.indexOf('    deleteProfiles({ profileIds, save } = {}) {');
+  const start = src.indexOf('    deleteProfiles({ profileIds, save, keepProxy = false } = {}) {');
   const end = src.indexOf('\n    },\n  };\n  return api;', start);
   assert.ok(start > 0 && end > start);
   assert.ok(src.slice(start, end).includes('.trashProfiles('), 'inside deleteProfiles');

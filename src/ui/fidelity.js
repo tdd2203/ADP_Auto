@@ -26,9 +26,14 @@ import { hasClientHints } from './bundles.js';
  * Exception: when the bundle carries the source's noise seeds, a recreate writes them, and the
  * seed-driven hashes (canvas, webglImage, audio) must match again, with or without the browser-data
  * folder copied back (cookie session, measured 2026-11-15, TEST, Chrome 156, hidden). A difference
- * there is then a real failure, not "known". A null canvas / webgl image seed (the kernel ran
- * without it) cannot be copied. A null audio_id means the source ran without audio noise, and the
- * recreate turns it off too, so audio must still match.
+ * there is then a real failure, not "known". That holds for a null canvas / webgl image seed too
+ * (the source ran without that noise): since 2026-12-07 the rebuild sets that noise mode to off
+ * (noiseModesForSeeds), so the hash matches the source (measured by the backend session on TEST
+ * profiles, kernels 155 and 158; not measured by the UI session).
+ * A null audio_id means the source ran without audio noise, and the recreate turns it off too, so audio must still match.
+ * Seeds that are present but unusable (seedsProblem) count the same: the session layer
+ * (compareFingerprints, seedsWritten = Boolean(bundle.noise?.seeds)) expects the noise fields to match,
+ * so a difference is real. Only a bundle with no seeds at all makes it "known" (2026-12-07).
  * Same for uaData.platformVersion once the recreate wrote the source's client hints (noise session,
  * measured 2026-11-15, TEST, Chrome 156, hidden, one pair: the whole uaData then equals the source).
  * Without that write AdsPower derives it from the UA (Windows: 10.0.0 whatever the source had).
@@ -38,23 +43,44 @@ const SEED_OF = { canvas: 'canvas_id', webglImage: 'webgl_image_id' };
 const HINTS_FIELD = 'uaData.platformVersion';
 
 /** Field a recreate is known not to reproduce, given the bundle's noise seeds and the client-hints write. */
-function knownDiff(field, seeds, hintsWritten) {
+export function knownDiff(field, seeds, hintsWritten) {
   if (!NOT_COPYABLE.has(field)) return false;
   if (field === HINTS_FIELD) return !hintsWritten;
   if (!NOISE_FIELDS.includes(field)) return true;
-  if (!seeds || seedsProblem(seeds)) return true;
-  return Boolean(SEED_OF[field]) && seeds[SEED_OF[field]] === null;
+  return !seeds;
+}
+
+/** Row note of a fingerprint field after a recreate (empty for a restore). Pure. */
+export function fingerprintNote(f, { recreated, seeds, hintsWritten, hasHints }) {
+  if (!recreated) return '';
+  if (f === HINTS_FIELD) {
+    if (hintsWritten) return 'Chép từ uaData đã lưu: phải khớp';
+    return hasHints
+      ? 'Chưa ghi được uaData đã lưu sang profile mới: lấy theo UA (đã biết)'
+      : 'uaData đã lưu thiếu khóa cần để ghi sang profile mới: lấy theo UA (đã biết)';
+  }
+  if (knownDiff(f, seeds, hintsWritten)) return 'Không chép được sang profile mới (đã biết)';
+  if (NOISE_FIELDS.includes(f) && NOT_COPYABLE.has(f) && seeds && seedsProblem(seeds)) return 'Số nhiễu đã lưu không dùng được: phải khớp';
+  if (SEED_OF[f] && seeds?.[SEED_OF[f]] === null) return 'Gốc tắt nhiễu: phải khớp';
+  if (NOT_COPYABLE.has(f) && NOISE_FIELDS.includes(f)) return 'Chép bằng số nhiễu đã lưu: phải khớp';
+  return '';
 }
 
 /**
  * Fields whose equality proves nothing, with the reason. clientRects: the probe's hash is the same on
  * every profile (noise session, measured 2026-11-15). audio, when the source has audio noise off:
- * every such profile has the same hash (weakFieldsForSeeds).
+ * every such profile has the same hash (weakFieldsForSeeds). canvas / webglImage, when the source's
+ * seed is null (noise off, seeds readable): same kernel, same machine, same value on every profile
+ * (measured by the backend session, docs/bang-cham-thong-so.md rounds 21, 26, 28). The session layer's
+ * weakFieldsForSeeds does not say this for canvas / webglImage; the UI is stricter on purpose.
  */
-function weakFields(seeds) {
+export function weakFields(seeds) {
+  const usable = seeds && !seedsProblem(seeds);
+  const off = (f) => usable && seeds[SEED_OF[f]] === null;
   return {
     clientRects: 'Khớp nhưng không chứng minh gì: giá trị đo này giống nhau trên mọi profile',
     ...(weakFieldsForSeeds(seeds).audio ? { audio: 'Khớp nhưng không chứng minh gì: gốc tắt nhiễu audio, mọi profile như vậy cùng một giá trị' } : {}),
+    ...Object.fromEntries(Object.keys(SEED_OF).filter(off).map((f) => [f, 'Khớp nhưng chứng minh ít: gốc tắt nhiễu, mọi profile cùng nhân cùng giá trị'])),
   };
 }
 
@@ -123,7 +149,7 @@ export function flattenFingerprint(fp) {
 
 // status: ok | diff | known (differs, expected after a recreate) | skip (no baseline to compare)
 //         | info (a note about something that can never be compared; not counted)
-function rowsFrom(section, pairs) {
+export function rowsFrom(section, pairs) {
   return pairs.map(({ field, label, expected, actual, secret = false, note = '', known = false, skip = false, info = false }) => ({
     section,
     field,
@@ -189,7 +215,7 @@ async function checkCookies(ads, profileId, bundle) {
 
 // ---- 3. fingerprint -----------------------------------------------------------------------
 
-async function checkFingerprint(ads, profileId, bundle, recreated, hintsWritten) {
+export async function checkFingerprint(ads, profileId, bundle, recreated, hintsWritten, probe = probeFingerprint) {
   const base = bundle.fingerprint?.measured;
   if (!base) {
     return {
@@ -199,7 +225,7 @@ async function checkFingerprint(ads, profileId, bundle, recreated, hintsWritten)
   }
   if ((await ads.getActive(profileId)).active) throw new RowError('Đóng profile rồi đối chiếu lại');
   const mode = base.mode === 'visible' ? 'visible' : 'hidden';
-  const now = await ads.withProfile(profileId, ({ ws }) => probeFingerprint(ws), { headless: mode === 'visible' ? '0' : '1' });
+  const now = await ads.withProfile(profileId, ({ ws }) => probe(ws), { headless: mode === 'visible' ? '0' : '1' });
   const a = flattenFingerprint(base);
   const b = flattenFingerprint(now);
   const fields = [...new Set([...Object.keys(a), ...Object.keys(b)])];
@@ -207,18 +233,7 @@ async function checkFingerprint(ads, profileId, bundle, recreated, hintsWritten)
   const weak = weakFields(seeds);
   const known = (f) => recreated && knownDiff(f, seeds, hintsWritten);
   const hasHints = hasClientHints(bundle);
-  const note = (f) => {
-    if (!recreated) return '';
-    if (f === HINTS_FIELD) {
-      if (hintsWritten) return 'Chép từ uaData đã lưu: phải khớp';
-      return hasHints
-        ? 'Chưa ghi được uaData đã lưu sang profile mới: lấy theo UA (đã biết)'
-        : 'uaData đã lưu thiếu khóa cần để ghi sang profile mới: lấy theo UA (đã biết)';
-    }
-    if (known(f)) return 'Không chép được sang profile mới (đã biết)';
-    if (NOT_COPYABLE.has(f) && NOISE_FIELDS.includes(f)) return 'Chép bằng số nhiễu đã lưu: phải khớp';
-    return '';
-  };
+  const note = (f) => fingerprintNote(f, { recreated, seeds, hintsWritten, hasHints });
   return {
     mode,
     rows: rowsFrom(

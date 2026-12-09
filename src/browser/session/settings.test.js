@@ -4,8 +4,8 @@ import { COUNTRY_LANGUAGE_LISTS } from '../adspower/languages.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { settingsFromLaunch, settingsForBundle, noiseModesForSeeds, noiseGaps } from './settings.js';
-import { configFromMeasurement, compareFingerprints, compareWithBundle, readSettings } from './fingerprint.js';
+import { settingsFromLaunch, settingsForBundle, noiseModesForSeeds } from './settings.js';
+import { configFromMeasurement, compareFingerprints, compareWithBundle, readSettings, weakFieldsForSeeds } from './fingerprint.js';
 import { rebuildFingerprint, importBundle } from './import.js';
 import { checkRetireBundle, restoreProfile, retireProfile } from './lifecycle.js';
 import { exportProfile } from './export.js';
@@ -202,10 +202,21 @@ test('voices are a gap unless speech_switch is 0', () => {
 
 test('noise modes follow the seeds', () => {
   assert.deepEqual(noiseModesForSeeds(SEEDS), { canvas: '1', webgl_image: '1', audio: '1', client_rects: '1' });
-  assert.deepEqual(noiseModesForSeeds({ ...SEEDS, canvas_id: null, client_rects_id: null, audio_id: null }), { webgl_image: '1', audio: '0' });
-  assert.equal(noiseGaps({ ...SEEDS, canvas_id: null, audio_id: null }).length, 1);
-  assert.deepEqual(noiseGaps(null), []);
+  assert.deepEqual(noiseModesForSeeds({ ...SEEDS, canvas_id: null, client_rects_id: null, audio_id: null }), { canvas: '0', webgl_image: '1', audio: '0', client_rects: '0' });
+  // an older bundle: no seeds at all, or a seed that was never recorded, is not guessed
   assert.deepEqual(noiseModesForSeeds(null), {});
+  assert.deepEqual(noiseModesForSeeds(undefined), {});
+  assert.deepEqual(noiseModesForSeeds({ audio_id: SEEDS.audio_id }), { audio: '1' });
+});
+
+test('a source without canvas / WebGL image / client rects noise is rebuilt without them (the macOS default)', () => {
+  const seeds = { canvas_id: null, webgl_image_id: null, audio_id: SEEDS.audio_id, client_rects_id: null };
+  const b = bundle();
+  b.noise = { ...b.noise, seeds };
+  // whatever the bundle's own fingerprint_config says, the seeds decide
+  b.config.fingerprint_config = { canvas: '1', webgl_image: '1', client_rects: '1' };
+  const fp = rebuildFingerprint(b, { type: 'chrome', version: '158' });
+  assert.deepEqual([fp.canvas, fp.webgl_image, fp.client_rects, fp.audio], ['0', '0', '0', '1']);
 });
 
 test('rebuild config: hardware + settings + noise; UA and kernel cannot be overridden (rule 7)', () => {
@@ -364,4 +375,37 @@ test('retire refuses before the backup and the delete when the settings cannot b
   await assert.rejects(retireProfile(ads, 'abc1'), (e) => e.name === 'RetireRefused' && /launch settings.*format changed/.test(e.message) && e.file === null ||
     assert.fail(e.message));
   assert.ok(!ads.calls.some((c) => c[0] === 'delete'));
+});
+
+test('weak fields: each noise the source ran without, field by field; none when the seeds are not a usable set', () => {
+  const weak = (over) => Object.keys(weakFieldsForSeeds({ ...SEEDS, ...over })).sort();
+  assert.deepEqual(weak({}), []);
+  assert.deepEqual(weak({ canvas_id: null }), ['canvas']);
+  assert.deepEqual(weak({ webgl_image_id: null }), ['webglImage']);
+  assert.deepEqual(weak({ audio_id: null }), ['audio']);
+  assert.deepEqual(weak({ canvas_id: null, webgl_image_id: null, client_rects_id: null }), ['canvas', 'webglImage']);
+  assert.deepEqual(weakFieldsForSeeds(null), {});
+  assert.deepEqual(weakFieldsForSeeds(undefined), {});
+  assert.deepEqual(weakFieldsForSeeds({ canvas_id: null, webgl_image_id: null, audio_id: null, client_rects_id: null }), {}); // not one seed was read
+  assert.deepEqual(weakFieldsForSeeds({ audio_id: null }), {}); // incomplete
+  assert.deepEqual(weak({ audio_id: null, canvas_id: 'x' }), []); // broken
+  // a weak field that differs is still an unexpected difference
+  const seeds = { ...SEEDS, canvas_id: null };
+  const r = compareFingerprints({ canvas: 'a' }, { canvas: 'b' }, { seedsWritten: true, weak: weakFieldsForSeeds(seeds) });
+  assert.deepEqual([r.different, r.unexpected, Object.keys(r.weak)], [['canvas'], ['canvas'], ['canvas']]);
+});
+
+test('export from a measurement already taken (the check after a create): nothing is opened, the same fields are stored', async () => {
+  const ads = { ...fakeAds(), readNoiseSeeds: async () => SEEDS, writeNoiseSeeds: async () => {}, withProfile: async () => assert.fail('opened again'), readBrowserProcess: async () => assert.fail('read again') };
+  const probe = measured();
+  delete probe.mode;
+  const b = await exportProfile(ads, 'abc1', { measured: { probe, seeds: SEEDS, launch: LAUNCH, switches: SWITCHES, mode: 'hidden' } });
+  assert.equal(b.settings.config.screen_resolution, '2560_1440');
+  assert.deepEqual(b.noise.seeds, SEEDS);
+  assert.equal(b.fingerprint.measured.mode, 'hidden');
+  assert.ok(b.layers.includes('fingerprint'));
+  const noLaunch = await exportProfile(ads, 'abc1', { measured: { probe, seeds: SEEDS, launch: null, launchProblem: 'format changed', mode: 'hidden' } });
+  assert.equal(noLaunch.settings, null);
+  assert.ok(noLaunch.fingerprint.gaps.some((g) => g.startsWith('launch settings NOT read (format changed')));
+  await assert.rejects(exportProfile(ads, 'abc1', { measured: { probe, seeds: null, mode: 'hidden' } }), /noise seeds/);
 });

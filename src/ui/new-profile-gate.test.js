@@ -13,7 +13,7 @@ import { runNewProfileGate, seenIdentities, gateProblem, publicGate } from './ne
 const PASS = { ok: true, passed: 21, total: 21, fails: [], reported: ['canvasInstability(x)'], identity: { canvas: 1, audio: 2 } };
 const FAIL = { ok: false, passed: 19, total: 21, fails: ['languages="fr"!=vi', 'cores=4!=8'], reported: [], identity: { canvas: 1, audio: 2 } };
 const CREATED = {
-  profile_id: 'p1', profile_no: '9', chrome_version: '155', host_os: 'windows', hardware_preset: 'desktop_rtx4060', launch_args: ['a'],
+  profile_id: 'p1', profile_no: '9', fingerprint_config: { canvas: '1', webgl_image: '1', client_rects: '1' }, chrome_version: '155', host_os: 'windows', hardware_preset: 'desktop_rtx4060', launch_args: ['a'],
   languages: ['vi-VN'], country: 'VN', screen_resolution: '1920_1080',
 };
 
@@ -68,7 +68,7 @@ test('created empty ("fresh"), gated, and only then linked; pass shows in the ro
   for (const k of ['cookie', 'tabs', 'username', 'password', 'fakey', 'platform']) assert.ok(!(k in body), k);
   assert.match(body.remark, /^CHƯA QUA CỔNG KIỂM/, 'marked from the create request on');
   assert.deepEqual(t.names(), ['create', 'gate', 'update']);
-  assert.equal(t.calls.at(-1)[2].remark, 'Tạo từ kho tài khoản (dashboard)');
+  assert.equal(t.calls.at(-1)[2].remark, 'dashboard');
   assert.ok(t.jobs[0].claims.includes('p1'), 'released with the job');
   assert.deepEqual(t.links, [['a@x.com', 'p1', '7']]);
   assert.ok(t.seen.some((s) => s[0] === 'Kiểm tra đạt 21/21'), 'said in the job log');
@@ -284,4 +284,17 @@ test('rebuilt profile: the gate line names pass, fail (kept) or not measured', (
   assert.equal(gateText({ verdict: 'pass', passed: 21, total: 21 }), 'kiểm tra đạt 21/21');
   assert.equal(gateText({ verdict: 'fail', passed: 20, total: 21, fails: ['cores'] }), 'Không đạt kiểm tra 20/21');
   assert.equal(gateText({ verdict: 'not-measured', error: 'no' }), 'Chưa kiểm tra được');
+});
+
+test('runNewProfileGate hands its measurement to the first save, never in what is stored or sent', async () => {
+  const ads = { newProfileVersions: () => ['155'] };
+  let settings;
+  const seeds = { canvas_id: 1, webgl_image_id: 2, audio_id: 3, client_rects_id: 4 };
+  const r = await runNewProfileGate(ads, CREATED, {
+    measure: async (a, id, o) => { settings = o.settings; return { probe: { webgl: 'x' }, gate: {}, kernel: '156', seeds, launch: { a: 1 }, switches: null }; },
+  });
+  assert.equal(settings, true, 'the launch settings are read in the same open');
+  assert.deepEqual(r.measurement, { probe: { webgl: 'x' }, seeds, switches: null, launch: { a: 1 }, mode: 'hidden' });
+  assert.ok(!Object.keys(r).includes('measurement'));
+  assert.ok(!JSON.stringify({ ...r }).includes('canvas_id'));
 });

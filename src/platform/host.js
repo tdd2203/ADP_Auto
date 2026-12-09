@@ -35,6 +35,8 @@ export function detectHostOs({ platform = process.platform, arch = process.arch 
  *                 that give a hidden browser a screen of the preset's machine (macOS, mac-presets.js)
  *   seeds         the noise seeds can be read from the browser process (macOS: measured 2026-12-03)
  *   cleanNoise    noise mode 'clean' (canvas / WebGL-image noise off) may be used
+ *   middleNoise   noise mode 'middle' (canvas + audio on, WebGL-image + clientRects off) may be used; it is the
+ *                 default of a new profile where true (measured on macOS only, rounds 20-24; Windows: refused, default stays batch)
  *   pinBuild      a new profile's User-Agent is pinned to the kernel's full build
  *   clientHints   a new profile's client hints are written after create
  *   memoryValues  measured navigator.deviceMemory values a rebuild copies into device_memory. Mac: AdsPower took
@@ -47,8 +49,8 @@ export function detectHostOs({ platform = process.platform, arch = process.arch 
  *                 else each profile is an independent weighted draw
  */
 export const HOST_TRAITS = Object.freeze({
-  windows: Object.freeze({ screen: 'pinned', seeds: true, cleanNoise: false, pinBuild: false, clientHints: false, rebuildNeedsMeasurement: false, rebuildMemoryFromSource: false, ratioDraw: false, memoryValues: Object.freeze(['2', '4', '6', '8']) }),
-  mac: Object.freeze({ screen: 'screen-info', seeds: true, cleanNoise: true, pinBuild: true, clientHints: true, rebuildNeedsMeasurement: true, rebuildMemoryFromSource: true, ratioDraw: true, memoryValues: Object.freeze(['2', '4', '6', '8', '16', '32']) }),
+  windows: Object.freeze({ screen: 'pinned', seeds: true, cleanNoise: false, middleNoise: false, pinBuild: false, clientHints: false, rebuildNeedsMeasurement: false, rebuildMemoryFromSource: false, ratioDraw: false, memoryValues: Object.freeze(['2', '4', '6', '8']) }),
+  mac: Object.freeze({ screen: 'screen-info', seeds: true, cleanNoise: true, middleNoise: true, pinBuild: true, clientHints: true, rebuildNeedsMeasurement: true, rebuildMemoryFromSource: true, ratioDraw: true, memoryValues: Object.freeze(['2', '4', '6', '8', '16', '32']) }),
 });
 
 /** Throws when `os` is not a supported host OS name. Returns it otherwise. */

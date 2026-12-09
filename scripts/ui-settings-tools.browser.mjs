@@ -13,7 +13,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const PUB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'ui', 'public');
+const PUB = process.env.UI_PUBLIC ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'ui', 'public');
 const CHROME = [process.env.CHROME_BIN, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', '/usr/bin/google-chrome'].find((p) => p && fs.existsSync(p));
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -125,7 +125,7 @@ try {
   await until('typeof S !== "undefined" && !!S.vault && !!S.snap', 'page loaded');
 
   const bar = await ev(`[...document.querySelectorAll('.top .bar button')].map((b) => b.id)`);
-  assert.deepEqual(bar, ['btn-refresh', 'btn-settings', 'btn-create'], 'top bar: refresh, gear, Tạo profile');
+  assert.deepEqual(bar, ['btn-side', 'btn-refresh', 'btn-create'], 'toolbar: sidebar toggle, refresh, Tạo profile (v23: the gear lives at the foot of the sidebar)');
 
   // Hệ thống: Thêm email vào kho opens the add dialog; the phone-only refresh is hidden on a wide screen.
   await click('#btn-settings');
@@ -182,7 +182,7 @@ try {
   await until(`DLG().dataset.screen === 'settings' && !!document.querySelector('#q2-mailkey')`, 'Cài đặt › Hệ thống');
   assert.equal(await ev(`SET.section + '|' + !!document.querySelector('#q2-back') + '|' + !!document.querySelector('[data-q2-sect="system"]')`), 'system|false|true', 'top-level settings, not a step of the create flow');
   // Closed without saving: nothing reopens by itself; the draft waits.
-  await click('#q2-close');
+  await click('.side-item[data-tab="accounts"]'); // v23: Cài đặt is a section: another item of the sidebar leaves it (the old × is gone)
   await sleep(300);
   assert.equal(await ev(`DLG().open`), false);
   await click('#btn-create');

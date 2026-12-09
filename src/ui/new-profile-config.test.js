@@ -40,6 +40,7 @@ function setup({ countries = COUNTRIES } = {}) {
 
 test('get: country from the proxies (most proxies first), catalogue with editable and locked items, expected score', async () => {
   const t = setup();
+  await t.cfg.proxies(); // the copy of the countries (the view never waits for it)
   const v = await t.cfg.get();
   assert.deepEqual(v.countries, [{ code: 'VN', proxies: 2 }, { code: 'US', proxies: 1 }]);
   assert.equal(v.country, 'VN');
@@ -53,6 +54,7 @@ test('get: country from the proxies (most proxies first), catalogue with editabl
 
 test('get with no measured proxy: no country, no score, language list not editable', async () => {
   const t = setup({ countries: new Map([['3', { error: 'PROXY_COUNTRY_UNMEASURED', message: 'x' }]]) });
+  await t.cfg.proxies();
   const v = await t.cfg.get();
   assert.equal(v.country, null);
   assert.equal(v.forecast, null);
@@ -74,6 +76,7 @@ test('forecast of unsaved choices writes nothing; a rejected value is shown fail
 
 test('save: a risky value needs acceptRisk; a rejected one is refused in short words; reset goes back', async () => {
   const t = setup();
+  await t.cfg.proxies();
   await assert.rejects(t.cfg.save({ patch: { webrtc: 'local' }, country: 'VN' }), (e) => e.status === 409 && e.risky?.[0].key === 'webrtc' && /rủi ro/.test(e.message));
   assert.equal(fs.existsSync(t.file), false, 'nothing written before the confirmation');
   const v = await t.cfg.save({ patch: { webrtc: 'local' }, country: 'VN', acceptRisk: true });
@@ -111,7 +114,7 @@ test('errors: every SettingsError code becomes a short Vietnamese sentence witho
 
 test('proxy list for the page: id, country or a reason; nothing else', async () => {
   const t = setup();
-  const list = await t.cfg.proxies();
+  const { proxies: list } = await t.cfg.proxies();
   assert.deepEqual(list.map((p) => Object.keys(p).sort()), list.map(() => ['country', 'id', 'reason']));
   assert.deepEqual(list.map((p) => p.country), ['VN', 'VN', null, 'US']);
   assert.match(list[2].reason, /^chưa rõ nước$/);

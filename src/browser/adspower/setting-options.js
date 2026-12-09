@@ -13,6 +13,7 @@
 import { presetsForOs, screenPoolFor } from './hardware-presets.js';
 import { detectHostOs, hostMonitors, macHostScreenPreset } from '../../platform/index.js';
 import { COUNTRY_LANGUAGE_LISTS } from './languages.js';
+import { noiseFieldsOf, modeOfFields } from './noise-modes.js';
 
 export const RATINGS = Object.freeze(['hop-ly', 'rui-ro', 'bi-cong-loai', 'chua-do']);
 
@@ -20,6 +21,7 @@ const DOC = 'docs/bang-cham-thong-so.md';
 const README = 'src/browser/adspower/README.md';
 const GATE = 'src/browser/adspower/fingerprint-verify.js';
 const RULES = 'src/platform/gate-rules.js';
+const HOST = 'src/platform/host.js';
 const REBUILD = 'src/browser/session/settings.js';
 const at = (file, quote, measured) => Object.freeze({ file, quote, ...(measured ? { measured } : {}) });
 /** Two sentences needed to show one rating: what the value does, and why that matters. */
@@ -52,7 +54,13 @@ export const SOURCES = Object.freeze({
   winVoicesReplaced: both(at(FIELDS_REF, "`'0'` computer default / `'1'` replace"), at(RULES, "AdsPower's replaced voice list has no local voice (measured: 22 voices, 0 local)", '2026-12-01')),
   macVoicesReplaced: both(at(FIELDS_REF, "`'0'` computer default / `'1'` replace"), at(DOC, 'có giọng đọc, khác đúng 67 (danh sách giả của AdsPower)')),
   gateChip: at(GATE, "check('hostGpu', Boolean(hostChip) && preset?.chip === hostChip"),
-  noiseOff: both(at(DOC, 'tắt nhiễu thì mọi profile cùng hash máy thật'), at(GATE, "REQUIRED_NOISE_SEEDS = ['canvas_id', 'webgl_image_id', 'audio_id']")),
+  // Rounds 20-24 (2026-12-06): three noise modes. clean = canvas, webgl_image, client_rects off (new default on macOS, 2026-12-06); middle = canvas + audio on, the other two off.
+  noiseBatchLeak: at(DOC, 'Phép WebGL lộ mạnh (1 điểm lệch ~200) biến mất ở M.', '2026-12-06'),
+  noiseMiddleLeak: at(DOC, 'PNG của canvas WebGL có điểm bán trong suốt bị nhiễu canvas đổi 1 đơn vị (12–19 điểm)', '2026-12-06'),
+  clientRectsUnseen: at(DOC, 'Nhiễu khung chữ không hiện ra ở phép thử nào (N = F = R, lệch 0).', '2026-12-06'),
+  noiseClean: both(at(DOC, 'Nhân 158 tắt nhiễu = Chrome 158 thật ở cả ba hash.', '2026-12-06'), at(DOC, '`clean` cho lô ≤ 10', '2026-12-06')),
+  noCleanWindows: at(HOST, 'windows: Object.freeze({ screen: \'pinned\', seeds: true, cleanNoise: false'),
+  noMiddleWindows: at(HOST, 'cleanNoise: false, middleNoise: false'),
   macWebgpuOff: both(at(REBUILD, "'0': WebGPU disabled"), at(GATE, "check('webgpu', gate.webgpuAdapter === true")),
   localIp: at(REBUILD, "'local' shows the real IP"),
   realMedia: both(at(REBUILD, "MediaDevices / MediaDevicesMask      '0': neither"), at(REBUILD, '"The computer\'s own" (MAC / device name / media devices / screen absent')),
@@ -135,8 +143,31 @@ const screenOptions = (ctx) => {
 const languageOptions = (ctx) => (COUNTRY_LANGUAGE_LISTS[countryCode(ctx.country)] ?? []).map((list) => option(listValue(list), list.join(', '),
   passedHere(ctx, countryCode(ctx.country) === MEASURED.country ? SOURCES[`languages:${listValue(list)}`] : null)));
 
-const noise = (offVerdict, onVerdict) => (ctx) => [option('1', 'Bật', onVerdict(ctx)), option('0', 'Tắt', offVerdict)];
-const SEEDS_REQUIRED = deduced('bi-cong-loai', 'Suy từ quy tắc kiểm, chưa đo thật: tắt bị loại', SOURCES.noiseOff);
+// Per-field noise (owner 2026-12-06): every item offers Tắt and Bật on macOS and none is locked. A value is rated by the
+// COMBINATION it makes with the other noise fields (ctx.noise = { canvas, webgl_image, client_rects }, '0'/'1'; absent
+// fields take the host default): one of the three measured combinations (noise-modes.js) keeps its measured note, any
+// other is 'chua-do'. Windows: only batch has rules, so turning a noise off there is out (HOST_TRAITS.cleanNoise).
+const NO_CLEAN_WINDOWS = deduced('bi-cong-loai', 'Windows chưa đo mức này: tắt bị loại', SOURCES.noCleanWindows);
+const NO_MIDDLE_WINDOWS = deduced('bi-cong-loai', 'Windows chưa đo mức giữa: tắt bị loại', SOURCES.noMiddleWindows);
+// webgl_image off is rated by what canvas does beside it: canvas off = the same image as real Chrome; canvas on =
+// the strong WebGL leak is gone but canvas noise still shows in the WebGL PNG after a 2D export (round 24) -> rui-ro,
+// the same yardstick as batch. client_rects noise showed in no probe (round 22), so off is fine in both.
+const webglImageOff = (ctx) => (ctx.noise?.canvas === '1'
+  ? seen('rui-ro', 'Đã đo: hết chỗ lộ mạnh, còn chỗ lộ nhẹ', SOURCES.noiseMiddleLeak)
+  : seen('hop-ly', 'Ảnh WebGL như Chrome thật', SOURCES.noiseClean));
+const CLIENT_RECTS_OFF = 'Đã đo: bật hay tắt trang đều thấy như nhau';
+const UNMEASURED_COMBO = 'Tổ hợp nhiễu này chưa đo';
+
+/** Is the combination this value makes with the other noise fields one of the measured ones (macOS)? */
+const comboMeasured = (ctx, field, value) => {
+  if (!onMeasured(ctx)) return false;
+  const other = noiseFieldsOf({ ...(ctx.noise ?? {}), [field]: value }, ctx.os);
+  return modeOfFields(other) !== null;
+};
+const noise = (field, offVerdict, onVerdict) => (ctx) => [
+  option('1', 'Bật', ctx.os !== 'windows' && !comboMeasured(ctx, field, '1') ? unknown(UNMEASURED_COMBO) : onVerdict(ctx)),
+  option('0', 'Tắt', ctx.os !== 'windows' && !comboMeasured(ctx, field, '0') ? unknown(UNMEASURED_COMBO) : offVerdict(ctx)),
+];
 
 const masked = (onLabel, offLabel, source) => () => [option('1', onLabel, unknown('Mặc định hiện tại, chưa có số đo')),
   option('0', offLabel, deduced('rui-ro', 'Trang web sẽ thấy thông tin của máy thật', source))];
@@ -151,7 +182,7 @@ const plain = (pairs) => () => pairs.map(([value, label]) => option(value, label
 export const EDITABLE = Object.freeze({
   hardware_preset: { label: 'Cấu hình máy được rút', multi: true, describes: () => 'hardware_preset', options: hardwareOptions, default: (ctx) => defaultPool(ctx).map((p) => p.key) },
   screens: { label: 'Cỡ màn hình được rút', multi: true, describes: (os) => (os === 'mac' ? 'screen' : 'screen_resolution'), options: screenOptions, default: (ctx) => screenOptions(ctx).map((o) => o.value) },
-  language_lists: { label: 'Danh sách ngôn ngữ rút', multi: true, byCountry: true, describes: () => 'language', options: languageOptions, default: (ctx) => languageOptions(ctx).map((o) => o.value) },
+  language_lists: { label: 'Ngôn ngữ được rút', multi: true, byCountry: true, describes: () => 'language', options: languageOptions, default: (ctx) => languageOptions(ctx).map((o) => o.value) },
   webrtc: {
     label: 'Chế độ WebRTC', describes: () => 'webrtc', default: () => 'forward',
     options: (ctx) => [
@@ -177,19 +208,25 @@ export const EDITABLE = Object.freeze({
     ],
   },
   canvas: {
-    label: 'Nhiễu canvas', describes: () => 'canvas', default: () => '1',
-    options: noise(SEEDS_REQUIRED, (ctx) => (onMeasured(ctx) ? seen('rui-ro', 'Trang web phát hiện được; vẫn bật để khỏi trùng máy', SOURCES.canvasNoise) : unknown())),
+    label: 'Nhiễu canvas', describes: () => 'canvas', default: (ctx) => (ctx?.os === 'windows' ? '1' : '0'),
+    options: noise('canvas', (ctx) => (ctx.os === 'windows' ? NO_CLEAN_WINDOWS : onMeasured(ctx) ? seen('hop-ly', 'Canvas như Chrome thật, hợp dưới 10 tài khoản', SOURCES.noiseClean) : unknown()),
+      (ctx) => (onMeasured(ctx) ? seen('rui-ro', 'Trang web phát hiện được; vẫn bật để khỏi trùng máy', SOURCES.canvasNoise) : unknown())),
   },
   webgl_image: {
-    label: 'Nhiễu ảnh đồ họa', describes: () => 'webgl_image', default: () => '1',
-    options: noise(SEEDS_REQUIRED, (ctx) => passedHere(ctx, SOURCES.webglImage)),
+    label: 'Nhiễu ảnh WebGL', describes: () => 'webgl_image', default: (ctx) => (ctx?.os === 'windows' ? '1' : '0'),
+    options: noise('webgl_image', (ctx) => (ctx.os === 'windows' ? NO_MIDDLE_WINDOWS : onMeasured(ctx) ? webglImageOff(ctx) : unknown()),
+      (ctx) => (onMeasured(ctx) ? seen('rui-ro', 'Bật hết thì lộ WebGL (đọc lại điểm ảnh)', SOURCES.noiseBatchLeak) : unknown())),
   },
   audio: {
     label: 'Nhiễu âm thanh', describes: () => 'audio', default: () => '1',
-    options: noise(deduced('bi-cong-loai', 'Tắt thì mọi profile âm thanh giống nhau', SOURCES.audioOff),
-      (ctx) => (ctx.os === 'windows' ? seen('hop-ly', 'Đã đo: bật thì âm thanh khác nhau', SOURCES.audioWindows) : passedHere(ctx, SOURCES.audio))),
+    options: (ctx) => [option('1', 'Bật', ctx.os === 'windows' ? seen('hop-ly', 'Đã đo: bật thì âm thanh khác nhau', SOURCES.audioWindows) : passedHere(ctx, SOURCES.audio)),
+      option('0', 'Tắt', deduced('bi-cong-loai', 'Tắt thì mọi profile âm thanh giống nhau', SOURCES.audioOff))],
   },
-  client_rects: { label: 'Nhiễu khung chữ', describes: () => 'client_rects', default: () => '1', options: noise(unknown('Chưa chứng minh được nhiễu này có tác dụng'), () => unknown('Chưa chứng minh được nhiễu này có tác dụng')) },
+  client_rects: {
+    label: 'Nhiễu khung chữ', describes: () => 'client_rects', default: (ctx) => (ctx?.os === 'windows' ? '1' : '0'),
+    options: noise('client_rects', (ctx) => (ctx.os === 'windows' ? NO_MIDDLE_WINDOWS : onMeasured(ctx) ? seen('hop-ly', CLIENT_RECTS_OFF, SOURCES.clientRectsUnseen) : unknown()),
+      () => unknown('Chưa chứng minh được nhiễu này có tác dụng')),
+  },
   media_devices: { label: 'Thiết bị âm thanh, camera', describes: () => 'media_devices', default: () => '1', options: masked('Làm nhiễu', 'Của máy thật', SOURCES.realMedia) },
   mac_address_config: { label: 'Địa chỉ MAC', describes: () => 'mac_address_config', default: () => '1', options: masked('Thay địa chỉ', 'Của máy thật', SOURCES.realMac) },
   device_name_switch: { label: 'Tên thiết bị', describes: () => 'device_name_switch', default: () => '1', options: masked('Che tên', 'Tên máy thật', SOURCES.realName) },

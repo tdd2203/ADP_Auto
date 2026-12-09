@@ -17,7 +17,7 @@ test.after(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true
 const saved = (id, extra = {}) => ({ proxy_id: id, type: 'http', host: `p${id}.example`, port: '1', ...extra });
 
 function setup({ proxies = [saved('1'), saved('2')], accounts = [], removed = [], profiles = [], proxyBook = false, proxyLimit = 1,
-  limit, groups = [{ id: '5' }], ads: extra = {}, mail, gate = async () => PASS, linkThrows = false, countries } = {}) {
+  limit, groups = [{ id: '5' }], ads: extra = {}, mail, gate = async () => PASS, linkThrows = false, countries, boxes = null, domains = null } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ui-refuse-'));
   dirs.push(dir);
   const limitFile = path.join(dir, 'plan-limit.json');
@@ -69,7 +69,7 @@ function setup({ proxies = [saved('1'), saved('2')], accounts = [], removed = []
   };
   t.state = { gate: {} };
   t.actions = createActions({ reachOf: async () => ({ ok: true, ms: 1 }) /* never a real proxy */,
-    ads: t.ads, state: t.state, persist: () => {}, store, listMailboxes: async () => null, needsMeasured: true, limitFile, proxyBook,
+    ads: t.ads, state: t.state, persist: () => {}, store, listMailboxes: async () => boxes, listDomains: async () => domains, needsMeasured: true, limitFile, proxyBook,
     monitor: { profiles, raw: [], get groups() { return t.groups; }, openIds: new Set(), profile: (id) => profiles.find((p) => p.id === id) ?? null, tick: async () => {}, publish: () => {}, emailFor: () => '' },
     jobs: { create: (job) => { t.order.push('job'); t.jobs.push(job); for (const c of job.claims ?? []) t.claims.set(c, 1); return { id: t.jobs.length }; }, claims: t.claims },
     runGate: (...a) => gate(...a),
@@ -113,8 +113,18 @@ test('new mail, refused -> no mailbox: not enough unused proxies (a limit above 
 test('new mail, refused -> no mailbox: every read that can fail comes first', async () => {
   await refused(setup({ ads: { call: failing('get-proxy-list') } }), NEW, /đọc get-proxy-list lỗi/);
   await refused(setup({ ads: { proxyCountries: async () => { throw new Error('nước lỗi'); } } }), NEW, /nước lỗi/);
-  await refused(setup({ ads: { call: failing('get-recycle-bin-list') } }), NEW, /đọc get-recycle-bin-list lỗi/);
   await refused(setup({ proxyBook: true, ads: { listProxies: async () => { throw new Error('sổ lỗi'); } } }), NEW, /sổ lỗi/);
+});
+
+test('new mail (owner 2026-12-07): the recycle bin and saved bundles are never read; a typed email that exists refuses', async () => {
+  const calls = [];
+  const t = setup({ ads: { call: async (c) => { calls.push(c); if (c === 'get-recycle-bin-list') throw new Error('bin read'); return { list: c === 'get-proxy-list' ? [saved('1'), saved('2')] : [] }; } } });
+  await t.actions.quickCreate(NEW);
+  assert.deepEqual(t.order, ['mailbox', 'vault', 'job']);
+  assert.ok(!calls.includes('get-recycle-bin-list'), 'no recycle-bin read');
+  assert.equal(calls.filter((c) => c === 'get-proxy-list').length, 1, 'saved proxies read once');
+  const v = setup({ boxes: [{ email: 'an@mail.example' }], domains: { roots: [{ name: 'mail.example', subs: [] }] } });
+  await refused(v, { mode: 'count', count: 1, newEmail: { tag: '', domain: 'mail.example', names: ['an'] } }, /Email đã có: an@mail\.example/);
 });
 
 test('new mail: the mailboxes come last, then the vault and the job with nothing refusing in between', async () => {
@@ -194,7 +204,7 @@ test('an email keeps its own proxy only while no other profile is on it, in eith
     kept.actions.createFor({ emails: ['a@x.com'] });
     await kept.run();
     assert.deepEqual(kept.made.map((b) => b.proxyid), ['2']);
-    for (const other of [{ profiles: [{ id: 'x', no: 3, name: 'x', proxy: { host: 'p2.example', port: '1' } }] }, { accounts: [mine, { email: 'b@x.com', profileId: 'bin', proxyId: '2' }] }]) {
+    for (const other of [{ profiles: [{ id: 'x', no: 3, name: 'x', proxy: { host: 'p2.example', port: '1' } }] }, { accounts: [mine, { email: 'b@y.com', profileId: 'bin', proxyId: '2' }] }]) {
       const moved = setup({ proxyBook, accounts: [mine], ...other });
       moved.actions.createFor({ emails: ['a@x.com'] });
       await moved.run();
@@ -235,7 +245,7 @@ test('linking failing after the profile passed: the row says so, the profile is 
   await t.run();
   assert.equal(t.row('a@x.com')[1], 'warn');
   assert.match(t.row('a@x.com')[2], /CHƯA gắn được a@x\.com/);
-  assert.equal(t.updates.at(-1)[1].remark, 'Tạo từ dashboard - chưa có email');
+  assert.equal(t.updates.at(-1)[1].remark, 'Chưa có email');
 });
 
 test('linking failing for a kept failed profile does not stop its lock and remark', async () => {
@@ -313,7 +323,7 @@ test('the profile list cannot be read: refused, nothing written, no mailbox, no 
 
 test('two accounts without a profile holding one proxy: neither gets it', async () => {
   for (const proxyBook of [false, true]) {
-    const t = setup({ proxyBook, accounts: ['a@x.com', 'b@x.com'].map((email) => ({ email, profileId: null, proxyId: '1' })) });
+    const t = setup({ proxyBook, accounts: ['a@x.com', 'b@y.com'].map((email) => ({ email, profileId: null, proxyId: '1' })) });
     t.actions.createFor({ emails: ['a@x.com'] });
     await t.run();
     assert.deepEqual(t.made.map((b) => b.proxyid), ['2'], `book=${proxyBook}`);
@@ -323,4 +333,20 @@ test('two accounts without a profile holding one proxy: neither gets it', async 
 test('a pick of a second saved entry of a used host:port is refused', async () => {
   const t = setup({ proxies: [saved('1'), { ...saved('2'), host: 'p1.example' }], ads: { listProfiles: listing([onP1]) } });
   await refused(t, { mode: 'email', emails: ['n@x.com'], proxies: { 'n@x.com': '2' } }, /Proxy \S+: đang được dùng/);
+});
+
+// Owner 2026-12-08: a profile renamed to an email (profile-edit.js) gets that email as its own.
+test('linkByName: a new email is added and linked; one taken elsewhere, or a profile with another email, links nothing', async () => {
+  const p = { id: 'p9', no: 9, name: 'z@x.com', proxy: {} };
+  const t = setup({ accounts: [{ email: 'b@x.com', profileId: 'p8', proxyId: null }], profiles: [p, { id: 'p8', no: 8, name: 'b', proxy: {} }] });
+  assert.deepEqual(await t.actions.linkByName({ profileId: 'p9', email: 'Z@x.com' }), { ok: true, text: 'Đã gắn z@x.com' });
+  assert.equal(t.accounts.find((a) => a.email === 'z@x.com').profileId, 'p9');
+  assert.deepEqual(await t.actions.linkByName({ profileId: 'p9', email: 'z@x.com' }), { ok: true, text: 'Đã gắn z@x.com' });
+  assert.deepEqual(await t.actions.linkByName({ profileId: 'p9', email: 'c@x.com' }), { ok: false, text: 'Profile đã gắn z@x.com' });
+  const before = structuredClone(t.accounts);
+  const other = setup({ accounts: [{ email: 'b@x.com', profileId: 'p8', proxyId: null }], profiles: [{ ...p, id: 'p7' }] });
+  assert.deepEqual(await other.actions.linkByName({ profileId: 'p7', email: 'b@x.com' }), { ok: false, text: 'b@x.com đã gắn profile khác' });
+  assert.equal(other.accounts.length, 1);
+  assert.deepEqual(await t.actions.linkByName({ profileId: 'p9', email: 'không phải' }), { ok: false, text: 'Không phải email' });
+  assert.deepEqual(t.accounts, before);
 });

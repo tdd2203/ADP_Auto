@@ -43,7 +43,7 @@ export const SCORE_GROUPS = Object.freeze([
   group('required', 'languages', 'Ngôn ngữ', 3, ['languages']),
   group('required', 'timezone', 'Múi giờ theo nước của proxy', 3, ['timezone', 'timezoneOffset']),
   group('required', 'dedup', 'Nhiễu riêng, không trùng profile khác', 2, ['dedupCanvas', 'dedupAudio'],
-    ['noise:canvas_id', 'noise:webgl_image_id', 'noise:audio_id']),
+    ['noise:canvas_id', 'noise:webgl_image_id', 'noise:audio_id', 'noise:client_rects_id', 'noiseExtra:canvas_id', 'noiseExtra:webgl_image_id', 'noiseExtra:client_rects_id']),
   // ---- section 2.2: outside the gate (given by the caller through `extras`) ---------------------
   group('advanced', 'realChrome', 'Khớp Chrome thật cùng máy', 3, []),
   group('advanced', 'automation', 'Dấu vết tự động hóa', 3, []),
@@ -91,7 +91,9 @@ function gateGroup(g, checks, scrub) {
   const details = state === 'fail' ? failed.map((c) => scrub(c.detail))
     : state === 'pass' ? []
       : skipped.length ? skipped.map((c) => scrub(c.detail)) : [NOT_MEASURED];
-  return { key: g.key, label: g.label, part, weight: g.weight, state, details };
+  // What the checks of this group saw (checks without a value add nothing; none -> no `value` key at all).
+  const seen = [...new Set(measured.map((c) => c.value).filter((v) => typeof v === 'string' && v))];
+  return { key: g.key, label: g.label, part, weight: g.weight, state, details, ...(seen.length ? { value: seen.join(' · ') } : {}) };
 }
 
 const isPlainObject = (v) => v !== null && typeof v === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(v));

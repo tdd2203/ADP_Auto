@@ -75,13 +75,12 @@ export function expectedOfBundle(bundle, { os, country = null } = {}) {
  * be checked. Such a check is listed with its real result and not counted as a failure. Pure.
  * @returns {Record<string, string>} check id -> why it is not a failure
  */
-export function excused(bundle, { probe, gate, seeds } = {}, os) {
+export function excused(bundle, { probe, gate } = {}, os) {
   const out = {};
   const measured = bundle.fingerprint.measured;
   const settings = settingsForBundle(bundle);
   const asSource = (why) => `as on the source: ${why}`;
   if (probe?.deviceMemory === measured.deviceMemory) out.memory = asSource(`deviceMemory ${measured.deviceMemory}`);
-  for (const [id, seed] of Object.entries(bundle.noise?.seeds ?? {})) if (seed === null && seeds?.[id] === null) out[`noise:${id}`] = asSource('launched without this noise');
   if (settings.webgpu_switch === '0' && gate?.webgpuAdapter === false) out.webgpu = asSource('WebGPU disabled');
   // Bundles do not record WebGPU subgroup sizes or the WebGL vertex-uniform maximum, and AdsPower changes only the GPU
   // label: on this host a source that claimed another vendor's card showed this host's values too (measured 2026-12-02).
@@ -134,6 +133,32 @@ function againstSource(checks, { bundle, measured, expected, os }) {
   return checks.map((c) => (decided[c.id] ? { ...c, ...decided[c.id] } : c));
 }
 
+/**
+ * The noise a rebuilt profile runs with must be its source's, field by field: the same seed where the source had one,
+ * none where the source ran without it. The gate's own noise checks are those of a profile with every noise on, so for
+ * each seed the bundle recorded they are REPLACED by this one: a rebuild that gained a noise passed them (measured
+ * 2026-12-07, out/score/round-29/), and a faithful rebuild without one failed them and lost score points for it.
+ * A seed the bundle did not record is not compared; the gate's own check stays for it. No seed value goes into a
+ * detail. Every id made here is one profile-score.js already has (it has no noiseExtra:audio_id).
+ * @param {{id:string}[]} checks the gate's checks
+ * @param {Record<string, number|string|null>|null|undefined} source bundle.noise.seeds
+ * @param {Record<string, number|string|null>|null|undefined} now    the rebuilt profile's, read from its process
+ */
+function sameNoise(checks, source, now) {
+  // No check at all means nothing was measured: adding some here would turn that into a verdict.
+  if (!checks.length) return checks;
+  const recorded = Object.entries(source ?? {});
+  const replaced = new Set(recorded.flatMap(([key]) => [`noise:${key}`, `noiseExtra:${key}`]));
+  const own = recorded.map(([key, seed]) => {
+    const off = seed === null;
+    const ok = Boolean(now) && (off ? now[key] == null : now[key] != null && String(now[key]) === String(seed));
+    const detail = !now ? `noise(${key}) could not be read from the browser process`
+      : off ? `noiseOn(${key}) but the source ran without it` : `noise(${key}) is not the source's`;
+    return { id: `${off && key !== 'audio_id' ? 'noiseExtra' : 'noise'}:${key}`, ok, enforced: true, detail };
+  });
+  return [...checks.filter((c) => !replaced.has(c.id)), ...own];
+}
+
 /** One line per check, in a fixed shape the dashboard and the CLI both print. */
 const rows = (checks, excuses) => checks.map(({ id, ok, enforced, detail }) => ({
   id, ok, enforced: enforced && (ok || !excuses[id]), detail: ok ? '' : excuses[id] ? `${excuses[id]} (${detail})` : detail,
@@ -166,7 +191,7 @@ export async function gateRebuilt(ads, profileId, bundle, { os, measure = measur
     const expected = expectedOfBundle(bundle, { os: host, country: profile?.ip_country || null });
     // hostLayout null: a rebuild is held to what its source stored, not to what a new profile of this computer declares.
     const result = judge({ os: host, measured, headless: true, hostLayout: null, ...(hostChip ? { hostChip } : {}), ...expected });
-    const judged = againstSource(result.checks, { bundle, measured, expected, os: host });
+    const judged = sameNoise(againstSource(result.checks, { bundle, measured, expected, os: host }), bundle.noise?.seeds, measured?.seeds);
     const checks = rows(judged, excused(bundle, measured ?? {}, host));
     const enforced = checks.filter((c) => c.enforced);
     const fails = enforced.filter((c) => !c.ok).map((c) => c.detail);

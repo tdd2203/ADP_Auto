@@ -54,11 +54,84 @@ let clipboardShim = """
 })();
 """
 
-func makeWebView(pasteboard: NSPasteboard) -> WKWebView {
+// MARK: - Ngôn ngữ của menu và hộp thoại
+// Theo ngôn ngữ chọn trên dashboard (chủ dự án 2026-12-08: «dịch luôn menu của app macOS»): trang báo <html lang>,
+// app nhớ lần cuối cho lúc chưa nạp được trang. Chưa có gì thì English, như dashboard.
+
+let uiWords: [String: [String: String]] = [
+    "about": ["vi": "Giới thiệu %@", "en": "About %@", "zh": "关于 %@"],
+    "hide": ["vi": "Ẩn %@", "en": "Hide %@", "zh": "隐藏 %@"],
+    "hideOthers": ["vi": "Ẩn các app khác", "en": "Hide Others", "zh": "隐藏其他"],
+    "showAll": ["vi": "Hiện tất cả", "en": "Show All", "zh": "全部显示"],
+    "quit": ["vi": "Thoát %@", "en": "Quit %@", "zh": "退出 %@"],
+    "edit": ["vi": "Chỉnh sửa", "en": "Edit", "zh": "编辑"],
+    "undo": ["vi": "Hoàn tác", "en": "Undo", "zh": "撤销"],
+    "redo": ["vi": "Làm lại", "en": "Redo", "zh": "重做"],
+    "cut": ["vi": "Cắt", "en": "Cut", "zh": "剪切"],
+    "copy": ["vi": "Sao chép", "en": "Copy", "zh": "拷贝"],
+    "paste": ["vi": "Dán", "en": "Paste", "zh": "粘贴"],
+    "selectAll": ["vi": "Chọn tất cả", "en": "Select All", "zh": "全选"],
+    "view": ["vi": "Xem", "en": "View", "zh": "显示"],
+    "reload": ["vi": "Tải lại", "en": "Reload", "zh": "重新载入"],
+    "window": ["vi": "Cửa sổ", "en": "Window", "zh": "窗口"],
+    "close": ["vi": "Đóng cửa sổ", "en": "Close Window", "zh": "关闭窗口"],
+    "minimize": ["vi": "Thu nhỏ", "en": "Minimize", "zh": "最小化"],
+    "zoom": ["vi": "Phóng", "en": "Zoom", "zh": "缩放"],
+    "ok": ["vi": "Đồng ý", "en": "OK", "zh": "好"],
+    "cancel": ["vi": "Hủy", "en": "Cancel", "zh": "取消"],
+    "waiting": ["vi": "Đang chờ dashboard…", "en": "Waiting for the dashboard…", "zh": "正在等待 dashboard…"],
+]
+
+/// vi / en / zh từ một giá trị lang bất kỳ; lạ thì English.
+func langCode(_ v: String?) -> String {
+    let s = (v ?? "").lowercased()
+    return s.hasPrefix("zh") ? "zh" : s.hasPrefix("vi") ? "vi" : "en"
+}
+let langKey = "uiLang"
+var uiLang = langCode(UserDefaults.standard.string(forKey: langKey))
+func word(_ k: String, _ arg: String = "") -> String {
+    (uiWords[k]?[uiLang] ?? uiWords[k]?["en"] ?? k).replacingOccurrences(of: "%@", with: arg)
+}
+
+/// Trang báo <html lang> mỗi lần nó đổi; chỉ nhận từ khung chính của dashboard.
+final class LangBridge: NSObject, WKScriptMessageHandler {
+    let onChange: (String) -> Void
+    init(_ onChange: @escaping (String) -> Void) { self.onChange = onChange }
+    func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "lang", message.frameInfo.isMainFrame, isAllowedURL(message.frameInfo.request.url),
+              let v = message.body as? String, v.count <= 16 else { return }
+        onChange(langCode(v))
+    }
+}
+
+let langShim = """
+(function () {
+  try {
+    var h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lang;
+    if (!h) return;
+    var last = null;
+    var send = function () {
+      var l = document.documentElement && document.documentElement.lang;
+      if (l && l !== last) { last = l; h.postMessage(String(l)); }
+    };
+    var watch = function () {
+      send();
+      new MutationObserver(send).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
+    };
+    if (document.documentElement) watch(); else document.addEventListener('DOMContentLoaded', watch);
+  } catch (e) {}
+})();
+"""
+
+func makeWebView(pasteboard: NSPasteboard, onLang: @escaping (String) -> Void = { _ in }) -> WKWebView {
     let conf = WKWebViewConfiguration()
     conf.userContentController.addScriptMessageHandler(ClipboardBridge(pasteboard: pasteboard), contentWorld: .page, name: "copy")
     conf.userContentController.addUserScript(
         WKUserScript(source: clipboardShim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    conf.userContentController.add(LangBridge(onLang), contentWorld: .page, name: "lang")
+    conf.userContentController.addUserScript(
+        WKUserScript(source: langShim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+
     let wv = WKWebView(frame: .zero, configuration: conf)
     wv.underPageBackgroundColor = .windowBackgroundColor
     wv.autoresizingMask = [.width, .height]
@@ -88,39 +161,47 @@ func ping(_ done: @escaping (Bool) -> Void) {
 // MARK: - Ứng dụng
 
 /// ⌘= cũng phóng to (⌘+ cần Shift trên bàn phím Mỹ).
-final class DashWindow: NSWindow {
-    var onZoomIn: (() -> Void)?
-    override func performKeyEquivalent(with e: NSEvent) -> Bool {
-        if e.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, e.charactersIgnoringModifiers == "=" {
-            onZoomIn?(); return true
-        }
-        return super.performKeyEquivalent(with: e)
-    }
+/// Cửa sổ luôn 16:10 (chủ dự án chọn «Khoá tỉ lệ khung cửa sổ»); trang tự dàn theo bề ngang, không phóng/thu.
+let firstContent = NSSize(width: 1600, height: 1000)
+let minContent = NSSize(width: 1280, height: 800)
+
+/// Cỡ 16:10 lớn nhất nằm trong `avail`.
+func fitContent(_ avail: NSSize) -> NSSize {
+    let w = floor(min(avail.width, avail.height * firstContent.width / firstContent.height))
+    return NSSize(width: w, height: floor(w * firstContent.height / firstContent.width))
 }
 
-final class AppController: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     enum Phase { case waiting, loading, loaded }
 
     var window: NSWindow!
     var webView: WKWebView!
     var placeholder: NSView!
+    var waitingLabel: NSTextField?
+    var ownsMenu = false
     var phase = Phase.waiting
     var timer: Timer?
     var downloads = Set<WKDownload>()
     var loadTimeout: TimeInterval = 15
     var loadWatchdog: Timer?
     var onLoadStart: (() -> Void)?   // chỉ để tự kiểm
+    var dragTest = false             // --drag-test: đo lúc đổi cỡ liên tục rồi thoát
+    var logSize = false              // --log-size
+    var logTimer: Timer?
+    var worstRatio: CGFloat = 0
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        ownsMenu = true
         NSApp.mainMenu = buildMenu()
         setup(show: true, pasteboard: .general)
     }
 
     func setup(show: Bool, pasteboard: NSPasteboard) {
-        webView = makeWebView(pasteboard: pasteboard)
+        webView = makeWebView(pasteboard: pasteboard) { [weak self] code in self?.applyLang(code) }
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.isHidden = true
+        webView.allowsMagnification = false
 
         let content = NSView()
         placeholder = makePlaceholder()
@@ -130,18 +211,27 @@ final class AppController: NSObject, NSApplicationDelegate, WKNavigationDelegate
             content.addSubview(v)
         }
 
-        let dw = DashWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 900),
-                            styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                            backing: .buffered, defer: false)
-        dw.onZoomIn = { [weak self] in self?.zoomIn(nil) }
-        window = dw
+        window = NSWindow(contentRect: NSRect(origin: .zero, size: firstContent),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                          backing: .buffered, defer: false)
         window.title = "AdsPower Auto"
         window.contentView = content
-        window.contentMinSize = NSSize(width: 1100, height: 700)
         window.backgroundColor = .windowBackgroundColor
         window.isReleasedWhenClosed = false
+        window.contentAspectRatio = firstContent
+        window.collectionBehavior = [.fullScreenNone]   // toàn màn hình sẽ phá tỉ lệ
+        window.delegate = self
+        // Màn nhỏ hơn cỡ tối thiểu thì lấy theo màn.
+        let room = (window.screen ?? NSScreen.main)?.visibleFrame.size ?? firstContent
+        let biggest = fitContent(NSSize(width: room.width, height: room.height - window.frameRect(forContentRect: .zero).height))
+        window.contentMinSize = biggest.width < minContent.width ? biggest : minContent
         if show {
-            if !window.setFrameAutosaveName("AdsPowerAutoMain") { window.center() }
+            if !window.setFrameUsingName("AdsPowerAutoWindow") {
+                window.setContentSize(biggest.width < firstContent.width ? biggest : firstContent)
+                window.center()
+            }
+            keepRatio()
+            window.setFrameAutosaveName("AdsPowerAutoWindow")
             window.makeKeyAndOrderFront(nil)
         }
 
@@ -151,13 +241,125 @@ final class AppController: NSObject, NSApplicationDelegate, WKNavigationDelegate
 
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { true }
 
+    // MARK: Tỉ lệ cửa sổ
+
+    var contentSize: NSSize { window.contentRect(forFrameRect: window.frame).size }
+    var offRatio: CGFloat { abs(contentSize.width * firstContent.height / firstContent.width - contentSize.height) }
+
+    /// Khung nhớ từ trước, hay xếp cửa sổ của macOS, có thể lệch 16:10 hoặc nhỏ quá: đưa về đúng.
+    func keepRatio() {
+        let now = contentSize
+        if offRatio <= 1.5 && now.width >= window.contentMinSize.width { return }
+        let fit = fitContent(NSSize(width: max(now.width, window.contentMinSize.width), height: max(now.height, window.contentMinSize.height)))
+        window.setContentSize(fit)
+    }
+
+    func windowDidResize(_ n: Notification) {
+        if window.inLiveResize { worstRatio = max(worstRatio, offRatio); return }
+        DispatchQueue.main.async { [weak self] in self?.keepRatio(); self?.logSizeSoon() }
+    }
+
+    func windowWillStartLiveResize(_ n: Notification) { worstRatio = 0 }
+
+    func windowDidEndLiveResize(_ n: Notification) {
+        if logSize { print("LIVE drag: worst ratio error \(worstRatio)px"); fflush(stdout) }
+        keepRatio()
+        logSizeSoon()
+    }
+
+    func windowWillUseStandardFrame(_ w: NSWindow, defaultFrame: NSRect) -> NSRect {
+        let chrome = w.frameRect(forContentRect: .zero).height
+        let size = fitContent(NSSize(width: defaultFrame.width, height: defaultFrame.height - chrome))
+        return NSRect(x: defaultFrame.midX - size.width / 2, y: defaultFrame.maxY - size.height - chrome,
+                      width: size.width, height: size.height + chrome)
+    }
+
+    /// --log-size: in cỡ cửa sổ và số đo của trang sau mỗi lần đổi.
+    func logSizeSoon() {
+        guard logSize else { return }
+        logTimer?.invalidate()
+        logTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.measure { v in
+                print("SIZE content \(Int(self.contentSize.width))x\(Int(self.contentSize.height)) ratio error \(self.offRatio)px, inner client scroll zoom = \(v)")
+                fflush(stdout)
+            }
+        }
+    }
+
+    // MARK: Đo khi đổi cỡ (--drag-test)
+
+    func resize(_ width: CGFloat) {
+        window.setContentSize(NSSize(width: floor(width), height: floor(floor(width) * 0.625)))
+        window.displayIfNeeded()
+    }
+
+    /// 180 bước, 16ms một bước, 1280↔2400. Trang đếm khung hình và số lần resize.
+    func dragRun(_ done: @escaping () -> Void) {
+        resize(1840)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
+            webView.evaluateJavaScript("window.__m = { n: 0, f: 0, slow: 0, gap: 0, last: 0, on: true }; window.__mf = function () { window.__m.n++ }; addEventListener('resize', window.__mf); (function tick(t) { var m = window.__m; if (!m.on) return; if (t) { if (m.last) { var d = t - m.last; m.f++; if (d > 34) m.slow++; m.gap = Math.max(m.gap, d) } m.last = t } requestAnimationFrame(tick) })()", completionHandler: nil)
+            let start = Date()
+            var i = 0, last = Date(), worst = 0.0
+            Timer.scheduledTimer(withTimeInterval: 0.016, repeats: true) { [self] t in
+                worst = max(worst, Date().timeIntervalSince(last)); last = Date()
+                if i < 180 {
+                    resize(1840 - 560 * CGFloat(sin(Double(i + 1) / 180 * 2 * Double.pi)))
+                    i += 1
+                    return
+                }
+                t.invalidate()
+                let took = Date().timeIntervalSince(start)
+                webView.evaluateJavaScript("(function () { var m = window.__m; m.on = false; removeEventListener('resize', window.__mf); return 'page resize events ' + m.n + ', frames ' + m.f + ', frames over 34ms ' + m.slow + ', longest ' + Math.round(m.gap) + 'ms' })()") { r, _ in
+                    print(String(format: "DRAG: 180 steps in %.2fs, longest app step %.0fms, ", took, worst * 1000) + (r as? String ?? "?"))
+                    fflush(stdout)
+                    done()
+                }
+            }
+        }
+    }
+
+    /// --frame: viền tím quanh trang (để chụp cửa sổ từ ngoài kiểm mép nội dung), in số cửa sổ.
+    func showFrame() {
+        webView.evaluateJavaScript("(function () { var d = document.createElement('div'); d.style.cssText = 'position:fixed;inset:0;border:6px solid #ff00ff;pointer-events:none;z-index:2147483647'; document.documentElement.appendChild(d) })()", completionHandler: nil)
+        print("WINDOW \(window.windowNumber)"); fflush(stdout)
+    }
+
+    /// Đặt từng cỡ, chờ, in số đo của trang.
+    func holdRun(_ widths: [CGFloat], _ done: @escaping () -> Void) {
+        guard let w = widths.first else { done(); return }
+        resize(w)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
+            measure { v in
+                print("HELD \(Int(w)): inner client scroll zoom = \(v)"); fflush(stdout)
+                self.holdRun(Array(widths.dropFirst()), done)
+            }
+        }
+    }
+
+    func measure(_ done: @escaping (String) -> Void) {
+        webView.evaluateJavaScript("innerWidth + ' ' + document.documentElement.clientWidth + ' ' + document.documentElement.scrollWidth") { [self] r, _ in
+            done("\(r as? String ?? "?") \(webView.pageZoom)")
+        }
+    }
+
+    /// Dashboard đổi ngôn ngữ: menu, chữ chờ và hộp thoại sau đó theo nó; nhớ cho lần mở sau.
+    func applyLang(_ code: String) {
+        guard code != uiLang else { return }
+        uiLang = code
+        UserDefaults.standard.set(code, forKey: langKey)
+        if ownsMenu { NSApp.mainMenu = buildMenu() }
+        waitingLabel?.stringValue = word("waiting")
+    }
+
     func makePlaceholder() -> NSView {
         let v = NSView()
         let spin = NSProgressIndicator()
         spin.style = .spinning
         spin.controlSize = .regular
         spin.startAnimation(nil)
-        let label = NSTextField(labelWithString: "Đang chờ dashboard…")
+        let label = NSTextField(labelWithString: word("waiting"))
+        waitingLabel = label
         label.font = .systemFont(ofSize: 15)
         label.textColor = .secondaryLabelColor
         let stack = NSStackView(views: [spin, label])
@@ -203,6 +405,15 @@ final class AppController: NSObject, NSApplicationDelegate, WKNavigationDelegate
         placeholder.isHidden = true
         webView.isHidden = false
         window.makeFirstResponder(webView)
+        if dragTest {
+            dragTest = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [self] in
+                if CommandLine.arguments.contains("--frame") { showFrame() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    self.dragRun { self.dragRun { self.holdRun([1280, 2400, 1600]) { NSApp.terminate(nil) } } }
+                }
+            }
+        }
     }
     func webView(_ w: WKWebView, didFail nav: WKNavigation!, withError e: Error) { failure(e) }
     func webView(_ w: WKWebView, didFailProvisionalNavigation nav: WKNavigation!, withError e: Error) { failure(e) }
@@ -287,21 +498,21 @@ final class AppController: NSObject, NSApplicationDelegate, WKNavigationDelegate
 
     func webView(_ w: WKWebView, runJavaScriptAlertPanelWithMessage m: String,
                  initiatedByFrame f: WKFrameInfo, completionHandler: @escaping () -> Void) {
-        let a = NSAlert(); a.messageText = m; a.addButton(withTitle: "Đồng ý")
+        let a = NSAlert(); a.messageText = m; a.addButton(withTitle: word("ok"))
         present(a) { _ in completionHandler() }
     }
 
     func webView(_ w: WKWebView, runJavaScriptConfirmPanelWithMessage m: String,
                  initiatedByFrame f: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
         let a = NSAlert(); a.messageText = m
-        a.addButton(withTitle: "Đồng ý"); a.addButton(withTitle: "Hủy")
+        a.addButton(withTitle: word("ok")); a.addButton(withTitle: word("cancel"))
         present(a) { completionHandler($0 == .alertFirstButtonReturn) }
     }
 
     func webView(_ w: WKWebView, runJavaScriptTextInputPanelWithPrompt p: String, defaultText: String?,
                  initiatedByFrame f: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
         let a = NSAlert(); a.messageText = p
-        a.addButton(withTitle: "Đồng ý"); a.addButton(withTitle: "Hủy")
+        a.addButton(withTitle: word("ok")); a.addButton(withTitle: word("cancel"))
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
         field.stringValue = defaultText ?? ""
         a.accessoryView = field
@@ -323,10 +534,6 @@ final class AppController: NSObject, NSApplicationDelegate, WKNavigationDelegate
     @objc func reloadPage(_ s: Any?) {
         if phase == .loaded { webView.reload() } else { tick() }
     }
-    @objc func zoomIn(_ s: Any?) { webView.pageZoom = min(3.0, webView.pageZoom + 0.1) }
-    @objc func zoomOut(_ s: Any?) { webView.pageZoom = max(0.5, webView.pageZoom - 0.1) }
-    @objc func zoomReset(_ s: Any?) { webView.pageZoom = 1.0 }
-
     func buildMenu() -> NSMenu {
         let main = NSMenu()
         func add(_ title: String, _ build: (NSMenu) -> Void) -> NSMenu {
@@ -341,36 +548,31 @@ final class AppController: NSObject, NSApplicationDelegate, WKNavigationDelegate
         }
         let app = "AdsPower Auto"
         _ = add(app) { m in
-            entry(m, "Giới thiệu \(app)", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
+            entry(m, word("about", app), #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
             m.addItem(.separator())
-            entry(m, "Ẩn \(app)", #selector(NSApplication.hide(_:)), "h")
-            entry(m, "Ẩn các app khác", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])
-            entry(m, "Hiện tất cả", #selector(NSApplication.unhideAllApplications(_:)))
+            entry(m, word("hide", app), #selector(NSApplication.hide(_:)), "h")
+            entry(m, word("hideOthers"), #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])
+            entry(m, word("showAll"), #selector(NSApplication.unhideAllApplications(_:)))
             m.addItem(.separator())
-            entry(m, "Thoát \(app)", #selector(NSApplication.terminate(_:)), "q")
+            entry(m, word("quit", app), #selector(NSApplication.terminate(_:)), "q")
         }
-        _ = add("Chỉnh sửa") { m in
-            entry(m, "Hoàn tác", Selector(("undo:")), "z")
-            entry(m, "Làm lại", Selector(("redo:")), "z", [.command, .shift])
+        _ = add(word("edit")) { m in
+            entry(m, word("undo"), Selector(("undo:")), "z")
+            entry(m, word("redo"), Selector(("redo:")), "z", [.command, .shift])
             m.addItem(.separator())
-            entry(m, "Cắt", #selector(NSText.cut(_:)), "x")
-            entry(m, "Sao chép", #selector(NSText.copy(_:)), "c")
-            entry(m, "Dán", #selector(NSText.paste(_:)), "v")
-            entry(m, "Chọn tất cả", #selector(NSText.selectAll(_:)), "a")
+            entry(m, word("cut"), #selector(NSText.cut(_:)), "x")
+            entry(m, word("copy"), #selector(NSText.copy(_:)), "c")
+            entry(m, word("paste"), #selector(NSText.paste(_:)), "v")
+            entry(m, word("selectAll"), #selector(NSText.selectAll(_:)), "a")
         }
-        _ = add("Xem") { m in
-            entry(m, "Tải lại", #selector(reloadPage(_:)), "r", target: self)
+        _ = add(word("view")) { m in
+            entry(m, word("reload"), #selector(reloadPage(_:)), "r", target: self)
             m.addItem(.separator())
-            entry(m, "Cỡ thật", #selector(zoomReset(_:)), "0", target: self)
-            entry(m, "Phóng to", #selector(zoomIn(_:)), "+", target: self)
-            entry(m, "Thu nhỏ", #selector(zoomOut(_:)), "-", target: self)
-            m.addItem(.separator())
-            entry(m, "Toàn màn hình", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])
         }
-        let win = add("Cửa sổ") { m in
-            entry(m, "Đóng cửa sổ", #selector(NSWindow.performClose(_:)), "w")
-            entry(m, "Thu nhỏ", #selector(NSWindow.performMiniaturize(_:)), "m")
-            entry(m, "Phóng", #selector(NSWindow.performZoom(_:)))
+        let win = add(word("window")) { m in
+            entry(m, word("close"), #selector(NSWindow.performClose(_:)), "w")
+            entry(m, word("minimize"), #selector(NSWindow.performMiniaturize(_:)), "m")
+            entry(m, word("zoom"), #selector(NSWindow.performZoom(_:)))
         }
         NSApp.windowsMenu = win
         return main
@@ -410,16 +612,99 @@ final class SelfTest: NSObject, NSApplicationDelegate {
              && !isAllowedURL(URL(string: "http://evil.com:8790/")), "policy: others blocked")
         line(isInternalURL(URL(string: "blob:http://127.0.0.1:8790/abc")) && !isInternalURL(URL(string: "blob:https://evil.com/abc")),
              "policy: blob only from own origin")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [self] in line(false, "timeout"); finish() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 120) { [self] in line(false, "timeout"); finish() }
         c.setup(show: false, pasteboard: pb)
         c.loadTimeout = 4
+        let w = c.window!
+        // Trang ở cửa sổ chưa hiện thì không vẽ khung nào (rAF đứng), cột bảng giữ số của cỡ trước và đo ra «tràn ngang» giả.
+        // Nên hiện cửa sổ thật nhưng trong suốt, không nhận chuột: trang vẽ như khi dùng, người dùng không thấy gì.
+        w.alphaValue = 0.01
+        w.ignoresMouseEvents = true
+        w.level = .floating
+        w.center()
+        w.orderFrontRegardless()
+        line(w.styleMask.contains(.resizable) && w.contentAspectRatio == firstContent && !c.webView.allowsMagnification
+             && w.contentMinSize == minContent, "window: resizable, 16:10, min \(w.contentMinSize)")
+        line(fitContent(NSSize(width: 3840, height: 2098)) == NSSize(width: 3356, height: 2097), "fit 16:10 inside a screen")
         until(20, { self.c.phase == .loaded }) { ok in
             self.line(ok, "loaded")
             self.c.webView.evaluateJavaScript("document.title") { r, _ in
                 let t = r as? String ?? ""
                 self.line(t.contains("AdsPower Dashboard"), "title: \(t)")
-                self.clipboardTest()
+                self.langTest()
             }
+        }
+    }
+
+    /// Menu và hộp thoại theo ngôn ngữ của trang: app nhận <html lang> qua cầu "lang" (đổi tại chỗ rồi trả lại).
+    func langTest() {
+        let w = c.webView!
+        w.evaluateJavaScript("document.documentElement.lang") { [self] r, _ in
+            let page = langCode(r as? String)
+            until(3, { uiLang == page }) { [self] ok in
+                line(ok, "lang follows page: page \(page), app \(uiLang), ok = \(word("ok"))")
+                let other = page == "zh" ? "vi" : "zh"
+                w.evaluateJavaScript("document.documentElement.lang = '\(other)'") { [self] _, _ in
+                    until(3, { uiLang == other }) { [self] ok in
+                        line(ok, "lang switch reaches app: \(other) → \(word("reload"))")
+                        w.evaluateJavaScript("document.documentElement.lang = '\(page == "zh" ? "zh-CN" : page)'") { [self] _, _ in
+                            until(3, { uiLang == page }) { [self] ok in line(ok, "lang back: \(uiLang)"); sizeTest() }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Đổi cỡ thì trang rộng đúng bằng cửa sổ, zoom luôn 1 và không tràn ngang — cả vi, en, zh.
+    /// Đổi ngôn ngữ bằng I18N.set (không lưu cài đặt) rồi trả lại. Đi 1600 → 1280 → … → 1280 để bắt cả lúc thu hẹp.
+    func sizeTest() {
+        let w = c.webView!
+        let drawn = "!document.querySelector('#rows .skeleton, #rows .sk-tr')"
+        var ready = false
+        func check() { w.evaluateJavaScript(drawn) { r, _ in ready = r as? Bool ?? false } }
+        until(15, { check(); return ready }) { [self] ok in
+            line(ok, "profile list drawn")
+            w.evaluateJavaScript("document.visibilityState") { [self] r, _ in
+                line(r as? String == "visible", "page is drawing: \(r as? String ?? "?") (hỏng nếu màn hình khóa hay tắt)")
+            }
+            w.evaluateJavaScript("I18N.lang") { [self] r, _ in
+                let saved = r as? String ?? "en"
+                let widths: [CGFloat] = [1280, 1600, 2400, 1280]
+                sizeSteps(["vi", "en", "zh"].flatMap { l in widths.map { (l, $0) } }) { [self] in
+                    c.window.setContentSize(firstContent)
+                    w.evaluateJavaScript("I18N.set('\(saved)')") { [self] _, _ in clipboardTest() }
+                }
+            }
+        }
+    }
+
+    /// Chờ trang dàn xong: đo lại mỗi 0,25s, tối đa 5s. Tràn thật thì hết 5s vẫn tràn. Dòng in kèm ngôn ngữ trang đang
+    /// dùng, trang có đang vẽ không (hidden = cửa sổ bị che, số đo không tin được) và đã chờ bao lâu.
+    func sizeSteps(_ steps: [(String, CGFloat)], _ done: @escaping () -> Void) {
+        guard let (lang, width) = steps.first else { done(); return }
+        c.webView.evaluateJavaScript("I18N.set('\(lang)')") { [self] _, _ in
+            c.window.setContentSize(NSSize(width: width, height: width * 0.625))
+            let start = Date()
+            func poll() {
+                c.measure { [self] v in
+                    c.webView.evaluateJavaScript("I18N.lang + ' ' + document.visibilityState") { [self] r, _ in
+                        let page = r as? String ?? "?"
+                        let n = v.split(separator: " ").map { Double($0) ?? -1 }   // inner client scroll zoom
+                        let got = c.contentSize.width   // cửa sổ trên màn bị màn hình chặn bề ngang: chỉ cỡ lớn nhất được phép hụt
+                        let ok = page == "\(lang) visible" && n.count == 4 && n[0] == Double(got)
+                            && (got == width || (width > 1600 && got > 1600)) && n[1] > 0 && n[2] >= 0 && n[2] <= n[1] && n[3] == 1
+                        let waited = Date().timeIntervalSince(start)
+                        if waited < 0.5 || (!ok && waited < 5) {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { poll() }
+                            return
+                        }
+                        line(ok, "\(lang) width \(Int(width)): inner client scroll zoom = \(v), page \(page), \(String(format: "%.1f", waited))s")
+                        sizeSteps(Array(steps.dropFirst()), done)
+                    }
+                }
+            }
+            poll()
         }
     }
 
@@ -460,13 +745,17 @@ final class SelfTest: NSObject, NSApplicationDelegate {
 
 let app = NSApplication.shared
 if CommandLine.arguments.contains("--selftest") {
-    app.setActivationPolicy(.prohibited)
+    app.setActivationPolicy(.accessory)   // .prohibited không đưa được cửa sổ lên màn
     let t = SelfTest()
     app.delegate = t
     app.run()
 } else {
     app.setActivationPolicy(.regular)
+    // Bản trước đã ép thanh cuộn nổi cho riêng app: trả về theo cài đặt hệ thống.
+    UserDefaults.standard.removeObject(forKey: "AppleShowScrollBars")
     let c = AppController()
+    c.dragTest = CommandLine.arguments.contains("--drag-test")
+    c.logSize = CommandLine.arguments.contains("--log-size")
     app.delegate = c
     app.run()
 }

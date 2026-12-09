@@ -69,7 +69,8 @@ export function cleanHref(href) {
  * @param {object} deps  { ads, monitor }
  * @param {object} ctx   job context (log, update, checkCancel)
  * @param {{id:string,name:string}} profile
- * @param {{site:string, login:boolean, email:string, show:boolean}} opts
+ * @param {{site:string, login:boolean, email:string, show:boolean, handOver?:boolean}} opts
+ *   handOver: once the login link is open, stop and leave the profile open for the person (nothing after it).
  * @returns {Promise<{status:string, detail:string, href:string}>}
  */
 export async function checkProfile({ ads, monitor }, ctx, profile, opts) {
@@ -88,6 +89,7 @@ export async function checkProfile({ ads, monitor }, ctx, profile, opts) {
 
   let result;
   let failure = null;
+  let leaveOpen = false;
   try {
     if (!session.ws) throw new Error('open-browser không trả về CDP websocket');
     ctx.update(key, 'checking', opts.site);
@@ -120,8 +122,11 @@ export async function checkProfile({ ads, monitor }, ctx, profile, opts) {
           else if (/waiting for (new )?verification email/i.test(s)) ctx.update(key, 'waiting-email', opts.email);
           else if (/found login link|opening login link/i.test(s)) ctx.update(key, 'logging-in', opts.email);
         };
-        const lr = await loginSite(session.ws, opts.site, { email: opts.email, mail, log: onLog });
-        result = lr.success
+        const lr = await loginSite(session.ws, opts.site, { email: opts.email, mail, log: onLog, stopAfterLink: Boolean(opts.handOver) });
+        if (lr.handedOver) leaveOpen = true;
+        result = lr.handedOver
+          ? { status: 'done', detail: 'Đã mở link đăng nhập. Phần còn lại bạn làm; profile để mở', href: '' }
+          : lr.success
           ? { status: 'logged-in', detail: 'Đã đăng nhập lại', href: cleanHref(lr.href) }
           : { status: 'login-failed', detail: 'Đăng nhập chưa xong (vẫn ở trang login)', href: cleanHref(lr.href) };
       }
@@ -129,6 +134,9 @@ export async function checkProfile({ ads, monitor }, ctx, profile, opts) {
   } catch (err) {
     failure = err;
   } finally {
+    if (!leaveOpen) await close();
+  }
+  async function close() {
     ctx.update(key, 'closing');
     try {
       await ads.closeAndConfirm(key);

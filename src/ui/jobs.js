@@ -101,7 +101,7 @@ export class JobManager {
    *   its closure holds that should not stay in memory (a pasted proxy list)
    * @param {(job:object)=>void} [spec.after] called once the job is done and its claims are released (e.g. to start a follow-up job on the same profiles)
    */
-  create({ kind, title, lane = 'long', items, claims = [], run, after, forget }) {
+  create({ kind, title, lane = 'long', items, claims = [], run, after, forget, phase = null, mail = false }) {
     const busy = claims.filter((k) => this.claims.has(k));
     if (busy.length) {
       const names = busy.map((k) => this.jobs.get(this.claims.get(k))?.title).filter(Boolean);
@@ -121,11 +121,17 @@ export class JobManager {
       error: null,
       result: null,
       cancelRequested: false,
+      ...(phase ? { phase } : {}), // what a job does before its rows exist ('prepare', 'mail'); the page lights it as a step
+      ...(mail ? { mail: true } : {}), // the job makes a mailbox: the page shows that step
     };
     // Non-enumerable: kept out of JSON (SSE, history file).
     Object.defineProperties(job, {
       _run: { value: run },
       _claims: { value: claims },
+      // The claims lists given to adopt(), kept as given: the run may add to them later (a profile it creates), and
+      // all of it is let go at the end. A copy here kept a new profile "busy" after its job was done (owner 2026-12-07,
+      // «mất hơn 4 phút chờ nó tạo xong»).
+      _adopted: { value: [] },
       _abort: { value: new AbortController() },
       _after: { value: after },
       _forget: { value: forget },
@@ -215,7 +221,7 @@ export class JobManager {
       job.error ??= `${failedRows}/${job.items.length} dòng lỗi`;
     }
     job.status = status;
-    for (const k of job._claims ?? []) if (this.claims.get(k) === job.id) this.claims.delete(k);
+    for (const k of [job._claims ?? [], ...(job._adopted ?? [])].flat()) if (this.claims.get(k) === job.id) this.claims.delete(k);
     this.emit(job);
     this.onClaimsChange();
     this.record(job);
@@ -252,9 +258,36 @@ export class JobManager {
   }
 
   context(job) {
-    const items = new Map(job.items.map((it) => [it.key, it]));
+    let items = new Map(job.items.map((it) => [it.key, it]));
     return {
       job,
+      /** The job's own phase before its rows (job.phase): 'prepare' | 'mail' | 'rows'. Emitted at once. */
+      phase: (name) => {
+        job.phase = name;
+        this.emit(job);
+      },
+      /** A row starts a named step (info.phase), as it STARTS; the row stays running. status: its running status. */
+      step: (key, phase, detail, status = 'working') => {
+        const it = items.get(key);
+        if (!it) return;
+        it.status = status;
+        it.info = { ...it.info, phase };
+        if (detail !== undefined) it.detail = maskLogins(detail);
+        if (!it.startedAt) it.startedAt = Date.now();
+        this.emit(job);
+      },
+      /** The rows (and title, claims) of a job that was started before they were known. Nothing may have run on them yet. */
+      adopt: ({ title, items: rows, claims = [] }) => {
+        const busy = claims.filter((k) => this.claims.has(k) && this.claims.get(k) !== job.id);
+        if (busy.length) throw Object.assign(new HttpError(409, 'Đang bận: chờ hoặc hủy'), { busyWith: [] });
+        if (title) job.title = title;
+        job.items = rows.map((it) => ({ key: it.key, label: it.label, status: 'pending', detail: '', startedAt: null, endedAt: null }));
+        items = new Map(job.items.map((it) => [it.key, it]));
+        for (const k of claims) this.claims.set(k, job.id);
+        job._adopted.push(claims);
+        this.emit(job);
+        this.onClaimsChange();
+      },
       signal: job._abort.signal,
       log: (msg, opts) => this.addLog(job, msg, opts),
       update: (key, status, detail) => {

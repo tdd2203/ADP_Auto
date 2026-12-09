@@ -14,13 +14,14 @@ const KERNELS = { versions: [{ version: '155', weight: 1 }, { version: '156', we
 
 test('defaults and the options that existed before', () => {
   assert.deepEqual(parse(), {
-    concurrency: 8, maxRetries: 10, noiseMode: 'batch', offset: 0, limit: 0, verify: true, headless: true, langMode: 'country',
+    concurrency: 8, maxRetries: 10, noiseMode: 'clean', noiseModeDefaulted: true, offset: 0, limit: 0, verify: true, headless: true, langMode: 'country',
     file: 't.csv', group: 'grp', groupRemark: '',
   });
   const a = parse('note', '--dry-run', '--no-verify', '--headed', '--allow-duplicate-names', '--limit', '3', '--offset', '2', '--concurrency', '0',
     '--max-retries', '0', '--noise-mode', 'clean', '--country', 'VN', '--languages', 'vi-VN, vi', '--report', 'r.json', '--inject-fail', '1', '--os', 'mac');
   assert.deepEqual([a.groupRemark, a.dryRun, a.verify, a.headless, a.allowDuplicateNames, a.limit, a.offset, a.concurrency, a.maxRetries],
     ['note', true, false, false, true, 3, 2, 1, 0]);
+  assert.equal(a.noiseModeDefaulted, false);
   assert.deepEqual([a.noiseMode, a.country, a.languages, a.report, a.injectFail, a.os], ['clean', 'vn', ['vi-VN', 'vi'], 'r.json', 1, 'mac']);
   assert.throws(() => parse('--nope'), code('UNKNOWN_OPTION'));
   assert.throws(() => parse('--limit'), code('BAD_VALUE'));
@@ -112,4 +113,16 @@ test('--help names every option and limit; the driver refuses before it plans or
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('--noise-mode: middle, batch and clean; nothing else; a default is told apart from a choice', () => {
+  for (const mode of ['middle', 'batch', 'clean']) {
+    const a = parse('--noise-mode', mode);
+    assert.deepEqual([a.noiseMode, a.noiseModeDefaulted], [mode, false]);
+  }
+  for (const v of ['mid', 'MIDDLE', '', 'off']) assert.throws(() => parse('--noise-mode', v), code('BAD_VALUE'));
+  assert.deepEqual([parse().noiseMode, parse().noiseModeDefaulted], ['clean', true]);
+  const fromFile = parseBatchArgs(['t.csv', 'grp', '-c', 'c.json'], () => JSON.stringify({ noiseMode: 'batch' }));
+  assert.deepEqual([fromFile.noiseMode, fromFile.noiseModeDefaulted], ['batch', false]);
+  assert.match(BATCH_HELP, /--noise-mode middle\|batch\|clean/);
 });

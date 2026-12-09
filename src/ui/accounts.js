@@ -2,9 +2,11 @@
 // Stored in data/ui/accounts.json (git-ignored). Holds emails, the linked profile id, the proxy
 // assigned to the account and mailbox metadata (expiry, tag). No passwords, no cookies.
 //
-// Proxy rule (owner's choice 2026-11-15): every account keeps ONE saved AdsPower proxy for good,
-// and an account that is stored (profile deleted) still counts against that proxy's limit, so
-// taking it out later always gets the same proxy back and a proxy never goes over the limit.
+// Proxy rule (owner's choice 2026-11-15): every account keeps ONE saved AdsPower proxy while its profile
+// lives, so a proxy never goes over the limit. CHANGED 2026-12-06 (owner: «luôn mặc định bỏ chọn cho phép sử dụng
+// proxy này nếu xoá profile»): deleting a profile from the Delete box lets its proxy go by default (releaseProxy:
+// the proxy is free for any new profile, the account only remembers which one it was, `freedProxyId`, for a restore);
+// the box has a tick "Cho email này dùng tiếp proxy", off, that keeps it held for the account as before.
 // TEST accounts (email starting with "TEST") only get the test proxies (ADS_TEST_PROXY_IDS);
 // real accounts never get them.
 //
@@ -17,14 +19,19 @@
 import { learnSecrets, logDetail } from './error-reply.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { PROJECT_ROOT } from '../browser/adspower/index.js';
+import { PROJECT_ROOT, isProbeName } from '../browser/adspower/index.js';
 import { HttpError } from './jobs.js';
+import './public/mail-root.js'; // sets globalThis.MailRoot (the page loads the same file)
 
 const FILE = path.join(PROJECT_ROOT, 'data', 'ui', 'accounts.json');
 export const REMOVE_GRACE_DAYS = 7;
 // Strict: "a@x.com:password" or "a@x.com|password" is not an email (it must never become a name or a log line).
 export const EMAIL_RE = /^[^\s@:;,|<>()\\\/"=]+@(?:[^\s@:;,|<>()\\\/"'=.]+\.)+(?:\p{L}{2,24}|xn--[a-z0-9-]{2,})$/iu;
 export const isTestEmail = (email) => /^TEST/i.test(email);
+/** Root domain of an email, or null (public provider, no email): emails with one root may share a proxy (public/mail-root.js). */
+export const mailRoot = (email) => globalThis.MailRoot.root(email);
+/** Profiles on one exit IP from which a warning is shown. */
+export const IP_CROWD = globalThis.MailRoot.CROWD;
 /**
  * Profile name for an account: the email itself. TEST accounts get an upper-case "TEST" prefix,
  * because src/browser/adspower createProfile recognises TEST profiles with a case-sensitive startsWith('TEST')
@@ -33,9 +40,9 @@ export const isTestEmail = (email) => /^TEST/i.test(email);
 export const profileNameFor = (email) => (isTestEmail(email) ? `TEST${email.slice(4)}` : email);
 const norm = (email) => String(email ?? '').trim().toLowerCase();
 
-function load() {
+function load(file = FILE) {
   try {
-    const d = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+    const d = JSON.parse(fs.readFileSync(file, 'utf8'));
     return {
       settings: { proxyLimit: 1, ...(d.settings ?? {}) },
       accounts: Array.isArray(d.accounts) ? d.accounts : [],
@@ -46,13 +53,14 @@ function load() {
   }
 }
 
-export function createAccountStore() {
-  const data = load();
+/** @param {{file?: string}} [options] `file`: another place for the data (tests); default data/ui/accounts.json */
+export function createAccountStore({ file = FILE } = {}) {
+  const data = load(file);
   let timer = null;
   const writeNow = () => {
-    fs.mkdirSync(path.dirname(FILE), { recursive: true });
-    fs.writeFileSync(`${FILE}.tmp`, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(`${FILE}.tmp`, FILE);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(`${file}.tmp`, file);
   };
   const save = () => {
     clearTimeout(timer);
@@ -105,7 +113,7 @@ export function createAccountStore() {
       // A recreate gives a new profile id: the old ones still own saved data of this account.
       if (acc.profileId && acc.profileId !== String(profileId)) acc.pastProfileIds = [...new Set([...(acc.pastProfileIds ?? []), acc.profileId])];
       acc.profileId = String(profileId);
-      if (proxyId) acc.proxyId = String(proxyId);
+      if (proxyId) { acc.proxyId = String(proxyId); delete acc.freedProxyId; delete acc.freedAt; }
       acc.linkedAt = Date.now();
       save();
       return acc;
@@ -116,8 +124,26 @@ export function createAccountStore() {
       const acc = this.find(email);
       if (!acc) throw new HttpError(404, `Không có ${email} trong kho`);
       acc.proxyId = String(proxyId);
+      delete acc.freedProxyId;
+      delete acc.freedAt;
       save();
       return acc;
+    },
+
+    /**
+     * The profile of this account was deleted and its proxy is let go (owner 2026-12-06): the account no longer holds it,
+     * so every count of proxy use (vault, create dialog, automatic pick) sees it free. The id stays as `freedProxyId`
+     * (a restore looks at it). -> the id let go, or null when the account held none.
+     */
+    releaseProxy(email) {
+      const acc = this.find(email);
+      if (!acc?.proxyId) return null;
+      const id = acc.proxyId;
+      acc.freedProxyId = id;
+      acc.freedAt = Date.now();
+      acc.proxyId = null;
+      save();
+      return id;
     },
 
     unlink(email) {
@@ -154,6 +180,20 @@ export function createAccountStore() {
       data.removed.push(tomb);
       save();
       return tomb;
+    },
+
+    /**
+     * Take an email out for good (owner 2026-12-08, «xoá là xoá hẳn luôn k cần lưu»): no "removed" record, no undo.
+     * A pending "removed" record of it goes too. -> true when there was something to take out.
+     */
+    drop(email) {
+      const e = norm(email);
+      const before = data.accounts.length + data.removed.length;
+      data.accounts = data.accounts.filter((a) => a.email !== e);
+      data.removed = data.removed.filter((t) => t.email !== e || t.purgedAt);
+      const changed = data.accounts.length + data.removed.length !== before;
+      if (changed) save();
+      return changed;
     },
 
     /** Put a removed email back, as long as its data has not been purged. */
@@ -194,6 +234,13 @@ export function createAccountStore() {
     /** Start pages saved for the next "Tạo profile" (owner 2026-12-03); the caller has cleaned them. */
     setStartTabs(tabs) {
       data.settings.startTabs = [...tabs];
+      save();
+    },
+
+    /** Language of the dashboard (owner 2026-12-07): kept here so every window of it, the Mac app too, agrees. */
+    setLang(code) {
+      if (!['vi', 'en', 'zh'].includes(code)) throw new HttpError(400, 'Ngôn ngữ không hợp lệ');
+      data.settings.lang = code;
       save();
     },
 
@@ -244,7 +291,7 @@ export function readSecretsFirst(ads, { ms = 8_000, read = savedProxies } = {}) 
 
 /**
  * Who uses each saved proxy: accounts assigned to it (active or stored) plus profiles that use its
- * host:port without being one of those accounts.
+ * host:port without being one of those accounts. A probe of this tool (running or left behind) is not a user.
  * @param {object[]} proxies savedProxies()
  * @param {object[]} accounts store.all()
  * @param {object[]} profiles monitor.profiles (publicProfile)
@@ -254,6 +301,7 @@ export function proxyUsage(proxies, accounts, profiles) {
   const usage = new Map(proxies.map((p) => [p.id, { accounts: [], profiles: [] }]));
   for (const a of accounts) if (a.proxyId && usage.has(a.proxyId)) usage.get(a.proxyId).accounts.push(a.email);
   for (const p of profiles) {
+    if (isProbeName(p.name)) continue;
     const id = byKey.get(proxyKey(p.proxy.host, p.proxy.port));
     if (!id) continue;
     const acc = accounts.find((a) => a.profileId === p.id);

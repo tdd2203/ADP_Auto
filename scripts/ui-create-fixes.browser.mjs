@@ -15,7 +15,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const arg = (name) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : null; };
-const PUB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'ui', 'public');
+const PUB = process.env.UI_PUBLIC ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'ui', 'public');
 const SHOTS = arg('--shots');
 const CHROME = [process.env.CHROME_BIN, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', '/usr/bin/google-chrome'].find((p) => p && fs.existsSync(p));
@@ -177,7 +177,7 @@ try {
   await drag('ds.csv', 'name\nx@example.com\ny@example.com\n');
   // the file's emails are lines of "Đã chọn"; the zone stays for the next file
   await until('[...document.querySelectorAll("#q2-pk .e")].map((e) => e.textContent).join() === "x@example.com,y@example.com" && !!document.querySelector("#q2-drop")', 'the file taken');
-  assert.match(await ev('location.href'), /^http:\/\/127\.0\.0\.1:\d+\/$/, 'the browser did not open the file');
+  assert.match(await ev('location.href'), /^http:\/\/127\.0\.0\.1:\d+\/(#create)?$/, 'the browser did not open the file'); // the open screen is in the address (#create) since 2026-12-06
 
   // 4. The page itself cannot be read any more: one sentence, one button.
   token = 'cccc3333'; pageBroken = true;

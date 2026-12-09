@@ -57,7 +57,7 @@ test('no proxy at all stays empty; a stored account without a profile shows the 
 });
 
 test('the cell puts the protocol before both lines and writes no saved number', () => {
-  const cell = src.slice(src.indexOf('function proxyCell('), src.indexOf('/** A faint dash or a short muted word'));
+  const cell = src.slice(src.indexOf('function proxyCore('), src.indexOf('/** A faint dash or a short muted word'));
   assert.match(cell, /<div class="px"\$\{t\}>\$\{way\}<div class="two px-two">/);
   assert.doesNotMatch(cell, /#\$\{/);
 });

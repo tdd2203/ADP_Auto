@@ -10,17 +10,20 @@
 // text is parsed and dropped inside one request.
 // Every sentence a person sees here is at most 6 words; codes, paths and machinery go to the server log only.
 // A profile's proxy change is a quick dashboard job, so it shows in Lịch sử like every other change.
+import { unhurried } from '../browser/adspower/limiter.js';
 import { cleanGroupName, sameGroup } from './group-name.js';
 import { LIST_MAX, PROXY_TYPES, languagesForCountry, parseProxyLines } from '../browser/adspower/index.js';
 import { CancelledError, HttpError } from './jobs.js';
 import { SERVER_ERROR_TEXT, hideLogins, logDetail, learnSecrets } from './error-reply.js';
-import { proxyHistory } from './accounts.js';
+import { proxyHistory, mailRoot } from './accounts.js';
 import { cleanTag, createProxyBatch, isPrivateAddress, lineText, testProfile } from './proxy-batch.js';
 import { detectPaste, previewPaste } from './proxy-paste.js';
 import { createProxyRemove } from './proxy-remove.js';
 import { createProxyHealth } from './proxy-health.js';
 import { proxyReach } from './proxy-reach.js';
 import { createSwr } from './swr-cache.js';
+/** Emails of one root domain (owner 2026-12-08: they may share a proxy). */
+const mailMates = (a, b) => Boolean(mailRoot(a)) && mailRoot(a) === mailRoot(b);
 
 export const PROXY_BOOK_ON = true;
 
@@ -180,11 +183,13 @@ const idOf = (v, what) => {
  * @param {import('./jobs.js').JobManager} deps.jobs
  * @param {{profile:(id:string)=>object|null, tick:(o:object)=>Promise<any>}} deps.monitor
  * @param {{byProfile:(id:string)=>object|null, setProxy:(email:string, proxyId:string)=>any, all?:()=>object[], removed?:()=>object[]}} [deps.store]  the vault
- * @param {(ids:string[])=>Promise<{id:string}>} [deps.check]  start the job that finds the country of new proxies
+ * @param {(ids:string[], known:object[])=>Promise<{id:string}>} [deps.check]  start the job that finds the country of new proxies (known: their rows as just read)
+ * @param {object} [deps.db]  local-db.js: the copy of the list is also kept there (public columns, no password) and read at start
+ * @param {() => void} [deps.onWrite]  a write that can change the countries of the proxies happened (their copy is old)
  * @param {boolean} [deps.on]  the switch (tests turn it on with a stand-in ads)
  * @param {(text:string)=>object[]} [deps.parse]
  */
-export function createProxyBookUi({ ads, jobs, monitor, store = null, check = null, measure = null, reachOf = undefined, rereadMs = undefined, on = PROXY_BOOK_ON, parse = parseProxyLines, detect = undefined, health = createProxyHealth({ reach: reachOf ?? proxyReach, gapMs: 0 }), planMs = undefined }) {
+export function createProxyBookUi({ ads, jobs, monitor, store = null, check = null, measure = null, reachOf = undefined, rereadMs = undefined, on = PROXY_BOOK_ON, parse = parseProxyLines, detect = undefined, health = createProxyHealth({ reach: reachOf ?? proxyReach, gapMs: 0 }), planMs = undefined, onWrite = () => {}, db = null, now = Date.now, shelf = null }) {
   const need = () => {
     if (!on) throw new HttpError(503, OFF_TEXT);
   };
@@ -197,7 +202,14 @@ export function createProxyBookUi({ ads, jobs, monitor, store = null, check = nu
   };
 
   /** Another account that keeps this proxy (its profile may be in the bin, where AdsPower does not count it). */
-  const holder = (proxyId, profileId) => (store?.all?.() ?? []).find((a) => String(a.proxyId ?? '') === proxyId && a.profileId !== profileId) ?? null;
+  const holder = (proxyId, profileId) => (store?.all?.() ?? []).find((a) => String(a.proxyId ?? '') === proxyId && a.profileId !== profileId
+    && !mailMates(a.email, emailOf(profileId))) ?? null;
+  // Owner 2026-12-08: a profile may join a proxy that only profiles of its email's root domain use.
+  const emailOf = (id) => store?.byProfile?.(id)?.email ?? (monitor?.profile?.(id) && monitor.emailFor ? monitor.emailFor(monitor.profile(id)) : '');
+  const mayShare = (profileId, otherIds) => {
+    const mine = emailOf(profileId);
+    return Boolean(mailRoot(mine)) && otherIds.every((id) => mailMates(mine, emailOf(id)));
+  };
 
   const batch = createProxyBatch({ ads, jobs, monitor, store, measure, reachOf, health, rereadMs, planMs, parse, call });
   const removeProxies = createProxyRemove({ ads, jobs, store, call });
@@ -216,21 +228,79 @@ export function createProxyBookUi({ ads, jobs, monitor, store = null, check = nu
 
   // The list is built from AdsPower list commands (1 request a second): a copy of the public answer (no password in it)
   // is served at once and renewed in the background; every write below makes it stale (invalidate).
+  const persisted = db && on ? {
+    seed: (() => {
+      try {
+        const at = db.source('proxies')?.fetchedAt;
+        const meta = db.kvGet('proxy-tags');
+        const proxies = db.readProxies();
+        return at && meta ? { value: { on: true, proxies, tags: meta.value.tags, maxLines: meta.value.maxLines }, at } : null;
+      } catch {
+        return null;
+      }
+    })(),
+    onBuilt: (value, at) => {
+      try {
+        db.transaction(() => {
+          db.syncProxies(value.proxies, at);
+          db.kvSet('proxy-tags', { tags: value.tags, maxLines: value.maxLines }, at);
+          db.markOk('proxies', null, at);
+        });
+      } catch (err) {
+        console.error(`[ui] bộ nhớ cục bộ (proxy): ${String(err.message).slice(0, 120)}`);
+      }
+    },
+    onFailed: (err) => { try { db.markFail('proxies', err?.code ?? err?.name ?? 'error'); } catch { /* nothing to add */ } },
+  } : {};
   const book = createSwr(() => call(async () => {
     const proxies = await ads.listProxies();
     const tags = await ads.proxyTags();
     // reach: a test of this server found it down lately ('lost' | 'auth'); the page does not count it as free.
     const view = (p) => {
       const down = health.down(p);
-      return { ...publicProxy(p), ...(down ? { reach: down } : {}) };
+      const kept = health.stored?.(p); // the last test, kept (proxy-health.js): the page shows it without asking again
+      return { ...publicProxy(p), ...(down ? { reach: down } : {}), ...(kept ? { health: kept.kind, checkedAt: kept.at, ...(kept.valid ? {} : { healthOld: true }) } : {}) };
     };
     return { on: true, proxies: proxies.map(view), tags: tags.map(String), maxLines: LIST_MAX };
-  }), { staleMs: 15_000 });
+  }), { staleMs: 15_000, now, ...persisted });
+
+  /** The one question of proxy-shelf.js rides on every list answer until it is answered: `syncAsk`. */
+  const asked = (value) => (shelf && value?.on && !shelf.state().asked ? { ...value, syncAsk: true } : value);
 
   // A job that ends (a country found, a proxy changed, a profile created) makes the copy old: hooked here, so no host forgets it.
   if (jobs && typeof jobs === 'object') {
     const before = jobs.onEnded;
-    jobs.onEnded = (job) => { before?.(job); book.invalidate(); };
+    jobs.onEnded = (job) => { before?.(job); book.invalidate(); onWrite(); };
+  }
+
+  /**
+   * The list an add answers with, without waiting for AdsPower to be read again (owner 2026-12-08: the dialog showed
+   * "Đang thêm" ~45 s, 41.6 s of it re-reading the list): the copy, with every line just saved put in from what the save
+   * said. The full re-read runs behind (one build at a time, same rate limit); the page asks for it again as before.
+   * No copy yet (first start): the fresh list, as before.
+   */
+  async function afterAdd(results, list, tag) {
+    book.invalidate();
+    onWrite();
+    const copy = book.peek();
+    if (!copy) return asked(await book.fresh());
+    unhurried(() => book.fresh()).catch(() => {}); // behind: a failure is the next read's to tell
+    const testIds = new Set((ads.cfg?.testProxyIds ?? []).map(String));
+    const proxies = [...(copy.value.proxies ?? [])];
+    for (const r of results) {
+      if (r.error) continue;
+      const id = String(r.proxyId);
+      const at = proxies.findIndex((p) => p.proxyId === id);
+      const pasted = list.find((x) => x.line === r.line)?.proxy ?? {};
+      if (at >= 0) {
+        if (r.updated && pasted.user) proxies[at] = { ...proxies[at], user: publicProxy({ proxyId: id, user: pasted.user }).user };
+        if (tag && !proxies[at].tags.includes(tag)) proxies[at] = { ...proxies[at], tags: [...proxies[at].tags, tag] };
+        continue;
+      }
+      proxies.push(publicProxy({ proxyId: id, type: r.type, host: r.host ?? pasted.host, port: r.port ?? pasted.port, user: pasted.user ?? '', tags: tag ? [tag] : [], test: testIds.has(id) }));
+    }
+    const tags = tag && !(copy.value.tags ?? []).includes(tag) ? [...(copy.value.tags ?? []), tag].sort() : copy.value.tags;
+    return asked({ ...copy.value, proxies, tags });
   }
 
   const api = {
@@ -239,18 +309,19 @@ export function createProxyBookUi({ ads, jobs, monitor, store = null, check = nu
     async list() {
       if (!on) return { on: false };
       book.invalidate();
-      return book.fresh();
+      return asked(await book.fresh());
     },
     /** The list at once from the copy: `stale` says a newer one is being built (ask again soon), `age` in ms. */
     async cachedList() {
       if (!on) return { on: false };
       const { value, stale, age } = await book.serve();
-      return stale ? { ...value, stale: true, age } : value;
+      // refreshError: the last rebuild failed (AdsPower closed): the copy is old and could not be renewed.
+      return stale || book.error ? { ...asked(value), ...(stale ? { stale: true, age } : {}), ...(book.error ? { refreshError: true } : {}) } : asked(value);
     },
     /** The list built after now: what the page asks for when it knows something changed (a job ended, a write). */
     async freshList() { return api.list(); },
     /** A write happened elsewhere (a profile created, a proxy changed by a job): the copy is old from now on. */
-    invalidate() { book.invalidate(); },
+    invalidate() { book.invalidate(); onWrite(); },
     /** Build the first copy now (at start): a failure is not an error. */
     warm() { return on ? book.warm() : Promise.resolve(false); },
     get builds() { return book.builds; },
@@ -269,8 +340,12 @@ export function createProxyBookUi({ ads, jobs, monitor, store = null, check = nu
       learnSecrets(parse(text)); // what was just pasted never comes back in any text
       if (list.length > LIST_MAX) throw new HttpError(...BOOK_ERRORS.PROXY_LIST_TOO_LONG);
       if (tag && list.some((x) => x.proxy?.pass && tag.toLowerCase().includes(x.proxy.pass.toLowerCase()))) throw new HttpError(...BOOK_ERRORS.PROXY_SECRET_IN_TEXT);
+      const t0 = Date.now();
+      const lap = (what) => console.log(`[ui] thêm proxy, ${what}: ${((Date.now() - t0) / 1000).toFixed(1)}s`);
       const results = await call(() => ads.addProxies(list));
+      lap('lưu'); 
       const saved = [...new Set(results.filter((r) => !r.error).map((r) => String(r.proxyId)))];
+      shelf?.show(saved); // pasted again: back on the dashboard's list
       let tagError = '';
       if (tag && saved.length) {
         try {
@@ -282,7 +357,8 @@ export function createProxyBookUi({ ads, jobs, monitor, store = null, check = nu
           tagError = err instanceof HttpError ? err.message : 'Chưa gắn được tag';
         }
       }
-      const view = await api.list();
+      const view = await afterAdd(results, list, tagError ? '' : tag);
+      lap('trả lời');
       const known = new Set((view.proxies ?? []).filter((p) => p.country).map((p) => p.proxyId));
       const unread = [...new Set(results.filter((r) => !r.error && !known.has(String(r.proxyId))).map((r) => String(r.proxyId)))];
       const out = {
@@ -294,7 +370,7 @@ export function createProxyBookUi({ ads, jobs, monitor, store = null, check = nu
       };
       if (unread.length && check) {
         try {
-          out.job = (await check(unread)).id;
+          out.job = (await check(unread, (view.proxies ?? []).filter((p) => unread.includes(String(p.proxyId))))).id;
         } catch (err) {
           // The proxies are saved: only their country is missing. A full plan is the one cause a person can act on.
           if (!(err instanceof HttpError)) logDetail(err, 'thêm proxy');
@@ -335,10 +411,36 @@ export function createProxyBookUi({ ads, jobs, monitor, store = null, check = nu
       return { proxyId: String(out.proxyId), note: String(out.note) };
     },
 
-    /** Delete the ticked proxies, as a job (proxy-remove.js). */
+    /** Delete the ticked proxies from AdsPower, as a job (proxy-remove.js). No route reaches it since 2026-12-06 ("hide"). */
     async remove(body = {}) {
       need();
       return removeProxies(body);
+    },
+
+    /**
+     * "Xóa" of Cài đặt › Proxy (owner 2026-12-06): off the dashboard's list only, AdsPower is not called. A test proxy
+     * stays (the TEST profiles take theirs from it). -> { hidden, kept }.
+     */
+    async hide({ proxyIds } = {}) {
+      need();
+      if (!shelf) throw new HttpError(503, OFF_TEXT);
+      if (!Array.isArray(proxyIds) || !proxyIds.length || proxyIds.length > 1000) throw new HttpError(400, 'Danh sách proxy không hợp lệ');
+      const ids = [...new Set(proxyIds.map((id) => idOf(id, 'Mã proxy')))];
+      const views = await call(() => ads.listProxies());
+      const test = new Set(views.filter((v) => v.test).map((v) => String(v.proxyId)));
+      const go = ids.filter((id) => !test.has(id));
+      shelf.hide(go);
+      return { hidden: go.length, kept: ids.length - go.length };
+    },
+
+    /** The one question answered: { sync: true } keeps every AdsPower proxy on the list, false takes them all off. */
+    async sync({ sync } = {}) {
+      need();
+      if (!shelf) throw new HttpError(503, OFF_TEXT);
+      if (typeof sync !== 'boolean') throw new HttpError(400, 'Chưa chọn');
+      const ids = sync ? [] : (await call(() => ads.listProxies())).map((v) => String(v.proxyId));
+      if (!shelf.decide(sync, ids)) throw new HttpError(409, 'Đã chọn rồi');
+      return api.list();
     },
 
     async changeMany(body = {}) {
@@ -402,7 +504,7 @@ export function createProxyBookUi({ ads, jobs, monitor, store = null, check = nu
           try {
             ctx.update(pid, 'working');
             await call(() => refuseTarget(target, p));
-            const r = await call(() => ads.changeProfileProxy(pid, target, { acceptCountryChange: acceptCountryChange === true }));
+            const r = await call(() => ads.changeProfileProxy(pid, target, { acceptCountryChange: acceptCountryChange === true, mayShare }));
             if (!r.changed && r.warning) {
               ctx.update(pid, 'error', `Khác nước ${r.warning.to}: chưa đổi`);
               return r;
@@ -453,7 +555,7 @@ export function createProxyBookUi({ ads, jobs, monitor, store = null, check = nu
       const post = (name) => req.method === 'POST' && pathname === `/api/proxy-book/${name}`;
       // A write: the copy is stale before it (a build that began earlier must not count) and again after it.
       const writes = req.method === 'POST' && !['preview', 'detect', 'reach', 'lines', 'accounts'].some((n) => pathname === `/api/proxy-book/${n}`);
-      if (writes) book.invalidate();
+      if (writes) { book.invalidate(); onWrite(); }
       if (req.method === 'GET' && pathname === '/api/proxy-book/bin-unknown') sendJson(res, 200, await api.binUnknown());
       else if (req.method === 'GET' && pathname === '/api/proxy-book') sendJson(res, 200, url.searchParams.has('fresh') ? await api.freshList() : await api.cachedList());
       else if (post('add')) sendJson(res, 200, await api.add(await readJson(req)));
@@ -461,7 +563,9 @@ export function createProxyBookUi({ ads, jobs, monitor, store = null, check = nu
       else if (post('detect')) sendJson(res, 200, await api.detect(await readJson(req)));
       else if (post('rename')) sendJson(res, 200, await api.rename(await readJson(req)));
       else if (post('note')) sendJson(res, 200, await api.note(await readJson(req)));
-      else if (post('delete')) sendJson(res, 202, { job: jobs.summary(await api.remove(await readJson(req))) });
+      // POST delete (AdsPower) is gone since 2026-12-06: «xoá ở đây chỉ là xoá trên web này thôi»; the page sends hide.
+      else if (post('hide')) sendJson(res, 200, await api.hide(await readJson(req)));
+      else if (post('sync')) sendJson(res, 200, await api.sync(await readJson(req)));
       else if (post('tags')) sendJson(res, 200, await api.tags(await readJson(req)));
       else if (post('reach')) {
         sendJson(res, 200, await api.reach(await readJson(req)));
@@ -475,7 +579,7 @@ export function createProxyBookUi({ ads, jobs, monitor, store = null, check = nu
       else if (post('group')) sendJson(res, 200, await api.group(await readJson(req)));
       else if (post('change')) sendJson(res, 202, { job: jobs.summary(api.change(await readJson(req))) });
       else throw new HttpError(404, 'Không có API này');
-      if (writes) book.invalidate();
+      if (writes) { book.invalidate(); onWrite(); }
       return true;
     },
   };

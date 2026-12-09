@@ -5,6 +5,12 @@
       "name": "dashboard",
       "port": 8790,
       "url": "http://127.0.0.1:8790"
+    },
+    {
+      "name": "dashboard-test",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["src/ui/server.js", "--port", "8792"],
+      "port": 8792
     }
   ]
 }

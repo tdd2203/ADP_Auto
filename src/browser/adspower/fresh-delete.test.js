@@ -52,7 +52,8 @@ test('created, opened once by the gate, closed: deleted', async () => {
   const { ads, world } = await setup({ remark: REMARK });
   await ads.openProfile('fresh1', gate);
   world.record.last_open_time = '1700000000';
-  world.record.remark = REMARK.replace('\n', '\r\n');
+  assert.ok(world.record.remark.startsWith(`${REMARK}\n`)); // the "do not share" line follows it
+  world.record.remark = world.record.remark.replaceAll('\n', '\r\n');
   await ads.deleteFreshProfiles('fresh1');
   assert.equal(world.sent.at(-1), 'delete-browser');
 });

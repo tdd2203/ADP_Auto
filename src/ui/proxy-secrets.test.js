@@ -50,8 +50,8 @@ test('/api/proxy-countries: only id, country, reason; no proxy user or password'
 
 test('the server sends exactly these two builders for the two routes', () => {
   const server = fs.readFileSync(new URL('./server.js', import.meta.url), 'utf8');
-  assert.match(server, /pathname === '\/api\/vault'\) return sendJson\(res, 200, \{ vault: await buildVault\(/);
-  assert.match(server, /pathname === '\/api\/proxy-countries'\) return sendJson\(res, 200, \{ proxies: await newProfileConfig\.proxies\(\) \}\)/);
+  assert.match(server, /pathname === '\/api\/vault'\) \{\s*if \(!sources\) return sendJson\(res, 200, \{ vault: await buildVault\(/);
+  assert.match(server, /pathname === '\/api\/proxy-countries'\) return sendJson\(res, 200, await newProfileConfig\.proxies\(/);
   const cfg = fs.readFileSync(new URL('./new-profile-config.js', import.meta.url), 'utf8');
-  assert.match(cfg, /proxies: \(\) => proxyCountryList\(ads, rawProfiles\(\)\)/);
+  assert.match(cfg, /createSwr\(\(\) => proxyCountryList\(ads, rawProfiles\(\)\)/);
 });

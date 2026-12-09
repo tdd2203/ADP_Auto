@@ -354,3 +354,33 @@ test('on: added proxies with no country start one job for exactly those; a refus
   const out = await full.add({ text: '203.0.113.31:1080' });
   assert.deepEqual([out.countryError, out.results.length], ['Gói đã đầy', 1]);
 });
+
+test('on: add answers right after the save, from the copy with the new lines in; the full re-read runs behind', async () => {
+  const ads = fakeAds();
+  let slow = null;
+  const list = ads.listProxies;
+  ads.listProxies = async (o) => { if (slow) await slow; return list(o); };
+  const ui = createProxyBookUi({ ads, jobs: { create: () => ({}) }, monitor: {}, on: true, parse, check: async () => ({ id: 'job9' }) });
+  assert.equal(await ui.warm(), true);
+  let open;
+  slow = new Promise((r) => { open = r; }); // AdsPower's list now takes as long as it likes
+  const builds = ui.builds;
+  const r = await Promise.race([ui.add({ text: `203.0.113.31:1080:u1:${SECRET}` }), new Promise((r) => setTimeout(r, 500, 'waited'))]);
+  assert.notEqual(r, 'waited', 'the answer does not wait for the list');
+  const added = r.proxies.find((p) => p.proxyId === '11');
+  assert.deepEqual([added.host, added.port, added.user, added.country, r.job], ['203.0.113.31', '1080', 'u1', null, 'job9']);
+  assert.ok(r.proxies.some((p) => p.proxyId === '1'), 'the proxies already known stay');
+  assert.doesNotMatch(JSON.stringify(r), new RegExp(SECRET));
+  assert.equal(ui.builds, builds + 1, 'one re-read started behind');
+  open();
+});
+
+test('on: a saved proxy pasted again with a new login shows the new user at once', async () => {
+  const ads = fakeAds();
+  ads.addProxies = async (list) => list.map((i) => ({ line: i.line, proxyId: '1', type: 'http', host: i.proxy.host, port: i.proxy.port, existed: true, updated: true }));
+  const ui = createProxyBookUi({ ads, jobs: { create: () => ({}) }, monitor: {}, on: true, parse });
+  await ui.warm();
+  const r = await ui.add({ text: `203.0.113.10:8080:moi-user:${SECRET}` });
+  assert.equal(r.proxies.find((p) => p.proxyId === '1').user, 'moi-user');
+  assert.doesNotMatch(JSON.stringify(r), new RegExp(SECRET));
+});

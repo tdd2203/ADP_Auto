@@ -23,10 +23,12 @@ import { newProfileVersions } from './fingerprint-verify.js';
 import { appliedItems } from './create-preview.js';
 import { detectHostOs, assertHostOs, HOST_TRAITS, kernelBuild, hostGpuChip, hostMonitors, macHostScreenPreset, macUiLanguageArgs, browserProcessCommandLine } from '../../platform/index.js';
 
-import { proxyCountry, proxyCountries, measureProfileCountry } from './proxy-country.js';
+import { proxyCountry, proxyCountries, measureProfileCountry, keepProfileCountries } from './proxy-country.js';
 import { PROBE_PREFIX, ProbeRegistry, assertEmptyProbeBody, paramsOf, namedEntries, filledDataFields, showsAnOpen, probeProxyCountry, probeUnmeasuredProxies, listProbeOrphans } from './proxy-probe.js';
 import { BIN_CHANGERS, binChanged } from './recycle-bin.js';
 import { isGateOpen, sameRemark } from './fresh-profile.js';
+import { markedUnchecked } from './gate-mark.js';
+import { thisHostOnlyLine, withHostOnlyLine } from './host-only-remark.js';
 import { writeLightAppearance, AppearanceError } from './appearance.js';
 import { assertProxyComplete, readProxyConfig, withholdProxySecrets } from './profile-secrets.js';
 import { PROCESS_HOLDS, ProxyBookError, inTurn, addProxies, listProxies, renameProxy, setProxyTags, setProxyNote, deleteProxies, proxyLines, proxyTags, pickFreeProxies, releaseProxies, changeProfileProxy, setProxyTagsMany, changeProfileProxies } from './proxy-book.js';
@@ -39,11 +41,12 @@ export { newProfileFingerprint } from './new-profile-defaults.js';
 export { detectHostOs, HOST_OS_LABEL } from '../../platform/index.js';
 export { PROJECT_ROOT } from './config.js';
 export { chromeMajorOfUA, requestedChromeVersion } from './kernel.js';
+export { hostOnlyLine, thisHostOnlyLine, withHostOnlyLine } from './host-only-remark.js';
 export { DEFAULT_KERNEL_VERSIONS } from './kernel-settings.js';
 export { ProxyCountryError, PROXY_COUNTRY_MAX_AGE_MS } from './proxy-country.js';
 export { SettingsError } from './new-profile-settings.js';
 export { AppearanceError };
-export { ProbeError, PROBE_PREFIX } from './proxy-probe.js';
+export { ProbeError, PROBE_PREFIX, isProbeName } from './proxy-probe.js';
 export { ProxyBookError };
 export { TRASH_CACHE_MS, showsProxy } from './recycle-bin.js';
 export { assertProxyComplete, PROXY_WITHHELD_MARK } from './profile-secrets.js';
@@ -134,6 +137,9 @@ const readFailureKind = (err) => (err?.timedOut ? ': quá thời gian chờ' : m
 export class AdsPower {
   /** profile_id -> { name, remark, account, profileNo, gateOpens }: created EMPTY by this process, not written to (rule 1). */
   #fresh = new Map();
+
+  /** profile_id -> warning line, for a profile this process created that still waits for its first remark write. */
+  #hostOnly = new Map();
 
   /** Probe profiles (proxy-probe.js) this process created to measure a proxy's country (rule 1, second exception). */
   #probes = new ProbeRegistry();
@@ -341,6 +347,9 @@ export class AdsPower {
 
   /** Open a profile without ip_country, with AdsPower's proxy detection, read the country, close. */
   measureProfileCountry(profileId, options) { return measureProfileCountry(this, profileId, options); }
+
+  /** Before profiles are deleted: keep the country AdsPower recorded on them for their saved proxy (proxy-country.js). */
+  keepProfileCountries(profiles, options) { return keepProfileCountries(this, profiles, options); }
 
   /**
    * A saved proxy's country, measured through an empty PROBE profile when nothing is known: created, opened once,
@@ -551,6 +560,10 @@ export class AdsPower {
     const account = isTest ? 'test' : 'real';
     await this.assertAccount(account);
 
+    // Every new profile says where it may be opened. Not a probe: it is created empty and gone in a minute (rule 1).
+    const hostOnly = String(body.name ?? '').startsWith(PROBE_PREFIX) ? null : thisHostOnlyLine(this.hostChip);
+    if (hostOnly) body.remark = withHostOnlyLine(body.remark, hostOnly);
+
     const create = async (version, source) => {
       const settings = readKernelSettings(this.cfg.kernelSettingsFile);
       body.fingerprint_config = createFingerprint(fp, version, settings.versions.map((v) => v.version), source);
@@ -565,6 +578,8 @@ export class AdsPower {
         machine = { ...machine, kernel_build: build, fingerprint_config: pinned.recorded };
       }
       const result = await this.call('create-browser', body, { account });
+      // The gate's verdict is written over the remark: updateProfile puts the warning back under it.
+      if (hostOnly && result?.profile_id && (options.fresh || markedUnchecked(body))) this.#hostOnly.set(result.profile_id, hostOnly);
       // Registered here and nowhere later: a write that comes in between must find it, and end it for good.
       if (options.fresh && result?.profile_id) {
         const id = result.profile_id;
@@ -663,11 +678,23 @@ export class AdsPower {
    * weight, 0 or more (0 = never given to a new profile). A weight above 0 needs a downloaded kernel.
    * At least one weight must be above 0.
    * Saving a different list restarts the quota count.
+   * Checked against the list read last, so a save does not wait for the CLI: older than 10 minutes,
+   * it is read again in the background. NOT_LISTED / NOT_DOWNLOADED reads it once more before throwing
+   * (a kernel may have just been downloaded). Only the first save of a process with no list yet waits.
+   * createProfile still checks the download itself.
    * @param {{versions:{version:string, weight:number}[]}} settings
    * @throws {KernelVersionError} .code EMPTY | BAD_VERSION | DUPLICATE | BAD_WEIGHT | ZERO_TOTAL | NOT_LISTED | NOT_DOWNLOADED, .version
    */
   async saveKernelSettings({ versions } = {}) {
-    const clean = validateKernelVersions(versions, await this.chromeKernels({ refresh: true }));
+    const known = this.kernelCache?.list ?? await this.chromeKernels();
+    let clean;
+    try {
+      clean = validateKernelVersions(versions, known);
+      this.chromeKernels().catch(() => {}); // reads only when the list is older than the TTL; not awaited
+    } catch (err) {
+      if (err.code !== 'NOT_LISTED' && err.code !== 'NOT_DOWNLOADED') throw err;
+      clean = validateKernelVersions(versions, await this.chromeKernels({ refresh: true }));
+    }
     return writeKernelSettings(this.cfg.kernelSettingsFile, clean);
   }
 
@@ -723,6 +750,7 @@ export class AdsPower {
 
   /**
    * Update fields of a profile (profile_id required): name, remark, proxy, cookie, ...
+   * The first remark written to a profile this process just created keeps its "do not share" line.
    * AdsPower bỏ qua group_id ở update-browser (đo 2026-12-04): dùng moveProfile.
    * fingerprint_config is REFUSED. Measured 2026-11-15 (TEST profiles): through the CLI there is no
    * way to update it and keep rule 7 for Chrome 155-157:
@@ -742,7 +770,12 @@ export class AdsPower {
     }
     // Any write means the profile is no longer provably empty: it leaves the fresh registry first.
     this.#fresh.delete(profileId);
-    return this.call('update-browser', { ...fields, profile_id: profileId }, { account });
+    // The first remark written after the create keeps the warning line; later edits are the person's own.
+    const line = typeof fields.remark === 'string' ? this.#hostOnly.get(profileId) : undefined;
+    const sent = line ? { ...fields, remark: withHostOnlyLine(fields.remark, line) } : fields;
+    const res = await this.call('update-browser', { ...sent, profile_id: profileId }, { account });
+    if (line) this.#hostOnly.delete(profileId);
+    return res;
   }
 
   /**

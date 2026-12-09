@@ -17,6 +17,7 @@ import { bookError, createProxyBookUi } from './proxy-book-ui.js';
 import { errorReply } from './error-reply.js';
 import { HttpError, JobManager } from './jobs.js';
 import { publicProfile } from './monitor.js';
+import { createProxyHealth, RETEST_AFTER_MS } from './proxy-health.js';
 
 const PASS = 'zzPASS-batch-77';
 const saved = (id, country = 'VN', extra = {}) => ({ proxy_id: String(id), type: 'http', host: `p${id}.example`, port: `80${id}`, user: `u${id}`, password: `${PASS}-${id}`, remark: '', profile_count: '0', proxy_tags: [], country, ...extra });
@@ -67,7 +68,7 @@ class FakeAds extends AdsPower {
 }
 
 /** Proxies 1-3: where profiles a, b, c are. 4 (VN), 5 (US), 6 (VN) free; 9 the free test proxy. */
-function world({ proxies, profiles, tags = { 5: ['us'], 6: ['mobile'] }, fail, reachOf = async () => ({ ok: true, ms: 1 }), accounts = [], measure, planMs, parse } = {}) {
+function world({ proxies, profiles, tags = { 5: ['us'], 6: ['mobile'] }, fail, reachOf = async () => ({ ok: true, ms: 1 }), accounts = [], measure, planMs, parse, health } = {}) {
   const list = proxies ?? [saved(1), saved(2), saved(3), saved(4), saved(5, 'US'), saved(6), saved(9)];
   const owners = profiles ?? ['a', 'b', 'c'].map((id, i) => ({ profile_id: id, profile_no: String(i + 1), name: `${id}@x.com`, ip_country: 'vn', user_proxy_config: configOf(list[i]) }));
   const ads = new FakeAds({ proxies: list, profiles: owners, tags, fail });
@@ -88,7 +89,7 @@ function world({ proxies, profiles, tags = { 5: ['us'], 6: ['mobile'] }, fail, r
     setProxy: (email, id) => { accounts.find((a) => a.email === email).proxyId = id; },
     settings: {},
   };
-  const ui = createProxyBookUi({ ads, jobs, monitor, store, on: true, reachOf, planMs, ...(parse ? { parse } : {}), rereadMs: [], measure: measure ?? (async () => {}) });
+  const ui = createProxyBookUi({ ads, jobs, monitor, store, on: true, reachOf, planMs, ...(health ? { health } : {}), ...(parse ? { parse } : {}), rereadMs: [], measure: measure ?? (async () => {}) });
   return { ads, jobs, monitor, store, ui, hub, state, accounts };
 }
 
@@ -366,7 +367,6 @@ function creating({ proxies, accounts = [], fail } = {}) {
     w.ads.releaseProxies([body.proxyid]);
     return { profile_id: `n${made.length}`, profile_no: String(made.length), chrome_version: '155' };
   };
-  w.ads.setNewProfileAppearance = async () => ({}); // its createProfile is faked, so there is no new profile or data folder to write (appearance.test.js)
   w.ads.probeUnmeasuredProxies = async ({ proxyIds }) => {
     const file = w.ads.cfg.proxyCountryFile;
     const data = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -375,6 +375,8 @@ function creating({ proxies, accounts = [], fail } = {}) {
     return { results: proxyIds.map(() => ({ status: 'measured', country: 'VN' })), kept: [] };
   };
   w.ads.listProbeOrphans = async () => [];
+  // this fake makes the profile itself (the real class would remember it as new): the light-appearance step has nothing to write
+  w.ads.setNewProfileAppearance = async () => ({ file: 'Preferences', color_scheme: 1, color_scheme2: 1 });
   const actions = createActions({ ads: w.ads, jobs: w.jobs, monitor: { ...w.monitor, profiles: [], groups: [], emailFor: () => '' }, state: { gate: {}, jobs: [] }, persist: () => {}, store: { ...w.store, link: () => {}, setStartTabs: () => {}, add: (list) => { const added = list.filter((e) => !accounts.some((a) => a.email === e)).map((email) => ({ email, profileId: null, proxyId: null })); accounts.push(...added); return { added, existing: [], invalid: [] }; } }, needsMeasured: false, limitFile: path.join(w.ads.dir, 'plan.json'), proxyBook: true,
     reachOf: async () => ({ ok: true, ms: 1 }), listMailboxes: async () => null, makeMailboxes: async () => assert.fail('no mailbox'),
     runGate: async () => ({ ok: true, passed: 1, total: 1, fails: [], reported: [], identity: null, score: null }) });
@@ -968,4 +970,27 @@ test('change-many: an answer that cannot be read breaks its own lot only', async
   assert.equal(calls, 2);
   assert.deepEqual(job.items.map((it) => it.status), [...Array(50).fill('unknown'), ...Array(10).fill('done')]);
   assert.deepEqual(job.result, { failed: 0, unknown: 50 }, 'the rows of the broken lot are counted');
+});
+
+test('change-many: free proxies left out only by an OLD failure are tested when used, not reported as "Hết proxy trống"; a young failure still keeps one out', async () => {
+  const lost = (id, at) => ({ id: String(id), host: `p${id}.example`, port: `80${id}`, kind: 'lost', at });
+  const mk = (ageMs, reachOf) => {
+    const clock = Date.now();
+    const health = createProxyHealth({ reach: reachOf, gapMs: 0, now: () => clock });
+    health.load([4, 5, 6].map((id) => lost(id, clock - ageMs))); // every free proxy of the world failed `ageMs` ago
+    return world({ health, reachOf });
+  };
+  const tested = [];
+  const reachOf = async (p) => { tested.push(p.host); return { ok: true, ms: 1 }; };
+  const old = mk(RETEST_AFTER_MS + 60_000, reachOf);
+  const r = await old.ui.changeMany({ profileIds: ['a'] });
+  const job = await done(old.jobs, r.job.id);
+  assert.equal(job.status, 'done', JSON.stringify(rowsOf(job)));
+  assert.ok(tested.length > 0, 'the old failure was tested again, for real');
+  assert.match(['p4.example', 'p6.example'].join(), new RegExp(old.ads.hostOf('a')), 'and the row moved to one of the free proxies');
+  // a young failure is still believed: nothing is tested and the batch says what is missing
+  tested.length = 0;
+  const young = mk(30_000, reachOf);
+  await assert.rejects(young.ui.changeMany({ profileIds: ['a'] }), (e) => e instanceof HttpError && /Thiếu/.test(e.message));
+  assert.deepEqual(tested, []);
 });

@@ -90,9 +90,15 @@ function proof({ ctx, key, value, rating }) {
     'webgpu_switch=0 bi-cong-loai': mac ? ['luat', "'0': WebGPU disabled", 'webgpuAdapter === true'] : ['luat', '`webgpu_switch` 0', 'trả `null`'],
     'webgpu_switch=2 rui-ro': ['do', '`webgpu_switch` 2', 'máy thật'],
     'canvas=1 rui-ro': ['do', 'Nhiễu canvas phát hiện được'],
-    'canvas=0 bi-cong-loai': ['luat', 'tắt nhiễu thì mọi profile cùng hash máy thật', "'canvas_id'"],
-    'webgl_image=1 hop-ly': ['do', '`webgl_image` `1`', 'đạt 6/6'],
-    'webgl_image=0 bi-cong-loai': ['luat', 'tắt nhiễu thì mọi profile cùng hash máy thật', "'webgl_image_id'"],
+    // rounds 20-24: clean (canvas off) measured on a Mac; middle (webgl_image + client_rects off) passes the gate; Windows has no rules for either
+    'canvas=0 hop-ly': ['do', 'Chrome 158 thật ở cả ba hash', 'lô ≤ 10'],
+    'canvas=0 bi-cong-loai': ['luat', 'cleanNoise: false'],
+    'webgl_image=1 rui-ro': ['do', 'Phép WebGL lộ mạnh', 'biến mất ở M'],
+    'webgl_image=0 hop-ly': ['do', 'Chrome 158 thật ở cả ba hash'],
+    'webgl_image=0 rui-ro': ['do', 'PNG của canvas WebGL', 'bị nhiễu canvas đổi 1 đơn vị'],
+    'webgl_image=0 bi-cong-loai': ['luat', 'middleNoise: false'],
+    'client_rects=0 hop-ly': ['do', 'Nhiễu khung chữ không hiện ra ở phép thử nào'],
+    'client_rects=0 bi-cong-loai': ['luat', 'middleNoise: false'],
     'audio=1 hop-ly': mac ? ['do', '`audio` `1`', '`dedupAudio` đạt 6/6'] : ['do', "`audio: '1'`", 'có khác, **chép được**'],
     'audio=0 bi-cong-loai': ['luat', "**không có** `audio: '1'`", 'không có `audio_id`', 'cùng hash audio'],
     'media_devices=0 rui-ro': ['luat', "MediaDevicesMask      '0': neither", "The computer's own"],
@@ -226,7 +232,35 @@ test('ratings the owner asked to see as measured', () => {
   assert.equal(of(MAC, 'canvas', '1').basis, 'do');
   for (const [key, value] of [['speech_switch', '0'], ['webgpu_switch', '1']]) assert.equal(of(WIN, key, value).rating, 'chua-do', `windows ${key}=${value}`);
   assert.equal(of(WIN, 'canvas', '1').rating, 'chua-do'); // round 7 was measured on a Mac
-  for (const [key, value] of [['canvas', '0'], ['webgl_image', '0'], ['audio', '0'], ['speech_switch', '1'], ['webgpu_switch', '0']]) {
+  // Noise modes (rounds 20-24): on the measured Mac, clean = canvas off (risk, measured), clean = the new default on macOS, middle passes, batch = leak.
+  assert.deepEqual([of(MAC, 'canvas', '0').rating, of(MAC, 'canvas', '0').basis], ['hop-ly', 'do']);
+  assert.match(of(MAC, 'canvas', '0').reason, /Chrome thật.*dưới 10 tài khoản/);
+  assert.deepEqual([of(MAC, 'webgl_image', '0').rating, of(MAC, 'client_rects', '0').rating], ['hop-ly', 'hop-ly']);
+  // canvas on beside webgl_image off (the "middle" combination): a known light leak -> rui-ro, by what was measured only
+  const MIDDLE = { ...MAC, noise: { canvas: '1', webgl_image: '0', client_rects: '0' } };
+  assert.deepEqual([of(MIDDLE, 'canvas', '1').rating, of(MIDDLE, 'webgl_image', '0').rating, of(MIDDLE, 'webgl_image', '0').basis], ['rui-ro', 'rui-ro', 'do']);
+  assert.match(of(MIDDLE, 'webgl_image', '0').reason, /còn chỗ lộ nhẹ/);
+  assert.match(of(MAC, 'webgl_image', '0').reason, /như Chrome thật/);
+  assert.equal(of(MIDDLE, 'client_rects', '0').rating, 'hop-ly');
+  for (const ctx of [MAC, MIDDLE]) for (const key of ['canvas', 'webgl_image', 'client_rects']) for (const o of EDITABLE[key].options({ country: 'VN', ...ctx })) assert.doesNotMatch(o.reason, /không khớp/);
+  const BATCH = { ...MAC, noise: { canvas: '1', webgl_image: '1', client_rects: '1' } };
+  assert.deepEqual([of(BATCH, 'webgl_image', '1').rating, of(BATCH, 'webgl_image', '1').basis], ['rui-ro', 'do']);
+  assert.match(of(BATCH, 'webgl_image', '1').reason, /lộ WebGL/);
+  assert.equal(of(MAC, 'webgl_image', '1').rating, 'chua-do', 'webgl_image on alone is no measured combination');
+  assert.equal(of(MAC, 'client_rects', '1').rating, 'chua-do');
+  // per-field: both values offered, never locked; an unmeasured combination (webgl_image on with the others off) is chua-do
+  for (const key of ['canvas', 'webgl_image', 'client_rects']) {
+    assert.deepEqual(EDITABLE[key].options({ country: 'VN', ...MAC }).map((o) => o.value).sort(), ['0', '1'], key);
+    for (const o of EDITABLE[key].options({ country: 'VN', ...MAC })) assert.notEqual(o.rating, 'bi-cong-loai', `${key}=${o.value}`);
+  }
+  assert.equal(of({ ...MAC, noise: { canvas: '0', webgl_image: '1', client_rects: '0' } }, 'canvas', '0').rating, 'chua-do');
+  assert.equal(of({ ...MAC, noise: { canvas: '1', webgl_image: '1', client_rects: '1' } }, 'canvas', '1').rating, 'rui-ro', 'batch is a measured combination');
+  // another Mac chip: nothing claimed; Windows: the host rules refuse every noise off except audio's own rule
+  assert.equal(of({ os: 'mac', hostChip: 'Apple M3' }, 'webgl_image', '0').rating, 'chua-do');
+  for (const [key, value] of [['canvas', '0'], ['webgl_image', '0'], ['client_rects', '0']]) assert.equal(of(WIN, key, value).rating, 'bi-cong-loai', `windows ${key}=${value}`);
+  assert.deepEqual([EDITABLE.webgl_image.default(MAC), EDITABLE.client_rects.default(MAC), EDITABLE.canvas.default(MAC)], ['0', '0', '0']);
+  assert.deepEqual([EDITABLE.webgl_image.default(WIN), EDITABLE.client_rects.default(WIN), EDITABLE.canvas.default(WIN)], ['1', '1', '1']);
+  for (const [key, value] of [['audio', '0'], ['speech_switch', '1'], ['webgpu_switch', '0']]) {
     assert.equal(of(MAC, key, value).rating, 'bi-cong-loai', `${key}=${value}`);
   }
   assert.equal(of(MAC, 'hardware_preset', 'mac_m3_8c').rating, 'bi-cong-loai');
@@ -239,7 +273,7 @@ test('ratings the owner asked to see as measured', () => {
 test('save keeps only what differs, merges language lists per country, and resets', async () => {
   const ads = new FakeAds();
   assert.deepEqual(ads.getNewProfileSettings().overrides, {});
-  await ads.setNewProfileSettings({ webrtc: 'proxy', canvas: '1', screens: [...STUDIO_SCREENS, ...LAPTOP_SCREENS] }, { os: 'mac' });
+  await ads.setNewProfileSettings({ webrtc: 'proxy', canvas: '0', screens: [...STUDIO_SCREENS, ...LAPTOP_SCREENS] }, { os: 'mac' });
   assert.deepEqual(ads.getNewProfileSettings().overrides, { webrtc: 'proxy' });
   await ads.setNewProfileSettings({ language_lists: { VN: ['vi-VN,vi'] } }, { os: 'mac' });
   await ads.setNewProfileSettings({ language_lists: { US: ['en-US,en'], GB: ['en-US,en,en-GB'] } }, { os: 'mac' });
@@ -258,7 +292,7 @@ const refusals = {
     .map((key) => ({ [key]: 'x' })),
   SETTING_VALUE: [{ webrtc: 'sideways' }, { webrtc: ['forward'] }, { screens: [] }, { screens: ['800x600'] }, { screens: ['1512x982', '1512x982'] },
     { hardware_preset: 'mac_m4_max_16c' }, { language_lists: { XX: ['en'] } }, { language_lists: { VN: [] } }, { language_lists: { VN: ['fr-FR'] } }],
-  SETTING_REJECTED: [{ speech_switch: '1' }, { webgpu_switch: '0' }, { canvas: '0' }, { webgl_image: '0' }, { audio: '0' }, { hardware_preset: ['mac_m3_8c'] }],
+  SETTING_REJECTED: [{ speech_switch: '1' }, { webgpu_switch: '0' }, { audio: '0' }, { hardware_preset: ['mac_m3_8c'] }],
 };
 for (const [code, patches] of Object.entries(refusals)) {
   test(`save refuses with ${code} and writes nothing`, async () => {
@@ -269,6 +303,16 @@ for (const [code, patches] of Object.entries(refusals)) {
     assert.equal(fs.readFileSync(ads.cfg.newProfileSettingsFile, 'utf8'), before);
   });
 }
+
+test('save: canvas off is allowed on macOS (clean, measured) and refused on Windows, like webgl_image off (middle)', async () => {
+  const ads = new FakeAds();
+  await ads.setNewProfileSettings({ canvas: '0' }, { os: 'mac' }); // the macOS default: nothing to keep
+  assert.equal(ads.getNewProfileSettings().overrides.canvas, undefined);
+  await ads.setNewProfileSettings({ canvas: '1' }, { os: 'mac' });
+  assert.equal(ads.getNewProfileSettings().overrides.canvas, '1');
+  const win = new FakeAds({ hostChip: null });
+  for (const patch of [{ canvas: '0' }, { webgl_image: '0' }, { client_rects: '0' }]) await rejected(win.setNewProfileSettings(patch, { os: 'windows' }), 'SETTING_REJECTED');
+});
 
 test('windows: a screen choice alone takes out the machines that have none of the sizes', async () => {
   const ads = new FakeAds({ hostChip: null });
@@ -395,7 +439,8 @@ test('a failed write leaves the old file, no temporary file and no lock', async 
 
 // ---- createProfile ------------------------------------------------------------------------------
 
-const CHOICE = { webrtc: 'proxy', client_rects: '0', media_devices: '0', mac_address_config: '0', device_name_switch: '0', location: 'block', do_not_track: 'true', webgpu_switch: '2', screens: ['1512x982'], language_lists: { VN: ['vi-VN,vi'] } };
+const CHOICE = { webrtc: 'proxy', client_rects: '1', // '0' is the default of macOS (middle)
+   media_devices: '0', mac_address_config: '0', device_name_switch: '0', location: 'block', do_not_track: 'true', webgpu_switch: '2', screens: ['1512x982'], language_lists: { VN: ['vi-VN,vi'] } };
 
 test('createProfile sends the saved choices; the caller still wins; settings: null ignores them', async () => {
   const ads = new FakeAds();
@@ -540,7 +585,7 @@ test('forecast of the defaults on the measured machine: 47 of 50, labelled, auto
   assert.equal(state(f, 'osVersion'), 'pass');
   assert.equal(state(f, 'realChrome'), 'fail');
   assert.equal(state(f, 'automation'), 'unmeasured');
-  assert.deepEqual(f.risks.map((r) => r.key), ['canvas']);
+  assert.deepEqual(f.risks.map((r) => r.key), [], 'the default (noise off) carries no risk: fewer than 10 accounts per platform');
   for (const g of f.groups) assert.equal(Boolean(g.source), g.state !== 'unmeasured', g.key);
 });
 
@@ -556,7 +601,7 @@ test('forecast claims nothing elsewhere', () => {
 
 test('forecast: a rejected value on an unmeasured machine fails its group, with its source, and gives no score', () => {
   for (const args of [WIN, { os: 'mac', hostChip: 'Apple M3' }]) {
-    const f = forecast({ ...args, settings: { speech_switch: '1', canvas: '0' } });
+    const f = forecast({ ...args, settings: { speech_switch: '1', audio: '0' } });
     assert.deepEqual([f.score, f.coveredWeight], [null, 0]);
     for (const key of ['voices', 'dedup']) {
       assert.equal(state(f, key), 'fail');

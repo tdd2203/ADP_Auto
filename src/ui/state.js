@@ -14,18 +14,18 @@ const MAX_JOBS = 100;
 export function loadState(file = FILE) {
   try {
     const s = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return { login: s.login ?? {}, emails: s.emails ?? {}, fidelity: s.fidelity ?? {}, gate: s.gate ?? {}, opens: s.opens ?? {}, scores: Array.isArray(s.scores) ? s.scores : [], prefs: s.prefs ?? {}, jobs: Array.isArray(s.jobs) ? s.jobs : [] };
+    return { login: s.login ?? {}, emails: s.emails ?? {}, fidelity: s.fidelity ?? {}, gate: s.gate ?? {}, opens: s.opens ?? {}, scores: Array.isArray(s.scores) ? s.scores : [], prefs: s.prefs ?? {}, profileOs: s.profileOs ?? {}, jobs: Array.isArray(s.jobs) ? s.jobs : [] };
   } catch (err) {
     // Holds the gate's locks: a file that exists but cannot be read must not become "no locks".
     if (err.code !== 'ENOENT') throw new Error(`Không đọc được ${file} (${err.message}): sửa hoặc khôi phục file này rồi chạy lại dashboard.`);
-    return { login: {}, emails: {}, fidelity: {}, gate: {}, opens: {}, scores: [], prefs: {}, jobs: [] };
+    return { login: {}, emails: {}, fidelity: {}, gate: {}, opens: {}, scores: [], prefs: {}, profileOs: {}, jobs: [] };
   }
 }
 
 function writeNow(state, file) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
-  const data = { login: state.login, emails: state.emails, fidelity: state.fidelity, gate: state.gate, opens: state.opens ?? {}, scores: state.scores ?? [], prefs: state.prefs ?? {}, jobs: state.jobs.slice(-MAX_JOBS) };
+  const data = { login: state.login, emails: state.emails, fidelity: state.fidelity, gate: state.gate, opens: state.opens ?? {}, scores: state.scores ?? [], prefs: state.prefs ?? {}, profileOs: state.profileOs ?? {}, jobs: state.jobs.slice(-MAX_JOBS) };
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
   fs.renameSync(tmp, file);
 }

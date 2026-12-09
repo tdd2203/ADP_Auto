@@ -17,7 +17,7 @@ import { createProxyBookUi } from '../src/ui/proxy-book-ui.js';
 import { JobManager } from '../src/ui/jobs.js';
 import { createRemarkEditor } from '../src/ui/remark.js';
 
-const PUB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'ui', 'public');
+const PUB = process.env.UI_PUBLIC ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'ui', 'public');
 const CHROME = [process.env.CHROME_BIN, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', '/usr/bin/google-chrome'].find((p) => p && fs.existsSync(p));
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -228,7 +228,7 @@ try {
   assert.equal(await ev(`document.querySelector('#q2-go').disabled + '|' + document.querySelector('#q2-go').title`), 'true|Không có email cần tạo');
   await type(Array.from({ length: 51 }, (_, i) => `n${i}@example.com`).join('\n'));
   assert.equal(await ev(`document.querySelector('#q2-go').title`), 'Tối đa 50 email');
-  assert.equal(await ev(`DLG().scrollHeight - DLG().clientHeight + '|' + (document.querySelector('#dlg .q2-body').scrollHeight > document.querySelector('#dlg .q2-body').clientHeight) + '|' + (document.querySelector('#q2-pk').scrollHeight > document.querySelector('#q2-pk').clientHeight)`), '0|true|false', 'many emails (round 2): the dialog does not scroll, the body is the one region that does, no list of its own');
+  assert.equal(await ev(`DLG().scrollHeight - DLG().clientHeight + '|' + (document.querySelector('#dlg .q2-body').scrollHeight > document.querySelector('#dlg .q2-body').clientHeight) + '|' + (document.querySelector('#q2-pk').scrollHeight > document.querySelector('#q2-pk').clientHeight)`), '0|false|true', 'many emails (v26 F, owner: the "Đã chọn" list is what scrolls, nothing is pushed under the footer): the dialog does not scroll, the body fits, the list scrolls inside');
   await type('x@example.com');
   await ev(`document.querySelector('[data-q2-drop="paste:0"]').click()`);
   assert.equal(await ev(`document.querySelector('#q2-emails').value + '|' + document.querySelector('#q2-pk-n').textContent`), '|0', 'a line dropped leaves the box too');
@@ -247,8 +247,8 @@ try {
   // Every line shows host:port, then the exit IP as it is with the country's flag after it; without an IP only the flag.
   const WAY = (n) => `[...document.querySelectorAll('.q2-prow')][${n}].querySelector('.q2-way')`;
   assert.equal(await ev(`document.querySelector('.q2-prow .q2-phost').textContent + '|' + ${WAY(0)}.textContent`), '203.0.113.10:8080|\u{1F1FB}\u{1F1F3}198.51.100.1');
-  assert.equal(await ev(`${WAY(2)}.textContent + '|' + ${WAY(2)}.querySelector('.cc-flag').getAttribute('aria-label') + '|' + ${WAY(2)}.querySelector('.cc-flag').title`), '\u{1F1FB}\u{1F1F3}VN|Việt Nam|Việt Nam'); // round 2: the country code stands beside the flag until the exit IP is known
-  assert.equal(await ev(`${WAY(13)}.textContent + '|' + ${WAY(13)}.querySelector('.cc-flag').getAttribute('aria-label')`), '\u{1F1FA}\u{1F1F8}US|Hoa Kỳ');
+  assert.equal(await ev(`${WAY(2)}.textContent + '|' + ${WAY(2)}.querySelector('.cc-flag').getAttribute('aria-label') + '|' + ${WAY(2)}.querySelector('.cc-flag').title`), '\u{1F1FB}\u{1F1F3}Chưa đo|Việt Nam|Việt Nam'); // 2026-12-05: no exit IP yet -> "Chưa đo" beside the flag (was the country code)
+  assert.equal(await ev(`${WAY(13)}.textContent + '|' + ${WAY(13)}.querySelector('.cc-flag').getAttribute('aria-label')`), '\u{1F1FA}\u{1F1F8}Chưa đo|Hoa Kỳ');
   // The login user of every proxy: shown, "—" when there is none, a long one cut with … and whole in its title.
   const USER = (n) => `[...document.querySelectorAll('.q2-prow')][${n}].querySelector('.q2-puser')`;
   assert.equal(await ev(`${USER(0)}.textContent + '|' + ${USER(1)}.textContent + '|' + ${USER(2)}.title`), `User px-user-1|User —|${LONG_USER}`);
@@ -263,7 +263,7 @@ try {
   const LAYOUT = `(() => { const box = (s) => document.querySelector(s).getBoundingClientRect(); const sb = document.querySelector('#q2-sb'); const list = document.querySelector('.q2-plist'); const l = list.getBoundingClientRect();
     const d = DLG().getBoundingClientRect(); const f = box('#q2-sf');
     return { body: sb.scrollHeight - sb.clientHeight, dialog: DLG().scrollHeight - DLG().clientHeight, seen: [...list.querySelectorAll('.q2-prow')].filter((r) => { const b = r.getBoundingClientRect(); return b.top >= l.top - 1 && b.bottom <= Math.min(l.bottom, f.top) + 1; }).length,
-      h: +(d.height / innerHeight * 100).toFixed(1), w: +(d.width / innerWidth * 100).toFixed(1), foot: [Math.round(f.top), Math.round(f.bottom)], inside: f.bottom <= innerHeight + 1, listX: list.scrollWidth - list.clientWidth, row: Math.round(list.querySelector('.q2-prow').getBoundingClientRect().height),
+      h: +(document.querySelector('dialog').matches(':modal') ? d.height / innerHeight * 100 : 0).toFixed(1), w: +(d.width / innerWidth * 100).toFixed(1), foot: [Math.round(f.top), Math.round(f.bottom)], inside: f.bottom <= innerHeight + 1, listX: list.scrollWidth - list.clientWidth, row: Math.round(list.querySelector('.q2-prow').getBoundingClientRect().height),
       det: document.querySelector('.q2-det') ? [document.querySelector('.q2-det').scrollHeight - document.querySelector('.q2-det').clientHeight, getComputedStyle(document.querySelector('.q2-det')).overflowY, box('.q2-det').bottom <= f.top + 6 * (parseFloat(getComputedStyle(document.documentElement).zoom) || 1)] : null }; })()`;
   for (const [w, h] of [[1440, 900], [2560, 1300], [3840, 2000]]) {
     await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
@@ -289,7 +289,7 @@ try {
     assert.deepEqual(open.foot, closed.foot, `${w}: the footer does not move`);
     assert.equal(open.det[1], 'auto');
     assert.equal(open.det[2], true, `${w}: the detail stays above the footer`);
-    if (w === 1440) assert.ok(open.h <= 85 && closed.seen >= 12 && open.seen >= 12, `1440: ${open.h} % high, ${closed.seen} entries`);
+    if (w === 1440) assert.ok(open.h <= 85 && closed.seen >= 11 && open.seen >= 11, `1440 (v26 B: the head has two rows, 44 px, so 11 entries instead of 12): ${open.h} % high, ${closed.seen} entries`);
     if (w === 2560) assert.ok(open.w >= 48, `2560: ${open.w} % wide`); // round 2: no page zoom, so the 1280 px Settings is half of 2560 (was >= 65 with the zoom)
     // a long list keeps its own scroll through a redraw
     await ev(`document.querySelector('.q2-plist').scrollTop = 40; renderSettings()`);
@@ -309,9 +309,9 @@ try {
   await until(`document.querySelectorAll('.q2-prow').length === 17`, 'new proxy listed');
   assert.equal(await ev(`document.querySelector('#q2-paste').value`), '');
   assert.equal(await ev(`!!document.querySelector('.q2-rl .spin')`), true, 'a spinner while the country is on its way');
-  assert.doesNotMatch(await ev(`DLG().innerText`), /(^|[^\p{L}])(dò|đo|đang đọc)($|[^\p{L}])/iu);
+  assert.doesNotMatch(await ev(`DLG().innerText`), /(^|[^\p{L}])(dò|(?<!chưa )đo|đang đọc)($|[^\p{L}])/iu);
   await until(`/SOCKS5 · VN/.test(document.querySelector('.q2-res').innerText)`, 'the line ends as SOCKS5 · VN');
-  assert.match(await ev(`document.querySelector('.q2-res').innerText`), /Dòng 1: SOCKS5 · VN[\s\S]*Dòng 2: không thêm được/);
+  assert.match(await ev(`document.querySelector('.q2-res').innerText`), /Dòng 1:[\s\S]*SOCKS5 · VN[\s\S]*Dòng 2: không thêm được/);
   const leak = await ev(`[document.documentElement.outerHTML, JSON.stringify({ PXB, SET, Q: Q && { ...Q, mb: [...Q.mb] } }), location.href, String(history.state), localStorage.length ? JSON.stringify(localStorage) : ''].join('\\n').includes('${FAKE_PASSWORD}')`);
   assert.equal(leak, false, 'no password in DOM, state, URL, history or storage');
   assert.ok(calls.some((c) => c[0] === 'addProxies' && c[1].includes(FAKE_PASSWORD)), 'the server got it');
@@ -324,7 +324,7 @@ try {
   assert.equal(await ev(at), before, 'opening a row moves nothing in the list');
   assert.match(await ev(`document.querySelector('.q2-det').innerText`), /203\.0\.113\.14:8080[\s\S]*User[\s\S]*px-user-5[\s\S]*Profile đang dùng/);
   assert.doesNotMatch(await ev(`document.querySelector('.q2-det').innerText`), /IP ra|Nước/, 'no IP label, no separate country fact');
-  assert.equal(await ev(`document.querySelector('.q2-det .q2-exit').textContent + '|' + document.querySelector('.q2-det .q2-exit .cc-flag').title`), '\u{1F1FB}\u{1F1F3}VN|Việt Nam');
+  assert.equal(await ev(`document.querySelector('.q2-det .q2-exit').textContent + '|' + document.querySelector('.q2-det .q2-exit .cc-flag').title`), '\u{1F1FB}\u{1F1F3}Chưa đo|Việt Nam');
   assert.equal(await ev(`!!document.querySelector('[data-q2-untag="5"][data-q2-t="app-tag"]') + '|' + document.querySelector('.q2-dtags .px-tag.app').title`), 'false|Tag của AdsPower: chỉ đọc');
   await ev(`(() => { const i = document.querySelector('#q2-dname'); i.focus(); i.value = 'Nhà 5'; i.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   await until(`PXB.proxies.find((x) => x.proxyId === '5').name === 'Nhà 5'`, 'rename');
@@ -506,7 +506,8 @@ try {
   await realClick('#rows [data-rmk="p1"]');
   await retype('Khách B\n203.0.113.5:9999:***');
   await enter();
-  await until(`document.querySelector('#rows .rmk-msg')?.textContent === 'Giữ nguyên hoặc xóa dòng ***'`, 'altered hidden line refused');
+  // Enter saves at once (owner 2026-12-05): the server's refusal puts the old note back and says so in one toast.
+  await until(`document.querySelector('#toasts .toast.bad')?.textContent.includes('Chưa lưu ghi chú') && document.querySelector('#rows [data-rmk="p1"]').textContent.includes('Khách B') && !document.querySelector('#rows [data-rmk="p1"]').textContent.includes('9999')`, 'altered hidden line refused');
   assert.equal(remarkWrites.length, 1);
   await key('Escape');
   // In the details dialog: Esc closes the editor only.

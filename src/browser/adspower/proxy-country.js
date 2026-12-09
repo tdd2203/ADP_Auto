@@ -33,6 +33,9 @@ export class ProxyCountryError extends Error {
   }
 }
 
+/** A name proxy-probe.js gives a probe. */
+export const isProbeName = (name) => /^PROBE-p[^-]+-[0-9a-f]{6}$/.test(String(name ?? ''));
+
 export const countryCode = (v) => (/^[a-z]{2}$/i.test(String(v ?? '').trim()) ? String(v).trim().toUpperCase() : null);
 
 /** Host, port and user: two users of one gateway can leave from different countries. */
@@ -116,7 +119,7 @@ function resolve(proxy, profiles, cached, { now, maxAgeMs, moved }) {
   if (here && cached?.endpoint === digest(here) && countryCode(cached.country) && age <= maxAgeMs) {
     return { country: countryCode(cached.country), source: 'open', measuredAt: cached.measuredAt };
   }
-  const seen = here ? profiles.filter((p) => ofProfile(p) === here && !leftOver(moved, p)).map((p) => countryCode(p.ip_country)).filter(Boolean) : [];
+  const seen = here ? profiles.filter((p) => ofProfile(p) === here && !isProbeName(p.name) && !leftOver(moved, p)).map((p) => countryCode(p.ip_country)).filter(Boolean) : [];
   const countries = [...new Set(seen)].sort();
   if (countries.length === 1) return { country: countries[0], source: 'profiles', measuredAt: null, profiles: seen.length };
   if (countries.length > 1) {
@@ -159,12 +162,12 @@ export async function proxyCountry(ads, proxyId, options = {}) {
 /**
  * Measure by opening a profile that has NO ip_country yet (hidden, AdsPower's proxy detection on), then close it.
  * The result is remembered for the saved proxy the profile uses, if it uses one (proxyId: which one, when several
- * saved proxies share the endpoint).
+ * saved proxies share the endpoint). `saved`: the get-proxy-list items the caller already holds (no second read).
  * The open loads AdsPower's start page, so the profile no longer counts as freshly created (rule 1:
  * deleteFreshProfiles refuses it). Creates and deletes nothing (probing an unused proxy: proxy-probe.js).
  * @returns {Promise<{country:string, source:'open', measuredAt:string, proxyId:string|null}>}
  */
-export async function measureProfileCountry(ads, profileId, { account, proxyId: asked, onRead, timeoutMs = 20_000, pollMs = 1000, now = Date.now } = {}) {
+export async function measureProfileCountry(ads, profileId, { account, proxyId: asked, saved, onRead, timeoutMs = 20_000, pollMs = 1000, now = Date.now } = {}) {
   // By id, never the first of the list: a filter that was ignored would hand over another profile.
   const read = async () => (await ads.listProfiles({ profile_id: [profileId] }, { account })).find((p) => String(p.profile_id) === String(profileId)) ?? null;
   const before = await read();
@@ -196,9 +199,50 @@ export async function measureProfileCountry(ads, profileId, { account, proxyId: 
   }
   const measuredAt = new Date(now()).toISOString();
   // Two saved proxies can share one endpoint: the one the caller asked about wins.
-  const same = (await savedProxies(ads, account)).filter((p) => ofProxy(p) === here);
+  const same = (saved ?? await savedProxies(ads, account)).filter((p) => ofProxy(p) === here);
   const proxy = same.find((p) => String(p.proxy_id) === String(asked)) ?? same[0];
   const proxyId = proxy ? String(proxy.proxy_id) : null;
   if (proxyId) remember(ads.cfg.proxyCountryFile, proxyId, { country, measuredAt, endpoint: digest(here) });
   return { country, source: 'open', measuredAt, proxyId };
+}
+
+/**
+ * Keep the country of the saved proxies these profiles are on, before the profiles are deleted (owner 2026-12-09: a
+ * deleted profile's proxy could not be used again). Until then the country of such a proxy may come only from the
+ * ip_country AdsPower recorded on these profiles ('profiles' above); once they are gone it is "unmeasured", and an
+ * unmeasured proxy is never picked. Written as a remembered measurement of that same endpoint, only when it is what
+ * proxyCountries reads now (no own measurement of this endpoint, every listed profile on it agrees, none left over
+ * from a move), it is one of these profiles' own ip_country, and their last open (AdsPower fills ip_country on an
+ * open) is within maxAgeMs: measuredAt is that open, so the 30-day limit counts from it. Read-only toward AdsPower.
+ * @param {object[]} gone  raw get-browser-list items about to be deleted
+ * @param {object} [options]
+ * @param {object[]} [options.profiles]  the whole raw profile list as it is now (still holding `gone`); default: read
+ * @param {object[]} [options.saved]  raw get-proxy-list items; default: read
+ * @returns {Promise<string[]>} the proxy ids whose country was written
+ */
+export async function keepProfileCountries(ads, gone, { profiles, saved, account, maxAgeMs = PROXY_COUNTRY_MAX_AGE_MS, now = Date.now() } = {}) {
+  const leaving = (gone ?? []).filter((p) => p && ofProfile(p) && countryCode(p.ip_country) && !isProbeName(p.name));
+  if (!leaving.length) return [];
+  const proxies = saved ?? await savedProxies(ads, account);
+  const asked = proxies.filter((p) => leaving.some((g) => ofProfile(g) === ofProxy(p)));
+  if (!asked.length) return [];
+  const list = profiles ?? await ads.listProfiles({}, { account });
+  const all = [...list, ...leaving.filter((g) => !list.some((p) => String(p.profile_id) === String(g.profile_id)))];
+  const found = await proxyCountries(ads, { proxyIds: asked.map((p) => String(p.proxy_id)), profiles: all, saved: proxies, maxAgeMs, now });
+  const { moved } = readCache(ads.cfg.proxyCountryFile);
+  const kept = [];
+  for (const proxy of asked) {
+    const id = String(proxy.proxy_id);
+    const r = found.get(id);
+    if (r?.source !== 'profiles') continue;
+    const here = ofProxy(proxy);
+    const opens = leaving
+      .filter((g) => ofProfile(g) === here && countryCode(g.ip_country) === r.country && !leftOver(moved, g))
+      .map((g) => Number(g.last_open_time) * 1000)
+      .filter((t) => Number.isFinite(t) && t > 0 && t <= now && now - t <= maxAgeMs);
+    if (!opens.length) continue;
+    remember(ads.cfg.proxyCountryFile, id, { country: r.country, measuredAt: new Date(Math.max(...opens)).toISOString(), endpoint: digest(here), from: 'profile' });
+    kept.push(id);
+  }
+  return kept;
 }

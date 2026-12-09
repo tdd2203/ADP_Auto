@@ -11,6 +11,7 @@ import { shareStatus } from './kernel.js';
 import { zonesForCountry } from './timezones.js';
 import { NOISE_FIELDS } from './noise.js';
 import { REMARK_UNCHECKED } from './gate-mark.js';
+import { thisHostOnlyLine, withHostOnlyLine } from './host-only-remark.js';
 import { DEFAULT_GROUP_ID, FRESH_FORBIDDEN, planNewProfile, createFingerprint, pinUserAgentBuild, newProfileLanguageFields } from './new-profile-plan.js';
 import { validateOverrides, applySettings, settingsPool, chosenLanguageLists, effectiveDraw, NARROWED } from './new-profile-settings.js';
 import { EDITABLE, layoutFor } from './setting-options.js';
@@ -35,7 +36,7 @@ const NAMES = Object.freeze({
   dpr: 'Tỉ lệ điểm ảnh', launch_args: 'Tham số khởi chạy', timezone: 'Múi giờ', proxy: 'Proxy', group_id: 'Nhóm',
 });
 
-const G = { browser: 'Trình duyệt', machine: 'Máy', gpu: 'Đồ họa', noise: 'Nhiễu', screen: 'Màn hình', lang: 'Ngôn ngữ và vị trí', net: 'Mạng', device: 'Thiết bị và quyền riêng tư', profile: 'Hồ sơ AdsPower' };
+const G = { browser: 'Trình duyệt', machine: 'Máy', gpu: 'WebGL', noise: 'Nhiễu', screen: 'Màn hình', lang: 'Ngôn ngữ và vị trí', net: 'Mạng', device: 'Thiết bị và quyền riêng tư', profile: 'Hồ sơ AdsPower' };
 
 /**
  * How each payload field is shown, in the order of the list. `state`: for a field with one value, on/off from it
@@ -247,7 +248,7 @@ export function describeNewProfile({ country, os, kernelSettings, preset: named_
     plain('proxy', G.profile, NAMES.proxy, 'Bắt buộc phải chọn proxy', 'on', 'Không có proxy mặc định', 'proxyid, user_proxy_config'),
     plain('group_id', G.profile, NAMES.group_id, DEFAULT_GROUP_ID, 'fixed', 'Mặc định khi không chọn nhóm: chưa phân nhóm', "'0' = Ungrouped"),
     plain('data', G.profile, named('Dữ liệu nạp khi tạo', FRESH_FORBIDDEN.join(', ')), null, 'off', 'Tạo rỗng; ghi dữ liệu sau khi kiểm'),
-    plain('remark', G.profile, 'Ghi chú chờ kiểm', REMARK_UNCHECKED, 'on', 'Gửi kèm khi tạo', 'createProfile'),
+    plain('remark', G.profile, 'Ghi chú chờ kiểm', withHostOnlyLine(REMARK_UNCHECKED, thisHostOnlyLine(hostChip)), 'on', 'Gửi kèm khi tạo', 'createProfile'),
   );
   const changed = new Set(Object.keys(overrides ?? {})
     .filter((key) => !EDITABLE[key].byCountry || chosenLanguageLists(overrides, country))

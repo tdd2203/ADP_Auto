@@ -12,6 +12,7 @@ import { notOpenedYet } from './tool-opens.js';
 import { markedUnchecked } from '../browser/adspower/gate-mark.js';
 import { latestScores } from './scores.js';
 import { EMAIL_RE as EMAIL, savedProxies } from './accounts.js';
+import { createProfileOs } from './profile-os.js';
 
 const OPEN_POLL_MS = 8_000;
 const DOWN_POLL_MS = 5_000;
@@ -49,6 +50,9 @@ export class Monitor {
     this.ads = ads;
     this.hub = hub;
     this.state = state;
+    // The system of each profile (profile-os.js): read from its User-Agent in the background; what changes is published and saved.
+    this.os = createProfileOs({ ads, state, onChange: () => { this.onOsChange?.(); this.publish(); } });
+    this.onOsChange = null; // the server saves the state here
     this.jobs = null; // set by server (circular)
     this.api = { up: null, port: ads.cfg.port, error: null, checkedAt: null };
     this.profiles = [];
@@ -58,6 +62,10 @@ export class Monitor {
     this.groups = [];
     this.openIds = new Set();
     this.profilesAt = null;
+    // The rows of the last live read, kept in the local database (local-db.js): shown after a restart until the first real read
+    // ends. Only the page's snapshot shows them; profiles / raw stay empty, so no action ever works from them.
+    this.fromDisk = null; // { profiles, groups, at }
+    this.onProfilesRead = null;
     this.ticking = null;
     this.again = null;
     // Profiles deleted by a job: id -> when. A list read that started before then may still carry them.
@@ -100,9 +108,12 @@ export class Monitor {
     const busy = this.jobs?.busyMap() ?? {};
     // Made here and opened by nobody but the tool: no time at all (tool-opens.js).
     const asPerson = (p) => (notOpenedYet(this.state, p.id, p.lastOpen, Boolean(busy[p.id])) ? { ...p, lastOpen: null, unopened: true } : p);
+    if (!this.profilesAt && this.fromDisk) {
+      return { api: this.api, profiles: this.fromDisk.profiles, groups: this.fromDisk.groups, openIds: [], busy, profilesAt: this.fromDisk.at, fromDisk: true };
+    }
     return {
       api: this.api,
-      profiles: this.profiles.map(asPerson).map((p) => ({ ...p, email: this.emailFor(p), linked: Boolean(this.store?.byProfile(p.id)), login: this.state.login[p.id] ?? {}, gate: publicGate(this.state.gate?.[p.id], p), score: scores.get(p.id) ?? null })),
+      profiles: this.profiles.map(asPerson).map((p) => ({ ...p, ...(this.os.of(p.id) ? { os: this.os.of(p.id) } : {}), email: this.emailFor(p), linked: Boolean(this.store?.byProfile(p.id)), login: this.state.login[p.id] ?? {}, gate: publicGate(this.state.gate?.[p.id], p), score: scores.get(p.id) ?? null })),
       groups: this.groups,
       openIds: [...this.openIds],
       busy,
@@ -172,6 +183,9 @@ export class Monitor {
         this.profiles = profiles.map(publicProfile).sort((a, b) => Number(b.no) - Number(a.no));
         this.groups = groups.map((g) => ({ id: String(g.group_id), name: String(g.group_name ?? '') }));
         this.profilesAt = Date.now();
+        this.fromDisk = null;
+        this.os.read(this.profiles.map((p) => p.id)); // in the background: the logos appear when it ends
+        try { this.onProfilesRead?.(); } catch { /* the cache is not worth a failed read */ }
       }
       this.setApi(true, null);
     } catch (err) {

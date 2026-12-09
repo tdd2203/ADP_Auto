@@ -15,6 +15,7 @@ import path from 'node:path';
 import { withFileLock } from './kernel-settings.js';
 import { languagesForCountry } from './languages.js';
 import { countryCode, digest, forgetProxies, leftOverProfiles, noteMoved, ofProfile, ofProxy, proxyCountries, savedProxies } from './proxy-country.js';
+import { isProbeName } from './proxy-probe.js';
 import { detectProxyType, localCheck, onceResolver } from './proxy-detect.js';
 import { readTrash, showsProxy, trashedOn, withReadConfig } from './recycle-bin.js';
 import { PROXY_TYPES, parseProxyLines, readHost, readPort } from './proxy-input.js';
@@ -178,17 +179,28 @@ function carriesUse(ads, saved) {
   return carried;
 }
 
-/** How many profiles are on a saved proxy, by whichever record says most. In doubt it is in use. */
-function usedBy(proxy, profiles, carried) {
-  const listed = profilesOn(proxy, profiles).length;
+/**
+ * How many profiles are on a saved proxy, by whichever record says most. In doubt it is in use.
+ * A probe of this tool (running or left behind) is not a user, unless countProbes (the delete). A running one needs no
+ * hold: its proxy's country is written only after its browser is closed, and no pick or change takes one without.
+ */
+function usedBy(proxy, profiles, carried, { countProbes = false } = {}) {
+  const on = profilesOn(proxy, profiles);
+  const probes = countProbes ? [] : on.filter((p) => isProbeName(p.name));
+  const listed = on.length - probes.length;
   const count = proxy.profile_count;
-  const counted = count === undefined || count === null || count === '' ? 0 : Number.isFinite(Number(count)) ? Number(count) : 1;
+  let counted = count === undefined || count === null || count === '' ? 0 : Number.isFinite(Number(count)) ? Number(count) : 1;
   const related = proxy.related_profile_no;
   // AdsPower reports use for other proxies and nothing for this one, and the list names nobody: not "unused".
-  if (!listed && carried && !reportsUse(proxy)) return 1;
-  const named = Array.isArray(related) ? related.length
+  if (!on.length && carried && !reportsUse(proxy)) return 1;
+  let named = Array.isArray(related) ? related.length
     : related && typeof related === 'object' ? Object.keys(related).length
       : String(related ?? '').split(',').filter((s) => s.trim() && s.trim() !== '0').length;
+  // What AdsPower counted of the probes is taken off: only those it names by number (in doubt it is in use).
+  const numbers = new Set((Array.isArray(related) ? related : related && typeof related === 'object' ? Object.values(related) : String(related ?? '').split(',')).map((n) => String(n).trim()));
+  const theirs = probes.filter((p) => numbers.has(String(p.profile_no))).length;
+  counted = Math.max(0, counted - theirs);
+  named = Math.max(0, named - theirs);
   return Math.max(listed, counted, named);
 }
 
@@ -236,7 +248,7 @@ function view(proxy, { profiles, countries, meta, secrets, testIds, carried, mov
     appTags: [...new Set(adsTags(proxy))].filter((t) => !holdsSecret(t, secrets)), // AdsPower's own: read only
     usedBy: usedBy(proxy, profiles, carried),
     test: testIds.includes(proxyId),
-    profiles: on.map((p) => namedProfile(p, secrets)),
+    profiles: on.filter((p) => !isProbeName(p.name)).map((p) => namedProfile(p, secrets)),
     exitIp: exitIpOf(on, movedAway),
   };
 }
@@ -767,7 +779,7 @@ async function removeSaved(ads, ids, account, { allowTest, ignoreTrash }) {
     const binned = proxy ? trash.filter((r) => trashedOn(proxy, r)) : [];
     if (testIds.has(proxyId) && !allowTest) results.set(proxyId, { proxyId, outcome: 'refused', reason: 'TEST_PROXY' });
     else if (!proxy) results.set(proxyId, { proxyId, outcome: 'not-found' });
-    else if (usedBy(proxy, profiles, carried) > 0) results.set(proxyId, { proxyId, outcome: 'in-use', profiles: profilesOn(proxy, profiles).map((p) => namedProfile(p, secrets)) });
+    else if (usedBy(proxy, profiles, carried, { countProbes: true }) > 0) results.set(proxyId, { proxyId, outcome: 'in-use', profiles: profilesOn(proxy, profiles).map((p) => namedProfile(p, secrets)) });
     else if (binned.length) results.set(proxyId, { proxyId, outcome: 'in-use-trash', profiles: binned.map((r) => namedProfile(r, secrets)) });
     else if (ads.proxyHolds.blocked(holdKey(ads, proxy), since)) results.set(proxyId, { proxyId, outcome: 'held' });
     else send.push(proxy);
@@ -915,13 +927,15 @@ export async function pickFreeProxies(ads, n, { tag, test = false, exclude = [],
  * acceptCountryChange: the profile's languages were set for the old one and nothing in its fingerprint is rewritten.
  * @returns {Promise<{changed:boolean, warning?:{from:string|null, to:string}}>}
  */
-export async function changeProfileProxy(ads, profileId, proxyId, { acceptCountryChange = false, account } = {}) {
+// mayShare(profileId, otherProfileIds): the caller's word that the profiles already on the target may share it with this
+// one (the dashboard: emails of one root domain, owner 2026-12-08). Asked only when every user of the target is listed.
+export async function changeProfileProxy(ads, profileId, proxyId, { acceptCountryChange = false, account, mayShare } = {}) {
   const since = ads.proxyHolds.mark();
-  return moveProfile(ads, await readBook(ads, account), since, profileId, proxyId, { acceptCountryChange, account });
+  return moveProfile(ads, await readBook(ads, account), since, profileId, proxyId, { acceptCountryChange, account, mayShare });
 }
 
 /** The guards and the write of changeProfileProxy, on a book read by the caller (`since`: the holds mark taken before that read). */
-async function moveProfile(ads, { saved, profiles, countries }, since, profileId, proxyId, { acceptCountryChange, account, wrapState = false }) {
+async function moveProfile(ads, { saved, profiles, countries }, since, profileId, proxyId, { acceptCountryChange, account, wrapState = false, mayShare }) {
   const profile = profiles.find((p) => String(p.profile_id) === String(profileId));
   if (!profile) throw new ProxyBookError('PROFILE_NOT_FOUND', `Không thấy profile ${profileId}.`, { profileId });
   const target = found(saved, proxyId);
@@ -940,7 +954,11 @@ async function moveProfile(ads, { saved, profiles, countries }, since, profileId
   await assertClosed();
   const inUse = () => new ProxyBookError('PROXY_IN_USE', `Proxy #${proxyId} đang được dùng hoặc đang giữ chỗ cho profile khác.`, { proxyId: String(proxyId) });
   const others = profiles.filter((p) => p !== profile);
-  if (usedBy(target, others, carriesUse(ads, saved)) > 0) throw inUse();
+  const users = usedBy(target, others, carriesUse(ads, saved));
+  const onTarget = profilesOn(target, others).filter((p) => !isProbeName(p.name));
+  const shared = users > 0 && typeof mayShare === 'function' && onTarget.length >= users
+    && mayShare(String(profile.profile_id), onTarget.map((p) => String(p.profile_id))) === true;
+  if (users > 0 && !shared) throw inUse();
   const to = countries.get(String(target.proxy_id))?.country;
   if (!to) throw new ProxyBookError('PROXY_COUNTRY_UNMEASURED', `Chưa đo được nước của proxy #${proxyId}: đo trước rồi đổi.`, { proxyId: String(proxyId) });
   const old = before ? saved.find((p) => ofProxy(p) === before) : null;
@@ -948,7 +966,7 @@ async function moveProfile(ads, { saved, profiles, countries }, since, profileId
   const warning = !from.length || from.some((c) => c !== to) ? { from: from.find((c) => c !== to) ?? null, to } : null;
   if (warning && acceptCountryChange !== true) return { changed: false, warning };
   const key = holdKey(ads, target);
-  if (ads.proxyHolds.blocked(key, since)) throw inUse();
+  if (!shared && ads.proxyHolds.blocked(key, since)) throw inUse();
   ads.proxyHolds.take(key, scopeOf(ads), target.proxy_id);
   try {
     await assertClosed(); // again, right before the write

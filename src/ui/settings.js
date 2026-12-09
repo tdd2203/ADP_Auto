@@ -47,7 +47,12 @@ export async function mailboxes({ fresh = false } = {}) {
   if (!mail) return null;
   if (!fresh && cache.list && Date.now() - cache.at < 60_000) return cache.list;
   const r = await mail.listMailboxes();
-  const arr = r?.mailboxes ?? (Array.isArray(r) ? r : []);
+  // A 200 that is not a list is an error, never an empty list: the copy already stored must stay.
+  const arr = Array.isArray(r?.mailboxes) ? r.mailboxes : Array.isArray(r) ? r : null;
+  if (!arr) {
+    console.error('[ui] hộp thư email: câu trả lời không đúng dạng');
+    throw new HttpError(502, 'Chưa đọc được hộp thư');
+  }
   cache = {
     at: Date.now(),
     list: arr
@@ -63,6 +68,29 @@ export async function mailboxes({ fresh = false } = {}) {
       .filter((m) => EMAIL_RE.test(m.email)),
   };
   return cache.list;
+}
+
+/**
+ * The page that reads one mailbox (owner 2026-12-06 and 2026-12-07: every profile created with an email gets it as a
+ * start page). It is the email system's share link (anyone holding it reads the mail), from POST /export/adspower, which
+ * makes the link once and returns the same one after. Never logged, shown or stored here: the caller puts it in the
+ * profile's AdsPower tabs only. null: no key, or the email system does not know the address.
+ * @param {string} email
+ * @returns {Promise<string|null>}
+ */
+export async function mailReadLink(email, { mail = getMailClient() } = {}) {
+  if (!mail || !EMAIL_RE.test(String(email ?? ''))) return null;
+  const r = await mail._req('POST', '/export/adspower', { emails: [String(email).toLowerCase()], format: 'json', check_proxy: false });
+  const tabs = String(r?.rows?.[0]?.tab ?? '').split(',').map((u) => u.trim());
+  const link = tabs.find((u) => {
+    try {
+      const url = new URL(u);
+      return url.protocol === 'https:' && /\/share$/.test(url.pathname) && Boolean(url.searchParams.get('id'));
+    } catch {
+      return false;
+    }
+  });
+  return link ?? null;
 }
 
 // ---- mail domains -------------------------------------------------------------------------
@@ -98,6 +126,10 @@ export async function mailDomains({ fresh = false } = {}) {
     raw = await mail.domains();
   } catch (err) {
     console.error(`[ui] tên miền email: ${safeText(err.message).slice(0, 200)}`);
+    throw new HttpError(502, 'Chưa đọc được tên miền');
+  }
+  if (!Array.isArray(raw?.domains)) {
+    console.error('[ui] tên miền email: câu trả lời không đúng dạng');
     throw new HttpError(502, 'Chưa đọc được tên miền');
   }
   domainCache = { at: Date.now(), view: domainView(raw) };
@@ -148,6 +180,11 @@ export async function createMailboxes(n, { tag = '', domain = '', subs = null, l
   return { emails, tagIgnored, meta, made };
 }
 
+/** Dashboard language when none is saved (owner 2026-12-08: «để mặc định ngôn ngữ là tiếng anh»). */
+export const DEFAULT_LANG = 'en';
+/** What goes on <html lang> for a saved choice. */
+export const htmlLang = (code) => (code === 'vi' ? 'vi' : code === 'zh' ? 'zh-CN' : 'en');
+
 export function settingsView(store) {
-  return { proxyLimit: store.settings.proxyLimit, mail: { configured: Boolean(process.env.EMAIL_API_KEY), ...mailStatus() } };
+  return { lang: ['vi', 'en', 'zh'].includes(store.settings.lang) ? store.settings.lang : DEFAULT_LANG, proxyLimit: store.settings.proxyLimit, mail: { configured: Boolean(process.env.EMAIL_API_KEY), ...mailStatus() } };
 }

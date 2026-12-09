@@ -3,7 +3,7 @@
 // 203.0.113.x; nothing reaches AdsPower). At 1024, 1440 and 2560, light and dark:
 //   * opening the editor (named, unnamed, group, last row, bulk bar), typing in it and closing it with Esc moves no
 //     column edge and no row by even 1 px, and the frame stays inside the window;
-//   * Enter saves through the route and the row shows it, still 0 px; a refusal stays in the editor; a linked
+//   * Enter, or a click outside, saves through the route and the row shows it, still 0 px; a refusal stays in the editor; a linked
 //     (email) row opens the details instead; the group list: no group first, current one marked, new name offered;
 //   * "Đổi nhóm…" moves the ticked profiles one by one; no page error.
 // Not part of `npm test` (it starts Chrome). Hard limit 85 s.
@@ -17,7 +17,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const arg = (name) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : null; };
-const PUB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'ui', 'public');
+const PUB = process.env.UI_PUBLIC ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'ui', 'public');
 const SHOTS = arg('--shots');
 const CHROME = [process.env.CHROME_BIN, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', '/usr/bin/google-chrome'].find((p) => p && fs.existsSync(p));
@@ -70,11 +70,16 @@ try {
     if (url.pathname === '/api/vault') return json(res, 200, { vault: vault() });
     if (url.pathname === '/api/profiles/name') {
       const b = await body(req); sent.push(['name', b]);
-      if (b.name === 'lỗi') return json(res, 502, { error: 'Chưa lưu được tên' });
+      if (b.name === 'lỗi') { await sleep(400); return json(res, 502, { error: 'Chưa lưu được tên' }); } // slow: the page is looked at while the write is out
       if (b.name === 'TEST-x') return json(res, 400, { error: 'Tên này cho phép xóa thẳng' });
       if (b.name === 'mờ') return json(res, 504, { error: 'Chưa rõ: Làm mới' });
       profiles.find((p) => p.id === b.profileId).name = b.name.trim();
       return json(res, 200, { changed: true, name: b.name.trim() });
+    }
+    if (url.pathname === '/api/profiles/remark') {
+      const b = await body(req); sent.push(['remark', b]);
+      profiles.find((p) => p.id === b.profileId).remark = b.remark;
+      return json(res, 200, { changed: true, remark: b.remark });
     }
     if (url.pathname === '/api/profiles/group') {
       const b = await body(req); sent.push(['group', b]);
@@ -202,18 +207,37 @@ try {
   await click('[data-cell="name:p0"]'); await press('Backspace', 8); await press('Enter', 13);
   await until('document.querySelector(\'[data-cell="name:p0"]\')?.classList.contains("name-blank")', 'name cleared');
   await same(before, 'xóa tên');
-  await click('[data-cell="name:p2"]'); await type('lỗi'); await press('Enter', 13);
-  await until('document.querySelector(".cell-ed .rmk-msg")?.textContent === "Chưa lưu được tên"', 'a failed write says so');
+  // Optimistic (owner 2026-12-05): Enter closes the editor and the cell shows the new text at once; a refused or failed write puts
+  // the old text back and says so in ONE toast. No hint line, no "Đang lưu", nothing disabled.
+  await click('[data-cell="name:p2"]'); await type('lỗi');
+  assert.equal(await ev('document.querySelector(".cell-ed .rmk-hint, .cell-ed .rmk-foot:not(:empty)") === null || getComputedStyle(document.querySelector(".cell-ed .rmk-foot")).display === "none"'), true, 'no hint line under the field');
+  await press('Enter', 13);
+  assert.equal(await ev('!document.querySelector(".cell-ed") && document.querySelector(\'[data-cell="name:p2"]\')?.textContent'), 'lỗi', 'closed at once, the new text is on the row');
+  await until('document.querySelector(\'[data-cell="name:p2"]\')?.textContent === "GPT : Hotmail" && [...document.querySelectorAll(".toast")].some((t) => t.textContent === "Chưa lưu tên")', 'a failed write puts the old text back and says so once');
+  assert.equal(await ev('[...document.querySelectorAll(".toast")].filter((t) => t.textContent === "Chưa lưu tên").length'), 1);
   await same(before, 'lỗi lưu tên');
   await shot('loi-ten-1440-dark');
-  assert.deepEqual(await ev('[document.querySelector(".cell-ed input").value, document.querySelector(\'[data-cell="name:p2"]\').textContent]'), ['GPT : Hotmail', 'GPT : Hotmail'], 'a failed write puts the old value back');
-  await press('Escape', 27);
   await click('[data-cell="name:p2"]'); await type('TEST-x'); await press('Enter', 13);
-  await until('document.querySelector(".cell-ed .rmk-msg")?.textContent === "Tên này cho phép xóa thẳng"', 'a refused input says why');
-  await click('[data-cell="name:p7"]');
-  assert.equal(await ev('document.querySelector(".cell-ed input").value'), 'TEST-x', 'a refused input is kept to be corrected');
-  await press('Escape', 27);
+  await until('document.querySelector(\'[data-cell="name:p2"]\')?.textContent === "GPT : Hotmail" && !document.querySelector(".cell-ed")', 'a refused input is put back');
+  // two edits to one cell in a row: both reach the server in order, the last one stays
+  const before2 = sent.length;
+  await click('[data-cell="name:p7"]'); await type('một'); await press('Enter', 13);
+  await click('[data-cell="name:p7"]'); await type('hai'); await press('Enter', 13);
+  for (let i = 0; i < 60 && sent.length < before2 + 2; i++) await sleep(100);
+  assert.deepEqual(sent.slice(before2).map((x) => x[1].name), ['một', 'hai'], 'in order');
+  assert.equal(await ev('document.querySelector(\'[data-cell="name:p7"]\').textContent'), 'hai');
   assert.equal(await ev('!!document.querySelector(\'#rows [data-cell="name:p4"]\')'), false, 'a linked row has no name editor');
+  // A click anywhere outside saves, as Enter does (owner 2026-12-08); an untouched editor sends nothing.
+  await click('[data-cell="name:p8"]'); await type('Tên ngoài'); await click('#page-title');
+  await until('!document.querySelector(".cell-ed") && document.querySelector(\'[data-cell="name:p8"]\')?.textContent === "Tên ngoài"', 'name saved by a click outside');
+  assert.deepEqual(sent.at(-1), ['name', { profileId: 'p8', name: 'Tên ngoài', base: 'chi@example.com' }]);
+  await click('[data-rmk="p9"]'); await type('ghi chú mới'); await click('#page-title');
+  await until('!document.querySelector(".rmk-ed") && document.querySelector(\'[data-rmk="p9"]\')?.textContent === "ghi chú mới"', 'remark saved by a click outside');
+  assert.deepEqual(sent.at(-1), ['remark', { profileId: 'p9', remark: 'ghi chú mới', base: '' }]);
+  const quiet = sent.length;
+  await click('[data-cell="name:p8"]'); await click('#page-title');
+  await until('!document.querySelector(".cell-ed")', 'untouched editor closed');
+  assert.equal(sent.length, quiet, 'an untouched editor sends nothing');
 
   const count = sent.length;
   await click('[data-cell="group:p1"]');
@@ -261,12 +285,13 @@ try {
   await shot('doi-nhom-hang-loi-1440-dark');
   await click('[data-bulk="clear"]');
 
-  // A result nobody knows: a waiting mark where the value was, neither the typed nor the old name.
+  // A result nobody knows: the typed value stays with a small STILL mark beside it (no spinner), until the next read.
   before = await ev(EDGES);
   await click('[data-cell="name:p10"]'); await type('mờ'); await press('Enter', 13);
   await until('!!document.querySelector(\'#rows [data-ed-slot="name:p10"] .unsure\') && !document.querySelector(".cell-ed")', 'waiting mark');
   await same(before, 'dấu chờ');
-  assert.equal(await ev('document.querySelector(\'#rows [data-ed-slot="name:p10"]\').textContent.trim()'), '');
+  assert.equal(await ev('document.querySelector(\'#rows [data-ed-slot="name:p10"] .spin\')'), null, 'no spinner on the edit path');
+  assert.equal(await ev('document.querySelector(\'#rows [data-ed-slot="name:p10"] .name\').textContent.trim()'), 'mờ');
   await shot('chua-ro-1440-dark');
 
   // The details dialog edits both too (the only way on a narrow screen).

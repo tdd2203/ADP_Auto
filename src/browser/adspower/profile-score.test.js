@@ -39,7 +39,8 @@ test('every check code the gate can produce is in exactly one group', () => {
   for (const arg of calls) {
     const literal = /^(['`])(.*)\1$/.exec(arg)?.[2];
     assert.ok(literal, `check(${arg}, ...): the code is not a literal, this test cannot follow it`);
-    if (literal === 'noise:${key}') REQUIRED_NOISE_SEEDS.forEach((k) => codes.add(`noise:${k}`));
+    if (literal === 'noise:${key}') [...REQUIRED_NOISE_SEEDS, 'client_rects_id'].forEach((k) => codes.add(`noise:${k}`));
+    else if (literal === 'noiseExtra:${key}') ['canvas_id', 'webgl_image_id', 'client_rects_id'].forEach((k) => codes.add(`noiseExtra:${k}`));
     else if (literal === 'dedup${Name}') ['Canvas', 'Audio'].forEach((n) => codes.add(`dedup${n}`));
     else {
       assert.ok(!literal.includes('${'), `new templated check code ${literal}: expand it here`);

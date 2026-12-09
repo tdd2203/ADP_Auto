@@ -14,9 +14,10 @@
 // saved data is filed under the profile's name and id, and nothing refreshes it afterwards. Removing an
 // email (removeEmail) is the end of the account: its profile is retired with it and its saved data
 // is deleted for good REMOVE_GRACE_DAYS later.
+import { unhurried } from '../browser/adspower/limiter.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { TEST_PREFIX, TRASH_MAX, languagesForCountry, KernelVersionError } from '../browser/adspower/index.js';
+import { TEST_PREFIX, TRASH_MAX, languagesForCountry, KernelVersionError, isProbeName } from '../browser/adspower/index.js';
 import {
   exportProfile, importBundle, retireProfile, restoreProfile, saveBundle, loadBundle,
   findInRecycleBin, restoreFromRecycleBin, restoreCache, gateRebuilt,
@@ -26,13 +27,17 @@ import { checkProfile } from './login-runner.js';
 import { bundlePath, listBundles } from './bundles.js';
 import { fidelityReport } from './fidelity.js';
 import { planLimit, learnLimitFrom, PACKAGE_LIMIT_RE, PLAN_LIMIT_FILE, baselineBundles, recycleBin, forgetRecycleBin } from './vault.js';
-import { savedProxies, proxyUsage, proxyHistory, pickProxy, proxyIdOf, proxyKey, isTestEmail, profileNameFor, EMAIL_RE, REMOVE_GRACE_DAYS } from './accounts.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { savedProxies, proxyUsage, proxyHistory, pickProxy, proxyIdOf, proxyKey, isTestEmail, profileNameFor, EMAIL_RE, REMOVE_GRACE_DAYS, mailRoot, IP_CROWD } from './accounts.js';
 import { saveBaseline, syncCookies } from './retention.js';
-import { mailboxes, createMailboxes, mailDomains } from './settings.js';
+import { mailboxes, createMailboxes, mailDomains, mailReadLink } from './settings.js';
 import { clearKernelCache } from './kernels.js';
 import { REMARK_UNCHECKED, remarkFailed, markedUnchecked } from '../browser/adspower/gate-mark.js';
-import { runNewProfileGate, seenIdentities, deleteFailed, gateProblem } from './new-profile-gate.js';
-import { hostNeedsMeasuredBundle, unmeasuredRefusalText } from './host-needs.js';
+import { NOISE_MODES, defaultNoiseMode, noiseFieldsOf, noiseOverrides } from '../browser/adspower/batch-create.js';
+import { modeOfFields } from '../browser/adspower/noise-modes.js';
+import { runNewProfileGate, seenIdentities, deleteFailed, gateProblem, noiseFingerprint } from './new-profile-gate.js';
+import { hostNeedsMeasuredBundle, hostNoiseModes, unmeasuredRefusalText } from './host-needs.js';
+import { detectHostOs } from '../platform/index.js';
 import { scoreOfVerdict, recordScore, markScoreDeleted } from './scores.js';
 import { PROXY_BOOK_ON, OFF_TEXT, CHECK_PROFILES, bookError, protocolName, unsupportedText, otherType, otherTypeText } from './proxy-book-ui.js';
 import { safeText, logDetail } from './error-reply.js';
@@ -72,6 +77,29 @@ export function verdictLine(r) {
 }
 
 export const MAX_CREATE = 50;
+/** Most profiles one restore request takes (the whole batch is checked against the bin and the free slots before the first). */
+export const MAX_RESTORE = 50;
+/** The two outcomes of EVERY restore (bin, saved bundle, renew): the data folder was copied back, or it was not. */
+export const RESTORED = 'Đã khôi phục';
+export const RESTORED_LOST = 'Đã khôi phục · mất đăng nhập';
+/** A row that was never sent because the slots ran out: not an error ("skipped", a neutral pill, the job does not end "failed"). */
+export const NO_ROOM = 'Hết chỗ';
+const noRoom = () => Object.assign(new RowError(NO_ROOM), { skip: true });
+/** The ONE line a restore job ends with, "Đã khôi phục 2 · hết chỗ 1": only the counts that are not zero after the first. */
+export function restoreSummary(items) {
+  const n = (...st) => items.filter((it) => st.includes(it.status)).length;
+  const back = items.length - n('error', 'skipped', 'cancelled', 'unknown', 'pending');
+  return [`Đã khôi phục ${back}`, n('skipped') && `hết chỗ ${n('skipped')}`, n('error') && `lỗi ${n('error')}`, n('unknown') && `chưa rõ ${n('unknown')}`].filter(Boolean).join(' · ');
+}
+/** "Dữ liệu lưu 02/12": the day a saved copy was made (local time), or '' when the bundle has no date. */
+export function savedOn(iso) {
+  const d = new Date(iso ?? NaN);
+  return Number.isNaN(d.getTime()) ? '' : `Dữ liệu lưu ${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+/** Proxies tried again before "Hết proxy trống": at most this many, this many at once, this long in all. */
+export const RETEST_MAX = 5;
+export const RETEST_PARALLEL = 3;
+export const RETEST_MS = 20_000;
 const shortText = (n, tag = '') => (tag ? `Thiếu ${n} proxy tag "${tag}"` : `Thiếu ${n} proxy trống`);
 /** The refusal of a whole request that has too few proxies, one sentence: why unused ones do not count, when some do not. */
 export function refusedShort(n, tag = '', noLanguage = 0, other = 0) {
@@ -141,12 +169,26 @@ const COUNTRY_TEXT = {
 const countryText = (code) => COUNTRY_TEXT[code] ?? 'Chưa rõ nước';
 /** For the server log only (never the page or the job log): what the proxy-country run found, codes and ids included. */
 const proxyLog = (text) => console.warn(`[ui] proxy: ${safeText(text)}`);
-const REMARK_EMAIL = 'Tạo từ kho tài khoản (dashboard)';
-const REMARK_NO_EMAIL = 'Tạo từ dashboard - chưa có email';
+const REMARK_EMAIL = 'dashboard';
+const REMARK_NO_EMAIL = 'Chưa có email';
 
 /** Name prefix of profiles created by count: the owner's text; a "test" start is a test profile (upper case). */
 /** Most start pages one profile gets, and the longest URL taken. */
 export const MAX_TABS = 20;
+
+/** The site the create logs in to when its start pages open it. */
+const CLAUDE_SITE = 'claude.ai';
+/** True when one of the start pages is on claude.ai. */
+export function opensClaude(tabs) {
+  return (tabs ?? []).some((u) => {
+    try {
+      const h = new URL(u).hostname.toLowerCase();
+      return h === CLAUDE_SITE || h.endsWith(`.${CLAUDE_SITE}`);
+    } catch {
+      return false;
+    }
+  });
+}
 const MAX_TAB_LEN = 2000;
 
 /**
@@ -323,7 +365,44 @@ const KEPT_RUNS = 20;
 /** When the recycle bin is read again for deletes whose answer never came. */
 const SETTLE_MS = [5_000, 15_000, 60_000, 300_000];
 
-export function createActions({ ads, jobs, monitor, state, persist, store, makeMailboxes = createMailboxes, runGate = runNewProfileGate, runRebuiltGate = gateRebuilt, retire = retireProfile, limitFile = PLAN_LIMIT_FILE, needsMeasured = hostNeedsMeasuredBundle(), proxyBook = PROXY_BOOK_ON, createVault = CREATE_VAULT_EMAILS, listMailboxes = mailboxes, listDomains = mailDomains, reachOf = proxyReach, health = createProxyHealth({ reach: reachOf, gapMs: 0 }), trashBook = createTrashBook(), settleMs = SETTLE_MS }) {
+/**
+ * Owner 2026-12-07 («Có, sửa đi»: an email that already exists waited ~25 s, most of it reading the whole recycle bin,
+ * 1 196 entries at 1 request/s). The bin is read whole for "add emails" only when it could change what happens: an email
+ * new to the vault whose name the dashboard's kept copy of the bin holds, or a kept copy that is missing, older than
+ * this, or older than the last job that may have changed the bin (server.js keptBin). A link to a trashed profile is
+ * still decided on a fresh read.
+ */
+export const KEPT_BIN_MS = 10 * 60_000;
+/**
+ * Owner 2026-12-07 («khi tôi dán proxy thì lúc đó kiểm proxy rồi thì đâu cần kiểm nữa»): the create reuses a
+ * "connects" result of the same proxy (type, address, login) this young (the test of the paste), instead of testing again.
+ */
+export const REUSE_OK_MS = 10 * 60_000;
+
+/** Times of reads started together, said in one server-log line (no names, no logins). */
+function stopwatch() {
+  const took = [];
+  const started = Date.now();
+  return {
+    timed: async (label, fn) => {
+      const at = Date.now();
+      try {
+        return await fn();
+      } finally {
+        took.push(`${label} ${((Date.now() - at) / 1000).toFixed(1)}s`);
+      }
+    },
+    say: (what) => serverNote(`${what}: ${((Date.now() - started) / 1000).toFixed(1)}s (${took.join(', ')})`),
+  };
+}
+/** A read started ahead that may end up unused: its refusal is handled where it is awaited, never left unhandled. */
+const ahead = (p) => {
+  p?.catch?.(() => {});
+  return p;
+};
+
+export function createActions({ ads, jobs, monitor, state, persist, store, makeMailboxes = createMailboxes, runGate = runNewProfileGate, runRebuiltGate = gateRebuilt, retire = retireProfile, limitFile = PLAN_LIMIT_FILE, needsMeasured = hostNeedsMeasuredBundle(), hostOs = detectHostOs(), proxyBook = PROXY_BOOK_ON, createVault = CREATE_VAULT_EMAILS, listMailboxes = mailboxes, listDomains = mailDomains, readLinkOf = listMailboxes === mailboxes ? mailReadLink : async () => null, reachOf = proxyReach, health = createProxyHealth({ reach: reachOf, gapMs: 0 }), trashBook = createTrashBook(), settleMs = SETTLE_MS, retest = {}, keptBin = () => null }) {
+  const RT = { max: RETEST_MAX, parallel: RETEST_PARALLEL, ms: RETEST_MS, ...retest };
   state.gate ??= {};
   state.opens ??= {};
   /** The tool's own opens: a profile made here that nobody opened stays "Chưa mở" (tool-opens.js). */
@@ -343,6 +422,17 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
     }
   }
   const NOT_NOTED = 'Chưa ghi sổ: giữ';
+  /**
+   * Before a delete: the country of each profile's saved proxy is kept while the profile itself still tells it (its
+   * ip_country), else the freed proxy reads "chưa rõ nước" and is never picked again (owner 2026-12-09). Never stops a delete.
+   */
+  async function keepCountries(records) {
+    try {
+      await ads.keepProfileCountries?.(records, { profiles: monitor.raw?.length ? monitor.raw : undefined });
+    } catch (err) {
+      logDetail(err, 'giữ nước proxy trước khi xóa');
+    }
+  }
   const toolOpen = (id, fn, options) => asToolOpen(toolDeps, id, fn, options);
   /** A tag the server cannot honour (the proxy book is off) is refused, never ignored. */
   function askedTag(raw) {
@@ -356,7 +446,21 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
   // What a deleted profile leaves behind: the same bookkeeping as a retire (nothing is unlinked: the vault finds it in
   // the bin). A delete whose answer never came (a command that broke, a server that died after it went out) gets it
   // when a later read finds the profile in the recycle bin. Which proxy it was on was written down before the delete.
+  /** Profiles whose delete asked to keep the proxy for the email (the tick "Cho email này dùng tiếp proxy"); read when the delete is booked. */
+  const keepProxyOf = new Set();
+  /**
+   * The proxy of a deleted profile is let go by default (owner 2026-12-06: «luôn mặc định bỏ chọn cho phép sử dụng proxy này nếu
+   * xoá profile»): the email of the profile stops holding it, so it counts as free everywhere (vault, create dialog, automatic
+   * pick). With the tick on it stays held for the email. Only the dashboard's own bookkeeping changes: how a profile is deleted
+   * (CLAUDE.md rule 1) is not touched here.
+   */
+  function letProxyGo(id) {
+    if (keepProxyOf.delete(id)) return;
+    const acc = store.byProfile?.(id);
+    if (acc?.proxyId) store.releaseProxy?.(acc.email);
+  }
   function bookDeleted(id) {
+    letProxyGo(id);
     recent.delete(id);
     forgetRecycleBin();
     monitor.forget?.(id);
@@ -470,22 +574,37 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
     });
   }
 
+  /** The end of a restore job: its one line (also in the log) goes into the result, which the page shows in the footer. */
+  function endSummary(ctx, r) {
+    if (!ctx.job?.items) return r; // a bare context (a test calling run directly) has no rows to count
+    const summary = restoreSummary(ctx.job.items);
+    ctx.log(summary);
+    return { ...r, summary };
+  }
+
   /** Run fn for each key; one failure marks that row and moves on; cancel stops the loop. */
   async function each(ctx, keys, fn) {
     let failed = 0;
+    let skipped = 0;
     for (const key of keys) {
       ctx.checkCancel();
       try {
         await fn(key);
       } catch (err) {
         if (err instanceof CancelledError) throw err;
+        if (err?.skip) {
+          skipped++;
+          ctx.update(key, 'skipped', err.message);
+          ctx.log(err.message, { key, level: 'warn' });
+          continue;
+        }
         failed++;
         const msg = rowText(err, key);
         ctx.update(key, 'error', msg);
         ctx.log(msg, { key, level: 'error' });
       }
     }
-    return { failed };
+    return { failed, skipped };
   }
 
   /**
@@ -569,6 +688,34 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
     ctx.log('Chưa chép bản hệ điều hành', { key, level: notYet ? 'info' : 'warn' });
   }
 
+  /** The newest saved copy of a profile's browser data folder, or null: the ONE test of "will it be copied back" (the page
+   *  asks the same of the bundle it holds: `bundle.cache`). */
+  const cacheBundleFor = (id) => listBundles().find((b) => !b.error && b.source.id === id && b.cache) ?? null;
+
+  /** Free slots right now, counting what this job has already brought back (the list may not show them yet). Infinity when
+   *  the plan limit is unknown. Asked before EACH restore command: another job or the owner may have used a slot meanwhile. */
+  function slotsLeft(brought) {
+    const ids = new Set([...listedProfiles().map((p) => p.id), ...brought]);
+    const limit = planLimit({ used: ids.size, file: limitFile });
+    return limit == null ? Infinity : limit - ids.size;
+  }
+
+  /** Why a data folder could not be copied back, in words written for the log (the error's own text stays in the server log). */
+  const copyWhy = (err) => (/not found/i.test(err?.message ?? '') ? 'Chép lỗi: bản sao mất' : /already has a cache folder/i.test(err?.message ?? '') ? 'Chép lỗi: profile đã mở' : 'Chép dữ liệu lỗi');
+
+  /** Put the saved data folder back into a profile that has just come back. { copied, why }: a failed copy does not undo the restore. */
+  function putDataBack(id) {
+    const saved = cacheBundleFor(id);
+    if (!saved) return { copied: false, why: 'chưa có bản sao dữ liệu' };
+    try {
+      restoreCache(loadBundle(bundlePath(saved.file)).cache, id);
+      return { copied: true, saved: savedOn(saved.exportedAt) };
+    } catch (err) {
+      logDetail(err, `chép lại dữ liệu ${id}`);
+      return { copied: false, why: copyWhy(err) };
+    }
+  }
+
   /** Pre-check against the plan limit (vault.js); a number the live count disproves blocks nothing: AdsPower decides. */
   function requireSlots(n) {
     const used = listedProfiles().length;
@@ -619,14 +766,38 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
     return out;
   }
   /** Picks by position follow the rules of any pick; one that breaks them refuses the whole request, before anything. */
-  async function checkSlots(slots, testAt) {
+  // emailAt(i): the email row i will have (a new mailbox), '' when none: its root-domain mates may share the pick.
+  async function checkSlots(slots, testAt, pre = {}, emailAt = () => '') {
     const keys = slots.map((id, i) => (id ? `slot:${i}` : null)).filter(Boolean);
     if (!keys.length) return;
-    const refused = await checkPicks(keys, new Map(keys.map((k) => [k, slots[Number(k.slice(5))]])), (k) => testAt(Number(k.slice(5))));
+    const refused = await checkPicks(keys, new Map(keys.map((k) => [k, slots[Number(k.slice(5))]])), (k) => testAt(Number(k.slice(5))), pre, (k) => emailAt(Number(k.slice(5))));
     const [first] = refused;
-    if (first) throw new HttpError(400, `Proxy ${proxyWord(await savedProxies(ads), slots[Number(first[0].slice(5))])}: ${first[1]}`);
+    if (first) throw new HttpError(400, `Proxy ${proxyWord(await (pre.proxies ?? savedProxies(ads)), slots[Number(first[0].slice(5))])}: ${first[1]}`);
   }
 
+  /** The one valid email a "Tên profile" holds, lower-cased; null when it holds none (a name with @ that is no email keeps its refusal). */
+  const mailInName = (raw) => {
+    const text = String(raw ?? '').trim().toLowerCase();
+    return text.includes('@') && text.length <= 254 && EMAIL_RE.test(text) ? text : null;
+  };
+  /** Where an email typed as a name comes from: { have: true } (the mailbox exists) or { newEmail } (its domain allows creating it). Reads only. */
+  async function routeNameEmail(addr) {
+    let boxes;
+    try {
+      boxes = await listMailboxes();
+    } catch {
+      throw new HttpError(502, 'Chưa đọc được hộp thư');
+    }
+    if (boxes === null) throw new HttpError(400, 'Chưa có API key email');
+    if (boxes.some((m) => String(m.email).toLowerCase() === addr)) return { have: true };
+    const at = addr.lastIndexOf('@');
+    const [local, domain] = [addr.slice(0, at), addr.slice(at + 1)];
+    const roots = (await listDomains())?.roots ?? [];
+    const root = roots.find((r) => r.name === domain);
+    const parent = root ?? roots.find((r) => r.subs.includes(domain));
+    if (!parent) throw new HttpError(400, 'Tên miền không dùng được');
+    return { newEmail: { tag: '', domain: parent.name, sub: root ? '' : domain, names: [local] } };
+  }
   /** The "Tạo email mới" choices as the email system takes them; anything odd refuses before a mailbox exists. */
   function cleanNewMail(raw, total) {
     const tag = String(raw?.tag ?? '').trim();
@@ -678,10 +849,10 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
    * what the monitor and this process already know. The monitor's cache alone may be empty (just started) or miss a
    * profile made outside. No list, no pick: refused.
    */
-  async function profilesNow() {
+  async function profilesNow(listed = null) {
     let raw;
     try {
-      raw = await ads.listProfiles();
+      raw = await (listed ?? ads.listProfiles());
     } catch (err) {
       logDetail(err, 'đọc danh sách profile');
       throw new HttpError(502, 'Chưa đọc được profile: thử lại');
@@ -703,19 +874,63 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
    * Saved proxies something already uses, by host:port: a profile, or any account that holds it. A new profile only
    * ever gets a proxy outside this set (owner 2026-12-03: «luôn chọn proxy chưa được sử dụng»), whatever the saved
    * per-proxy limit says. self: the account being served, whose own record does not count. profiles: profilesNow().
+   * share: an email whose root-domain mates do not count either (owner 2026-12-08, «email chung gốc domain cho phép nó sử
+   * dụng chung proxy»): given only where a proxy is named (a pick by hand, the account's own, a restore), never to the
+   * automatic pick, which still takes only unused proxies. A profile linked to no email always counts.
    */
-  function usedProxyIds(proxies, profiles, self = null) {
-    const others = store.all().filter((a) => a !== self && a.email !== self?.email);
-    const usage = proxyUsage(proxies, others, profiles.filter((p) => p.proxy?.host));
+  function usedProxyIds(proxies, profiles, self = null, { share = null } = {}) {
+    const root = mailRoot(share);
+    const mate = (email) => Boolean(root) && mailRoot(email) === root;
+    const others = store.all().filter((a) => a !== self && a.email !== self?.email && !mate(a.email));
+    // A profile's email as the dashboard shows it (the vault's, else what the monitor learnt, else an email-shaped name).
+    const emailOf = (p) => store.byProfile?.(p.id)?.email ?? (typeof monitor.emailFor === 'function' ? monitor.emailFor(p) : '');
+    const usage = proxyUsage(proxies, others, profiles.filter((p) => p.proxy?.host && !(root && mate(emailOf(p)))));
     return sameEndpoint(proxies, proxies.filter((p) => usage.get(p.id)?.count).map((p) => p.id));
   }
 
-  /** May this account keep the proxy it holds? Only HTTP / SOCKS5, and only while no profile and no OTHER account uses it. */
+  /**
+   * A profile that comes back from the recycle bin brings its old proxy with it (AdsPower keeps it in the record). Since a
+   * deleted profile lets its proxy go (letProxyGo), another profile or account may have it by now: such a row is not restored
+   * ("Proxy cũ có profile khác dùng", 6 words), so one proxy is never on two profiles. The old proxy is what the dashboard
+   * wrote down at the delete (the trash book), else what the email held or let go. Nothing known = nothing to compare.
+   * @returns {Promise<Map<string, string>>} profile id -> the saved proxy id that is taken
+   */
+  async function oldProxyTaken(ids, hint = () => null) {
+    const out = new Map();
+    let notes = [];
+    try {
+      notes = trashBook.read();
+    } catch (err) {
+      logDetail(err, 'đọc sổ proxy đã dùng');
+    }
+    const proxies = await savedProxies(ads);
+    const profiles = await profilesNow();
+    for (const id of ids) {
+      const acc = store.byProfile(id);
+      const note = [...notes].reverse().find((e) => e.profileId === id);
+      const byNote = note ? proxies.find((p) => p.id === note.proxyId || (note.host && proxyKey(p.host, p.port) === proxyKey(note.host, note.port))) : null;
+      const held = acc ? proxies.find((p) => p.id === (acc.proxyId ?? acc.freedProxyId)) : null;
+      const said = hint(id); // a saved bundle's own proxy (the restore from "Dữ liệu"): host and port only
+      const bySaved = said?.host ? proxies.find((p) => proxyKey(p.host, p.port) === proxyKey(said.host, said.port)) : null;
+      const mine = held ?? byNote ?? bySaved;
+      if (!mine) continue;
+      const taken = usedProxyIds(proxies, profiles.filter((p) => p.id !== id), acc ?? null, { share: acc?.email });
+      if (taken.includes(mine.id)) out.set(id, mine.id);
+    }
+    return out;
+  }
+  const OLD_PROXY_TAKEN = 'Proxy cũ có profile khác dùng';
+
+  /** May this account keep the proxy it holds? Only HTTP / SOCKS5, and only while no profile and no OTHER account uses it
+   *  (emails of its root domain aside). */
   function ownProxyFree(proxies, profiles, acc, proxyId) {
     const mine = proxies.find((p) => p.id === proxyId);
     if (!mine || otherType(mine.type)) return false;
-    return !usedProxyIds(proxies, profiles.filter((p) => p.id !== acc.profileId), acc).includes(mine.id);
+    return !usedProxyIds(proxies, profiles.filter((p) => p.id !== acc.profileId), acc, { share: acc.email }).includes(mine.id);
   }
+  /** Is a proxy this email may take in use by others all the same (its root-domain mates)? Then no hold is taken for it:
+   *  the book's hold gives out unused proxies only. */
+  const sharedUse = (proxies, profiles, acc, id) => usedProxyIds(proxies, profiles.filter((p) => p.id !== acc?.profileId), acc).includes(id);
 
   /** Saved proxies the automatic pick never takes because of their kind (only HTTP and SOCKS5 are given out). */
   const otherTypes = (proxies) => proxies.filter((p) => otherType(p.type)).map((p) => p.id);
@@ -725,22 +940,23 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
    * unsupported / other: unused proxies of their kind left out only for their country (no language list) or their
    * type (proxy book).
    */
-  async function anyProxyFor(emails, pick, tag) {
-    const proxies = await savedProxies(ads);
+  /** pre: reads already started by the caller ({proxies, countries, profiles, book} promises), so no list is read twice. */
+  async function anyProxyFor(emails, pick, tag, pre = {}) {
+    const proxies = await (pre.proxies ?? savedProxies(ads));
     const flagged = new Set([...proxyHistory(proxies, removedWithout(emails))].filter(([, h]) => h.needsChange).map(([pid]) => pid));
     let countries;
     try {
-      countries = await proxyCountryMap();
+      countries = await (pre.countries ?? proxyCountryMap());
     } catch (err) {
       logDetail(err, 'đọc nước proxy');
       throw new HttpError(502, 'Chưa đọc được proxy: thử lại');
     }
-    const profiles = await profilesNow();
+    const profiles = await (pre.profiles ?? profilesNow());
     const used = usedProxyIds(proxies, profiles);
     const unknown = proxies.filter((p) => !proxyCountryOf(countries, p.id)).map((p) => p.id);
     const skip = new Set([...flagged, ...unknown, ...otherTypes(proxies), ...used]);
-    const taken = proxyBook ? new Set([...takenProxies(flagged), ...used, ...health.downIds(proxies)]) : null;
-    const book = proxyBook ? await ads.listProxies() : [];
+    const taken = proxyBook ? new Set([...takenProxies(flagged), ...used, ...health.recentDownIds(proxies)]) : null;
+    const book = proxyBook ? await (pre.book ?? ads.listProxies()) : [];
     const idle = book.filter((p) => p.usedBy === 0 && !taken?.has(String(p.proxyId)) && (!tag || p.tags.includes(tag))
       && emails.some((e) => Boolean(p.test) === isTestEmail(e)));
     const unsupported = idle.filter((p) => !otherType(p.type) && p.country && !languagesForCountry(p.country)).length;
@@ -757,22 +973,24 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
   }
 
   /** Rows (emails, in order) whose picked proxy breaks a rule -> Map(email -> short reason). Earlier rows count. */
-  async function checkPicks(emails, pick, testOf = isTestEmail) {
-    const proxies = await savedProxies(ads);
+  /** pre: reads already started by the caller ({proxies, countries, profiles} promises), so no list is read twice. */
+  // emailOf: the email a key stands for (a key may be "slot:<i>"), whose root-domain mates may share the picked proxy.
+  async function checkPicks(emails, pick, testOf = isTestEmail, pre = {}, emailOf = (e) => e) {
+    const [proxies, countries, profiles] = await Promise.all([pre.proxies ?? savedProxies(ads), pre.countries ?? proxyCountryMap(), pre.profiles ?? profilesNow()]);
     const flagged = new Set([...proxyHistory(proxies, removedWithout(emails))].filter(([, h]) => h.needsChange).map(([pid]) => pid));
-    const countries = await proxyCountryMap();
-    const profiles = await profilesNow();
-    const taken = new Set();
+    const taken = new Map(); // proxy id -> emails of this request's earlier rows on it
     const refused = new Map();
     for (const e of emails) {
       const id = pick.get(e);
       if (!id) continue;
-      const acc = store.find(e); // a new email holds no proxy yet
+      const email = emailOf(e);
+      const acc = email ? store.find(email) : null; // a new email holds no proxy yet
       const proxy = proxies.find((p) => p.id === id) ?? null;
-      const busy = taken.has(id) || usedProxyIds(proxies, profiles, acc).includes(id);
+      const earlier = taken.get(id) ?? [];
+      const busy = earlier.some((x) => !mailRoot(email) || mailRoot(x) !== mailRoot(email)) || usedProxyIds(proxies, profiles, acc, { share: email }).includes(id);
       const why = pickRefusal({ proxy, test: testOf(e), flagged: flagged.has(id), countries, count: busy ? 1 : 0, limit: 1 });
       if (why) refused.set(e, why);
-      else for (const x of sameEndpoint(proxies, [id])) taken.add(x);
+      else for (const x of sameEndpoint(proxies, [id])) taken.set(x, [...(taken.get(x) ?? []), email]);
     }
     return refused;
   }
@@ -829,7 +1047,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
    * baseline. Never throws: a failed save is reported and the link stays.
    * @returns {Promise<{ok:boolean, text:string}>}
    */
-  async function firstSave(ctx, key, id) {
+  async function firstSave(ctx, key, id, measured = null) {
     try {
       const base = baselineBundles().get(id);
       if (base?.measured) {
@@ -845,9 +1063,11 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
         ctx.log(base ? 'Profile đang mở. Đóng rồi "Xuất"' : 'Đang mở: bấm "Đóng" để lưu', { key, level: 'warn' });
         return { ok: false, text };
       }
-      ctx.update(key, 'working', open ? 'lưu dữ liệu lần đầu' : 'đo fingerprint, chờ 15 giây');
-      const save = () => saveBaseline(ads, id, { measure: !open });
-      const { file, bundle } = await (open ? save() : toolOpen(id, save));
+      // Closed and measured by the check after its create: saved from that measurement, not opened again.
+      const reuse = !open && measured;
+      ctx.update(key, 'working', open || reuse ? 'lưu dữ liệu lần đầu' : 'đo fingerprint, chờ 15 giây');
+      const save = () => saveBaseline(ads, id, reuse ? { measured } : { measure: !open });
+      const { file, bundle } = await (open || reuse ? save() : toolOpen(id, save));
       serverNote(`lưu dữ liệu lần đầu ${id}: ${file}`);
       ctx.log(`Đã lưu ${bundle.cookies.length} cookie`, { key });
       return { ok: true, text: `đã lưu ${bundle.cookies.length} cookie${open ? ', chưa đo' : ' và fingerprint'}` };
@@ -875,6 +1095,19 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
     return run;
   }
 
+  // "Early" requests (UI v27): the job exists at once and the slow reads and the mailbox run INSIDE it. The same code path
+  // runs; where it would create its job it hands the job's spec to the early job instead (AsyncLocalStorage), and the
+  // early job adopts it: same rows, same run. Every refusal still comes before a mailbox exists and ends the job with its reason.
+  const earlyRun = new AsyncLocalStorage();
+  const makeJob = (spec) => {
+    const cap = earlyRun.getStore();
+    if (!cap) return jobs.create(spec);
+    cap.spec = spec;
+    return { captured: true };
+  };
+  /** The step of the early job before its rows exist ('prepare' | 'mail'); nothing when the request is not early. */
+  const earlyPhase = (name) => earlyRun.getStore()?.ctx.phase?.(name);
+
   function createJob(targets, { group, title, skipped = [], notes = [], list = null }) {
     dealLines(targets, list);
     let lines = list; // the pasted logins go with this run: dropped once saved
@@ -882,12 +1115,23 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
     // counted across every process (src/browser/adspower/). Nothing to pick here.
     // Country (languages, owner 2026-12-03): each profile takes the measured country of the proxy it gets.
     const claims = targets.map((t) => t.claim);
-    return jobs.create({
+    const loginAfter = []; // {id, email}: made with an email and a Claude start page (createOnProxy)
+    return makeJob({
       kind: 'create',
       title,
       items: [...targets, ...skipped].map((t) => ({ key: t.key, label: t.label })),
       claims,
       forget: () => forgetList(lines), // also when it is cancelled before it starts
+      // Once the new profiles are released: one login job for them (check only logs in a profile that is logged out).
+      after: (job) => {
+        // One profile deleted or locked meanwhile must not stop the others (check refuses its whole list).
+        const ready = loginAfter.filter((x) => monitor.profile(x.id) && !problemOf(x.id));
+        if (!ready.length) return;
+        const emails = Object.fromEntries(ready.map((x) => [x.id, x.email]));
+        Promise.resolve()
+          .then(() => api.check({ profileIds: ready.map((x) => x.id), site: CLAUDE_SITE, login: true, emails, handOver: true }))
+          .catch((err) => jobs.addLog(job, logged(err, 'đăng nhập Claude sau khi tạo', 'Chưa đăng nhập được Claude'), { level: 'error' }));
+      },
       run: async (ctx) => {
         const kept = keptRun(ctx.job?.id, targets, group);
         for (const x of skipped) ctx.update(x.key, 'skipped', x.detail);
@@ -915,7 +1159,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
           if (t.proxyId) reserved.set(t.proxyId, reserved.get(t.proxyId) - 1);
           const sent = new Set();
           try {
-            if (!(await createOne(ctx, claims, t, { countries, group, reserved, applied: kept.applied, sent }))) gateFailed++;
+            if (!(await createOne(ctx, claims, t, { countries, group, reserved, applied: kept.applied, sent, loginAfter }))) gateFailed++;
           } catch (err) {
             if (!(err instanceof CancelledError)) {
               const facts = shortWhy(err.message);
@@ -937,23 +1181,115 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
     });
   }
 
+  /** The job of an early request: it exists at once; its first phase is the reads, the mailbox is a phase of its own, then its rows. */
+  function startEarly(request) {
+    const total = request.mode === 'count' ? Number(request.count) : [].concat(request.emails ?? []).filter((e) => String(e).trim()).length || 1;
+    const rows = Number.isInteger(total) && total >= 1 && total <= MAX_ENTRIES ? total : 1;
+    const cap = { ctx: null, spec: null };
+    return jobs.create({
+      kind: 'create',
+      title: 'Đang chuẩn bị',
+      items: Array.from({ length: rows }, (_, i) => ({ key: `prep:${i}`, label: '' })),
+      claims: [],
+      phase: 'prepare',
+      mail: Boolean(request.newEmail) || (request.mode === 'email' && !String(request.emails ?? '').length && /@/.test(String(request.name ?? ''))),
+      forget: () => cap.spec?.forget?.(),
+      after: (job) => cap.spec?.after?.(job), // the captured job's follow-up (the Claude login) is this job's
+      run: async (ctx) => {
+        cap.ctx = ctx;
+        await earlyRun.run(cap, () => api.quickCreate({ ...request, early: false }));
+        if (!cap.spec) throw new HttpError(500, 'Không tạo được việc');
+        ctx.adopt({ title: cap.spec.title, items: cap.spec.items, claims: cap.spec.claims });
+        ctx.phase('rows');
+        return cap.spec.run(ctx);
+      },
+    });
+  }
+
+  /** The noise mode of a target: its own, else this host's default (a target made by a path that names none). Never implicit at the create. */
+  const noiseModeFor = (mode) => mode ?? defaultNoiseMode(hostOs);
+  /** The noise mode a request asks for; absent = this host's default. A mode this host cannot make is refused (400) before anything is written. */
+  /**
+   * The noise of a creation that names none (owner 2026-12-06: the create dialog has no noise control; Cài đặt › Cấu hình profile is the
+   * only place): the SAVED canvas / WebGL image / clientRects, else the host default. A named level when the fields make one, else the
+   * three fields. A damaged settings file or a combination this host cannot make falls back to the host default.
+   */
+  const savedNoise = () => {
+    try {
+      const o = ads.getNewProfileSettings?.()?.overrides ?? {};
+      const fields = noiseFieldsOf({ canvas: o.canvas, webgl_image: o.webgl_image, client_rects: o.client_rects }, hostOs);
+      noiseOverrides(fields, hostOs);
+      const named = modeOfFields(fields);
+      if (named) return hostNoiseModes(hostOs).includes(named) ? named : defaultNoiseMode(hostOs);
+      return { canvas: fields.canvas, webgl_image: fields.webgl_image, client_rects: fields.client_rects };
+    } catch {
+      return defaultNoiseMode(hostOs);
+    }
+  };
+  const askedNoiseMode = (raw) => {
+    if (raw === undefined || raw === null) return savedNoise();
+    // The three fields as the create box takes them from the saved settings (a combination that is none of the named levels).
+    if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
+      let fields;
+      try {
+        if (!['canvas', 'webgl_image', 'client_rects'].every((k) => raw[k] === '0' || raw[k] === '1')) throw new Error('fields');
+        fields = noiseFieldsOf(raw, hostOs);
+        noiseOverrides(fields, hostOs);
+      } catch {
+        throw new HttpError(400, 'Mức nhiễu không hợp lệ');
+      }
+      const named = modeOfFields(fields);
+      if (named) {
+        if (!hostNoiseModes(hostOs).includes(named)) throw new HttpError(400, 'Máy này không có mức đó');
+        return named;
+      }
+      return { canvas: fields.canvas, webgl_image: fields.webgl_image, client_rects: fields.client_rects };
+    }
+    const mode = raw === undefined || raw === null ? defaultNoiseMode(hostOs) : raw;
+    if (typeof mode !== 'string' || !NOISE_MODES.includes(mode)) throw new HttpError(400, 'Mức nhiễu không hợp lệ');
+    if (!hostNoiseModes(hostOs).includes(mode)) throw new HttpError(400, 'Máy này không có mức đó');
+    return mode;
+  };
+
   /** One target per account for createJob; tabs shared by all, then the account's own. */
-  function emailTargets(accs, { pick, shared, own, proxyTag }) {
+  function emailTargets(accs, { pick, shared, own, proxyTag, noiseMode }) {
     const tabsOf = (e) => [...new Set([...shared, ...(own.get(e) ?? [])])].slice(0, MAX_TABS);
-    return accs.map((a) => ({ key: a.email, label: a.email, email: a.email, name: profileNameFor(a.email), test: isTestEmail(a.email), claim: `email:${a.email}`, proxyId: pick.get(a.email) ?? null, tabs: tabsOf(a.email), proxyTag }));
+    return accs.map((a) => ({ key: a.email, label: a.email, email: a.email, name: profileNameFor(a.email), test: isTestEmail(a.email), claim: `email:${a.email}`, proxyId: pick.get(a.email) ?? null, tabs: tabsOf(a.email), proxyTag, noiseMode }));
   }
   const emailTitle = (accs) => `Tạo profile · ${accs.length === 1 ? accs[0].email : count(accs.length, 'email')}`;
 
-  /** Everything adding emails reads. Nothing is written: a read that fails refuses while the vault is untouched. */
-  async function readsForAdd() {
-    let boxes = null;
+  /**
+   * The recycle bin as "add emails" needs it (KEPT_BIN_MS): read whole only when an email new to the vault could be
+   * linked to a trashed profile of its name. emails: the entries asked for; null = always read (callers that need all of it).
+   */
+  async function binFor(emails) {
+    if (!emails) return recycleBin(ads);
+    const newcomers = emails.map((e) => String(e ?? '').trim().toLowerCase()).filter((e) => EMAIL_RE.test(e) && !store.find(e));
+    if (!newcomers.length) return []; // one already in the vault is never linked by name
+    let kept = null;
     try {
-      boxes = await listMailboxes();
+      kept = keptBin();
     } catch {
-      boxes = null;
+      kept = null;
     }
+    const young = kept?.names instanceof Set && Number.isFinite(kept.at) && Date.now() - kept.at < KEPT_BIN_MS;
+    if (young && !newcomers.some((e) => kept.names.has(e))) return [];
+    return recycleBin(ads);
+  }
+
+  /**
+   * Everything adding emails reads. Nothing is written: a read that fails refuses while the vault is untouched.
+   * emails: the entries asked for (the bin is then read only when it matters: binFor). pre: reads already started
+   * ({proxies} promise), timed: a stopwatch's timer.
+   */
+  async function readsForAdd({ emails = null, pre = {}, timed = (label, fn) => fn() } = {}) {
+    const [boxes, proxies, bin] = await Promise.all([
+      timed('hộp thư', () => listMailboxes()).catch(() => null),
+      pre.proxies ?? savedProxies(ads),
+      timed('thùng rác', () => binFor(emails)),
+    ]);
     const meta = Object.fromEntries((boxes ?? []).map((m) => [m.email, { expiresAt: m.expiresAt, tag: m.tag, category: m.category }]));
-    return { boxes, meta, proxies: await savedProxies(ads), bin: await recycleBin(ads), bundles: baselineBundles() };
+    return { boxes, meta, proxies, bin, bundles: baselineBundles() };
   }
 
   /** The write of "add emails": into the vault, each linked by name where it can be. Synchronous, from readsForAdd. */
@@ -1023,22 +1359,47 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
   }
 
   /** @returns {Promise<boolean>} false when the profile did not pass the gate (its row says what happened) */
+  /** A row starts a named step (info.phase, which the page lights as it starts); a ctx with no `step` just updates the row. */
+  // How long each step of a create took, to the server log only (owner 2026-12-07: «thời gian kiểm tra rất lâu
+  // nguyên nhân do đâu?»). No email or id in the line: the step names and seconds only.
+  const laps = new Map(); // job id + row key -> { phase, at }
+  const lapOf = (ctx, key, phase) => {
+    const id = `${ctx.job?.id ?? ''} ${key}`;
+    const last = laps.get(id);
+    if (last?.phase === phase) return;
+    if (last) console.log(`[ui] bước tạo ${last.phase}: ${((Date.now() - last.at) / 1000).toFixed(1)}s`);
+    if (phase) laps.set(id, { phase, at: Date.now() });
+    else laps.delete(id);
+  };
+  const stepTo = (ctx, key, phase, detail, status = 'working') => {
+    lapOf(ctx, key, phase);
+    return ctx.step ? ctx.step(key, phase, detail, status) : ctx.update(key, status, detail);
+  };
+
   async function createOne(ctx, claims, t, run) {
     const held = [];
     try {
       return await createOnProxy(ctx, claims, t, run, held);
     } finally {
+      lapOf(ctx, t.key, null); // the last step's time
       if (held.length) ads.releaseProxies(held); // a pick that never reached a profile goes back
     }
   }
 
   /** createOne's work. held: ids taken with ads.pickFreeProxies, given back by createOne. */
-  async function createOnProxy(ctx, claims, t, { countries, group, reserved = new Map(), applied, sent }, held) {
+  async function createOnProxy(ctx, claims, t, { countries, group, reserved = new Map(), applied, sent, loginAfter }, held) {
     const { key, email, name, test } = t;
+    stepTo(ctx, key, 'proxy', 'chọn proxy'); // the reads that follow take seconds: the row is alive from here
     const acc = email ? store.find(email) : null;
     if (acc?.profileId) throw new RowError(`đã gắn profile ${acc.profileId}`);
+    // One read of AdsPower's list serves the twin check and the proxy pick below (it was two reads, a second each in
+    // the 1 request/s queue: owner 2026-12-07, «cần phải cải thiện tốc độ tạo»).
+    const listed = ads.listProfiles();
+    listed.catch(() => {}); // read (and refused) by profilesNow below
+    const profilesRead = profilesNow(listed);
+    profilesRead.catch(() => {});
     // A profile with no name (owner 2026-12-03) has no twin to look for: names are what tell runs apart.
-    const named = name ? (await ads.listProfiles({ name })).filter((p) => p.name === name) : [];
+    const named = name ? (await listed).filter((p) => p.name === name) : [];
     // Left by a run that was cut off before its gate finished: do not make a twin next to it.
     const twin = named.find((p) => markedUnchecked(p) || gateProblem(state.gate, p.profile_id));
     if (twin) {
@@ -1048,7 +1409,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
     }
     if (!email && named.length) throw new RowError(`đã có profile tên ${name}`);
     const proxies = await savedProxies(ads);
-    const profiles = await profilesNow();
+    const profiles = await profilesRead;
     // A proxy that ran a removed email is not given to a new account until it is changed.
     const history = proxyHistory(proxies, store.removed());
     const flagged = new Set([...history].filter(([, h]) => h.needsChange).map(([pid]) => pid));
@@ -1059,8 +1420,36 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
     // an automatic pick that does not connect is left out and another is picked, until no free one is left. What did
     // not connect in the last minutes (proxy-health.js) is left out from the start.
     const dead = new Set();
-    const down = health.downIds(proxies);
+    let down = health.downIds(proxies);
     const downFree = () => down.filter((id) => !usedProxyIds(proxies, profiles).includes(id));
+    // Before "Hết proxy trống": the proxies left out only for an OLD failure (proxy-health.js RETEST_AFTER_MS) are tried once more.
+    let retested = false;
+    const retestOld = async () => {
+      if (retested) return false;
+      retested = true;
+      const old = new Set(health.oldDownIds(proxies));
+      let back = false;
+      // Bounded: a few at a time, no more than RT.max, and the whole round gives up after RT.ms.
+      const todo = proxies.filter((p) => old.has(String(p.id)) && !dead.has(String(p.id)) && downFree().includes(p.id)).slice(0, RT.max);
+      const next = todo[Symbol.iterator]();
+      const until = Date.now() + RT.ms;
+      const worker = async () => {
+        for (const p of next) {
+          if (Date.now() >= until) return;
+          const r = await health.reach(p, { force: true }).catch(() => null);
+          if (r?.ok === true) back = true;
+        }
+      };
+      let timer;
+      await Promise.race([
+        Promise.all(Array.from({ length: Math.min(RT.parallel, todo.length) }, worker)),
+        new Promise((resolve) => { timer = setTimeout(resolve, RT.ms); }),
+      ]);
+      clearTimeout(timer);
+      down = health.downIds(proxies);
+      if (back) ctx.log('Proxy lỗi cũ: nay dùng được', { key });
+      return back;
+    };
     const NONE_ALIVE = 'Hết proxy trống kết nối được';
     if (t.lineError) throw new RowError(t.lineError);
     // "Theo tag": an account keeps its own proxy only when that proxy carries the tag too.
@@ -1076,15 +1465,15 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
         chosen = true;
         // Picked by the owner for this email: checked again now (the list may have changed since the request).
         proxy = proxies.find((p) => p.id === t.proxyId) ?? null;
-        const busy = usedProxyIds(proxies, profiles, acc).includes(t.proxyId);
+        const busy = usedProxyIds(proxies, profiles, acc, { share: email }).includes(t.proxyId);
         let why = pickRefusal({ proxy, test, flagged: flagged.has(t.proxyId), countries, count: busy ? 1 : 0, limit: 1 });
-        if (!why && proxyBook && !(await holdNamed(proxies, proxy.id, test, held))) why = 'đang được dùng';
+        if (!why && proxyBook && !sharedUse(proxies, profiles, acc, proxy.id) && !(await holdNamed(proxies, proxy.id, test, held))) why = 'đang được dùng';
         if (why) throw new RowError(t.pasted ? `Proxy dán: ${why}` : `Proxy ${proxyWord(proxies, t.proxyId)}: ${why}`);
       } else if (acc?.proxyId && tagged && ownProxyFree(proxies, profiles, acc, acc.proxyId)) {
         chosen = true;
         proxy = proxies.find((p) => p.id === acc.proxyId);
         // Its country first: the hold takes only a proxy whose country is known.
-        if (proxyBook && proxyCountryOf(countries, proxy.id) && !(await holdNamed(proxies, proxy.id, Boolean(proxy.test), held))) {
+        if (proxyBook && proxyCountryOf(countries, proxy.id) && !sharedUse(proxies, profiles, acc, proxy.id) && !(await holdNamed(proxies, proxy.id, Boolean(proxy.test), held))) {
           throw new RowError(`Proxy ${proxyWord(proxies, proxy.id)}: đang được dùng`);
         }
       } else if (proxyBook) {
@@ -1095,13 +1484,15 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
           [picked] = await ads.pickFreeProxies(1, { tag: t.proxyTag || undefined, test, exclude });
         } catch (err) {
           if (err.code !== 'PROXY_FREE_SHORT') throw bookError(err);
+          if (await retestOld()) continue;
           if (dead.size || downFree().length) throw new RowError(NONE_ALIVE);
           // The row says one thing; why the others do not count goes to the job log, a line each.
           for (const text of [unsupportedText(err.noLanguage), otherTypeText(err.otherType), 'Thêm proxy rồi tạo lại']) if (text) ctx.log(text, { key, level: 'warn' });
           throw new RowError(shortText(err.short ?? 1, t.proxyTag));
         }
         held.push(String(picked.proxyId));
-        proxy = (await savedProxies(ads)).find((p) => p.id === String(picked.proxyId));
+        // The list read above has it unless it was saved since: read again only then.
+        proxy = proxies.find((p) => p.id === String(picked.proxyId)) ?? (await savedProxies(ads)).find((p) => p.id === String(picked.proxyId));
         pickedCountry = picked.country;
         if (!proxy) throw new RowError('Proxy vừa chọn không còn');
       } else {
@@ -1111,6 +1502,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
       if (!proxy) {
         const ids = (set) => proxies.filter((p) => p.test === test && set.has(p.id));
         const [waiting, unmeasured] = [ids(flagged), ids(unknown)];
+        if (await retestOld()) continue;
         if (dead.size || downFree().length) throw new RowError(NONE_ALIVE);
         for (const text of [waiting.length && `Chờ đổi: ${waiting.length} proxy`, unmeasured.length && `Chưa rõ nước: ${unmeasured.length} proxy`, 'Thêm proxy trong AdsPower', waiting.length && 'Đổi xong bấm "Đã đổi proxy"']) if (text) ctx.log(text, { key, level: 'warn' });
         throw new RowError(test ? 'Thiếu 1 proxy thử trống' : shortText(1));
@@ -1118,22 +1510,31 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
       country = pickedCountry ?? proxyCountryOf(countries, proxy.id);
       if (!country) throw new RowError(`Proxy ${proxyWord(proxies, proxy.id)}: ${countryReason(countries, proxy.id)}`);
       ctx.info?.(key, { name, proxy: { id: String(proxy.id), country, testing: true } });
-      ctx.update(key, 'working', 'thử kết nối proxy');
-      reach = await health.reach(proxy);
+      stepTo(ctx, key, 'proxy', 'thử kết nối proxy');
+      reach = await health.reach(proxy, { okWithinMs: REUSE_OK_MS }); // the test of a paste just before counts
       if (reach.ok !== false) break;
       ctx.log(`Proxy ${proxyWord(proxies, proxy.id)} không kết nối · ${reach.why}`, { key, level: 'warn' });
       if (chosen) throw new RowError(`Proxy ${proxyWord(proxies, proxy.id)} không kết nối`); // why: in the line logged above
       dead.add(String(proxy.id));
       if (tries > proxies.length) throw new RowError(NONE_ALIVE); // never more tries than saved proxies
     }
+    if (proxyBook && sharedUse(proxies, profiles, acc, proxy.id)) {
+      // Shared with emails of the same root domain (owner 2026-12-08): said in the job, and loudly from IP_CROWD on one IP.
+      // On this proxy, or on any proxy that showed the same exit IP (as the page counts it).
+      const at = proxyKey(proxy.host, proxy.port);
+      const ips = new Set(profiles.filter((p) => proxyKey(p.proxy?.host, p.proxy?.port) === at && p.ip).map((p) => p.ip));
+      const n = profiles.filter((p) => p.id !== acc?.profileId && !isProbeName(p.name) && (proxyKey(p.proxy?.host, p.proxy?.port) === at || ips.has(p.ip))).length + 1;
+      ctx.log(`Chung proxy cùng domain: ${n} profile`, { key, level: n >= IP_CROWD ? 'warn' : 'info' });
+      if (n >= IP_CROWD) ctx.log(`${n} profile chung một IP`, { key, level: 'warn' });
+    }
     ctx.info?.(key, { name, proxy: { id: String(proxy.id), country, ...(reach.ok ? { ms: reach.ms } : { untested: reach.why }) } });
-    ctx.update(key, 'working', `tạo profile, nước ${country}`);
+    stepTo(ctx, key, 'create', `tạo profile, nước ${country}`);
     const keep = (id, no) => recent.set(id, { id, no: String(no ?? ''), name, proxy: { host: proxy.host, port: proxy.port }, at: Date.now() });
     let created;
     try {
       const groupIdNow = await groupId_(group); // a new group is made here: a profile is really about to exist
       sent?.add(key);
-      created = await ads.createProfile({ ...(name ? { name } : {}), group_id: groupIdNow, proxyid: proxy.id, remark: REMARK_UNCHECKED }, { country, fresh: true }).catch((err) => {
+      created = await ads.createProfile({ ...(name ? { name } : {}), group_id: groupIdNow, proxyid: proxy.id, remark: REMARK_UNCHECKED, fingerprint_config: noiseFingerprint(noiseModeFor(t.noiseMode), hostOs) }, { country, fresh: true }).catch((err) => {
         // Marked here only: a full plan refusing the create itself is the one failure after which no profile exists.
         // The same words from any later write may not offer another try, or a second profile is made.
         if (!err.profile && quotaRefusal(err.message, { file: limitFile })) err.planFull = true;
@@ -1169,7 +1570,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
     applied?.set(key, created.applied ?? null);
     ctx.info?.(key, { no: String(created.profile_no ?? '') });
     rememberGate(id, { status: 'pending', email, passed: 0, total: 0, fails: [], reported: [], identity: null });
-    ctx.update(key, 'checking', `#${created.profile_no}: đang kiểm tra`);
+    stepTo(ctx, key, 'gate', `#${created.profile_no}: đang kiểm tra`, 'checking');
     let result;
     try {
       result = await runGate(ads, created, { seen: seenIdentities(state.gate, (pid) => !monitor.profile || Boolean(monitor.profile(pid)) || recent.has(pid) || store.byProfile?.(pid)) });
@@ -1235,9 +1636,22 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
     const bound = email ? linkMade(ctx, key, email, id, proxy.id) : false;
     // Only now: any write ends "freshly created and empty", and a failed profile must stay deletable.
     // Start pages too (owner 2026-12-03): written only after the gate, like any data. None = AdsPower's start page.
-    const tabs = t.tabs ?? [];
+    let tabs = t.tabs ?? [];
+    // Every profile made with an email, whichever way (owner 2026-12-07): one more start page, the page that reads that
+    // email. The link opens the mail to anyone holding it: it goes into the AdsPower tabs only, never the log or the job.
+    if (email) {
+      try {
+        const link = await readLinkOf(email);
+        if (link) tabs = [...tabs.filter((u) => u !== link).slice(0, MAX_TABS - 1), link];
+        else ctx.log('Email không có trang đọc thư', { key, level: 'warn' });
+      } catch (err) {
+        logDetail(err, `trang đọc thư ${id}`);
+        ctx.log('Chưa lấy được trang đọc thư', { key, level: 'warn' });
+      }
+    }
     // A new profile is light (owner 2026-12-04); written first, while the profile still counts as new.
     let notLight = false;
+    stepTo(ctx, key, 'after', 'giao diện, ghi chú');
     try {
       await ads.setNewProfileAppearance(id);
     } catch (err) {
@@ -1252,7 +1666,8 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
         logDetail(err, `ghi chú và trang mở ${id}`);
         ctx.log(`Chưa ghi ghi chú${tabs.length ? ', trang mở' : ''}. Sửa trong AdsPower`, { key, level: 'warn' });
       });
-    const saved = bound ? await firstSave(ctx, key, id)
+    if (bound) stepTo(ctx, key, 'save', 'lưu dữ liệu');
+    const saved = bound ? await firstSave(ctx, key, id, result.measurement ?? null)
       : email ? { ok: false, text: `CHƯA gắn được ${email}` } : { ok: true, text: 'chưa gắn email' };
     ctx.info?.(key, { score: score?.score ?? null, why: email && !bound ? 'Chưa gắn được email' : !saved.ok || unwritten || notLight ? 'Chưa lưu đủ' : '', retry: false });
     // The row says one sentence (what is missing, else that it passed); the facts go to the job log, a line each.
@@ -1260,12 +1675,19 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
     const unsaved = unwritten ? `CHƯA ghi ghi chú${tabs.length ? ', trang mở' : ''}` : saved.ok ? '' : saved.text;
     const missing = [unsaved, notLight ? 'CHƯA đặt giao diện sáng' : ''].filter(Boolean).join(' · ');
     ctx.update(key, missing ? 'warn' : 'done', missing || `Đã tạo · kiểm tra đạt ${gate.passed}/${gate.total}`);
+    // Owner 2026-12-07: a profile made with an email whose start pages open Claude logs in right after the create
+    // (type the email, read the link from the mail, open it in the profile), as before. Once the link is open the run
+    // stops and leaves the profile open: «khi dán link xong k cần thao tác gì cả, tất cả các việc sau tôi sẽ làm».
+    if (bound && !unwritten && opensClaude(tabs)) { // tabs as written: a full list may have lost its last page
+      loginAfter?.push({ id, email });
+      ctx.log('Tiếp theo: đăng nhập Claude', { key });
+    }
     return true;
   }
 
   /** Linking was all there was to do: that is a result, shown like one (and its end refreshes the page). */
   function skipJob(skipped, linked) {
-    return jobs.create({
+    return makeJob({
       kind: 'create',
       title: `Tự gắn ${linked.length} email`,
       items: skipped.map((s) => ({ key: s.key, label: s.label })),
@@ -1294,6 +1716,10 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
     }
     if (proxyTag && !views.some((v) => v.tags.includes(proxyTag))) throw new HttpError(400, 'Không có tag này');
     const back = heldBack(views, store, health);
+    // A pasted proxy that only emails of the row's root domain use may be shared (owner 2026-12-08).
+    const [proxies, profiles] = rows.some((r) => mailRoot(r.email)) ? await Promise.all([savedProxies(ads), profilesNow()]) : [null, null];
+    const mayShare = (saved, row) => Boolean(proxies) && Boolean(mailRoot(row.email))
+      && !usedProxyIds(proxies, profiles, store.find(row.email), { share: row.email }).includes(String(saved.proxyId));
     const picked = new Set(rows.map((r) => r.picked).filter(Boolean));
     const used = new Set();
     const auto = [];
@@ -1301,14 +1727,16 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
     for (const row of rows) {
       if (row.picked) continue;
       if (list && at < list.length) {
-        const saved = checkLine(list[at], row, views, back);
+        const saved = checkLine(list[at], row, views, back, mayShare);
         if (saved && picked.has(String(saved.proxyId))) throw new HttpError(409, `Dòng ${list[at].line}: trùng proxy chọn tay`);
         if (saved) used.add(String(saved.proxyId));
         at++;
         continue;
       }
       const own = row.email ? store.find(row.email)?.proxyId : null;
-      const kept = own && views.find((v) => String(v.proxyId) === String(own) && v.usedBy === 0 && !otherType(v.type) && languagesForCountry(v.country) && (!proxyTag || v.tags.includes(proxyTag)));
+      // Its own proxy is kept while unused, or used only by its root-domain mates (createOnProxy: ownProxyFree).
+      const mine = (v) => v.usedBy === 0 || (proxies && ownProxyFree(proxies, profiles, store.find(row.email), String(own)));
+      const kept = own && views.find((v) => String(v.proxyId) === String(own) && mine(v) && !otherType(v.type) && languagesForCountry(v.country) && (!proxyTag || v.tags.includes(proxyTag)));
       if (!kept) auto.push(row);
     }
     for (const test of [false, true]) {
@@ -1358,20 +1786,29 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
 
   /** id -> the words a person knows a saved proxy by: its name, else its host. Never "#N". */
   async function proxyNames() {
-    const list = await savedProxies(ads).catch(() => []);
+    return namesFrom(await savedProxies(ads).catch(() => []));
+  }
+  /** The same words from a list the caller holds: { id, remark, host } each. */
+  function namesFrom(list) {
     return (id) => {
       const p = list.find((x) => x.id === String(id));
       const name = p?.remark?.trim();
       return (name && !/^#?\d+$/.test(name) ? safeText(name) : String(p?.host ?? '').split('@').pop()) || 'Proxy';
     };
   }
-  /** One PROBE profile per proxy (rule 1, second exception), inside the job of ctx. -> {failed, leftOver}. */
-  async function probeIds(ctx, ids) {
-    const named = await proxyNames();
+  let probing = 0; // proxies being probed right now, by any job (a create measures its pasted list too)
+  let probesClosed = false; // the server is stopping: no further probe starts
+  /**
+   * One PROBE profile per proxy (rule 1, second exception), inside the job of ctx. -> {failed, leftOver}.
+   * A row carries its country once its probe is deleted: the page does not wait for the tidying that follows.
+   */
+  async function probeIds(ctx, ids, { names } = {}) {
+    const named = names ?? await proxyNames();
     let stopped = null;
     let failed = 0;
     for (const id of ids) {
       const key = `proxy:${id}`;
+      if (probesClosed) stopped ??= 'STOPPING';
       if (stopped) {
         ctx.update(key, 'skipped', STOP_TEXT[stopped] ?? 'Đã dừng');
         continue;
@@ -1381,7 +1818,15 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
       let res;
       let kept = [];
       try {
-        const out = await ads.probeUnmeasuredProxies({ proxyIds: [id] });
+        probing++;
+        const out = await ads.probeUnmeasuredProxies({
+          proxyIds: [id],
+          onCountry: ({ country, profileId }) => {
+            monitor.forget?.(profileId); // deleted: it takes no slot of the plan any more
+            api.onCountry?.(); // the kept copies of the proxy list are old from now on
+            ctx.update(key, 'working', country);
+          },
+        });
         res = out.results[0] ?? { status: 'skipped' };
         kept = out.kept ?? [];
         stopped = out.stopped ?? null; // PROBE_NO_SLOT (a full plan stays full) or PROBE_KEPT (a probe left behind)
@@ -1390,6 +1835,8 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
         logDetail(err, `proxy #${id}`);
         res = { status: 'failed', code: err.code ?? 'ERROR', message: err.message, profileId: err.profileId, probeDeleted: err.probeDeleted };
         stopped = err.code ?? 'ERROR';
+      } finally {
+        probing--;
       }
       // A probe left behind (refused direct delete, opened from outside: PROBE_OPENED_ELSEWHERE) is the owner's to retire.
       const leftIds = [...new Set([...kept.map((k) => k.profileId), ...(res.profileId && res.probeDeleted === false ? [res.profileId] : [])].filter(Boolean))];
@@ -1423,13 +1870,25 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
   }
 
   /** Refuses when `total` new real accounts could not all get a proxy, by the rules createOne applies. */
-  async function requireProxyRoom(total, proxyTag) {
-    const [proxies, countries] = [await savedProxies(ads), await proxyCountryMap()];
+  // pre: reads already started by the caller (promises); what is missing is read here, all at once. The book
+  // (proxyBook) needs no country map: its list carries each proxy's country.
+  // picked: proxy ids picked by hand for some of these rows; those rows need no unused proxy (a pick may be shared by
+  // emails of one root domain), and the picked proxies are not counted as free for the others.
+  async function requireProxyRoom(total, proxyTag, pre = {}, picked = []) {
+    const mine = new Set(picked.map(String));
+    total -= picked.length;
+    if (total <= 0) return;
+    const [proxies, profiles, views, countries] = await Promise.all([
+      pre.proxies ?? savedProxies(ads),
+      pre.profiles ?? profilesNow(),
+      proxyBook ? pre.views ?? ads.listProxies() : null,
+      proxyBook ? null : pre.countries ?? proxyCountryMap(),
+    ]);
     const flagged = new Set([...proxyHistory(proxies, store.removed())].filter(([, h]) => h.needsChange).map(([pid]) => pid));
-    const used = usedProxyIds(proxies, await profilesNow());
+    const used = usedProxyIds(proxies, profiles);
     if (proxyBook) {
-      const skip = new Set([...takenProxies(flagged), ...used, ...health.downIds(proxies)]);
-      const unused = (await ads.listProxies()).filter((p) => !p.test && p.usedBy === 0 && !skip.has(String(p.proxyId))
+      const skip = new Set([...takenProxies(flagged), ...used, ...health.recentDownIds(proxies), ...mine]);
+      const unused = views.filter((p) => !p.test && p.usedBy === 0 && !skip.has(String(p.proxyId))
         && (!proxyTag || p.tags.includes(proxyTag)));
       const usable = unused.filter((p) => !otherType(p.type));
       const free = usable.filter((p) => languagesForCountry(p.country)).length;
@@ -1437,7 +1896,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
       if (free < total) throw new HttpError(400, refusedShort(total - free, proxyTag, noLanguage, unused.length - usable.length));
       return;
     }
-    const skip = new Set([...flagged, ...otherTypes(proxies), ...used]);
+    const skip = new Set([...flagged, ...otherTypes(proxies), ...used, ...sameEndpoint(proxies, [...mine])]);
     const free = new Set(proxies.filter((p) => !p.test && !skip.has(p.id) && proxyCountryOf(countries, p.id)).map((p) => proxyKey(p.host, p.port))).size;
     if (free < total) throw new HttpError(400, refusedShort(total - free));
   }
@@ -1447,22 +1906,59 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
    * taken back, so every check and every read that can refuse comes first: making them is the last step before the
    * vault is written and the job exists, and nothing after it refuses.
    */
-  async function createWithNewMail({ total, newEmail, groupId, groupName, shared, own, proxyTag, proxyLines, slots: rawSlots }) {
+  async function createWithNewMail({ total, newEmail, groupId, groupName, shared, own, proxyTag, proxyLines, slots: rawSlots, noiseMode }) {
     if (!Number.isInteger(total) || total < 1 || total > MAX_CREATE) throw new HttpError(400, `Số lượng từ 1 đến ${MAX_CREATE}`);
     // Order: what was typed, then room, proxies and domain; mailboxes are made only when nothing can refuse any more.
     const asked = cleanNewMail(newEmail, total);
+    const mailAt = (i) => (asked.names[i] && asked.domain ? `${asked.names[i]}@${asked.domain}` : ''); // its root is all that is read
     const slots = cleanSlots(rawSlots, total);
     requireSlots(total);
-    // Proxy room (grader 2026-12-03): no mailbox is made for a profile that could get no proxy.
-    if (!proxyLines && !proxyTag) await requireProxyRoom(total, proxyTag); // a tag or a pasted list is checked below
-    await checkSlots(slots, (i) => isTestEmail(asked.names[i] ?? ''));
-    const list = await checkWay(Array.from({ length: total }, (_, i) => ({ test: isTestEmail(asked.names[i] ?? ''), picked: slots[i] })), { proxyTag, proxyLines });
-    const target = await mailTarget(asked);
-    await requireKernels(); // refused now, not in the job after the mailboxes exist
-    const reads = await readsForAdd();
+    // Owner 2026-12-07: a mailbox about to be made has no profile, bundle or bin entry to link to, so the recycle bin and
+    // the saved bundles are not read (readsForAdd). What can refuse is read once each, all at the same time; the
+    // refusal shown is the first in the order below, as when they ran one after another. Times go to the server log.
+    const took = [];
+    const started = Date.now();
+    const timed = async (label, fn) => {
+      const at = Date.now();
+      try {
+        return await fn();
+      } finally {
+        took.push(`${label} ${((Date.now() - at) / 1000).toFixed(1)}s`);
+      }
+    };
+    const room = !proxyLines && !proxyTag; // a tag or a pasted list is checked by checkWay
+    const named = slots.some(Boolean);
+    const pre = {
+      proxies: timed('proxy đã lưu', () => savedProxies(ads)),
+      profiles: room || named ? timed('danh sách profile', () => profilesNow()) : null,
+      views: room && proxyBook ? timed('sổ proxy', () => ads.listProxies()) : null,
+      countries: (room && !proxyBook) || named ? timed('nước proxy', () => proxyCountryMap()) : null,
+    };
+    const pending = [
+      // Proxy room (grader 2026-12-03): no mailbox is made for a profile that could get no proxy.
+      room ? requireProxyRoom(total, proxyTag, pre, slots.filter(Boolean)) : null,
+      checkSlots(slots, (i) => isTestEmail(asked.names[i] ?? ''), pre, mailAt),
+      timed('cách gán proxy', () => checkWay(Array.from({ length: total }, (_, i) => ({ email: mailAt(i), test: isTestEmail(asked.names[i] ?? ''), picked: slots[i] })), { proxyTag, proxyLines })),
+      timed('tên miền', () => mailTarget(asked)),
+      timed('nhân Chrome', () => requireKernels()), // refused now, not in the job after the mailboxes exist
+      timed('hộp thư', () => listMailboxes().catch(() => null)),
+      ...Object.values(pre),
+    ];
+    const settled = await Promise.allSettled(pending);
+    serverNote(`chuẩn bị email mới: ${((Date.now() - started) / 1000).toFixed(1)}s (${took.join(', ')})`);
+    const failed = settled.find((r) => r.status === 'rejected');
+    if (failed) throw failed.reason;
+    const [, , { value: list }, { value: target }, , { value: boxes }] = settled;
+    // The email must not exist in the email system yet (owner 2026-12-07): a name typed with one domain is checked here.
+    const have = new Set((boxes ?? []).map((m) => String(m.email).toLowerCase()));
+    const dup = target.domain && !target.subs ? asked.names.filter(Boolean).map((n) => `${n}@${target.domain}`).find((e) => have.has(e)) : null;
+    if (dup) throw new HttpError(409, `Email đã có: ${dup}`);
+    const meta = Object.fromEntries((boxes ?? []).map((m) => [m.email, { expiresAt: m.expiresAt, tag: m.tag, category: m.category }]));
+    const reads = { boxes, meta, proxies: await pre.proxies, bin: [], bundles: new Map() };
     const group = groupWanted(groupId, groupName);
     requireSlots(total);
     const { tag } = asked;
+    earlyPhase('mail'); // the mailbox is made only here, after every check above (owner 2026-12-06: only on the click)
     const made = await makeMailboxes(total, { tag, ...target, ...(asked.names.some(Boolean) ? { localParts: asked.names } : {}) });
     if (!made.emails.length) throw new HttpError(502, 'Không tạo được hộp thư nào');
     const notes = [];
@@ -1474,7 +1970,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
     const skipped = accs.filter((a) => a.profileId).map((a) => ({ key: a.email, label: a.email, detail: EMAIL_KIND_TEXT.has }));
     if (!todo.length) return skipJob(skipped, added.linked);
     const pick = new Map(made.emails.map((e, i) => [e, slots[made.made?.[i] ?? i]]).filter(([, id]) => id));
-    return createJob(emailTargets(todo, { pick, shared, own, proxyTag }), { group, skipped, notes, list, title: emailTitle(todo) });
+    return createJob(emailTargets(todo, { pick, shared, own, proxyTag, noiseMode }), { group, skipped, notes, list, title: emailTitle(todo) });
   }
 
   function rememberLogin(id, site, r) {
@@ -1533,7 +2029,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
     },
 
     /** Check login on a site; with login=true, log logged-out profiles back in. */
-    check({ profileIds, site = 'claude.ai', login = false, emails = {}, show = false }) {
+    check({ profileIds, site = 'claude.ai', login = false, emails = {}, show = false, handOver = false }) {
       const profiles = pickProfiles(profileIds);
       refuseGated(profiles);
       // Login may stop on an hCaptcha that only a person can solve, in the visible window
@@ -1560,9 +2056,9 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
           await each(ctx, profiles.map((p) => p.id), async (id) => {
             const p = profiles.find((x) => x.id === id);
             refuseGated([p]);
-            const r = await checkProfile({ ads, monitor }, ctx, p, { site, login, email: emailOf[id], show });
+            const r = await checkProfile({ ads, monitor }, ctx, p, { site, login, email: emailOf[id], show, handOver: login && handOver });
             ctx.update(id, r.status, r.detail);
-            ctx.log(`Kết quả: ${r.detail}`, { key: id, level: ['ok', 'logged-in'].includes(r.status) ? 'info' : 'warn' });
+            ctx.log(`Kết quả: ${r.detail}`, { key: id, level: ['ok', 'logged-in', 'done'].includes(r.status) ? 'info' : 'warn' });
             tally[r.status] = (tally[r.status] ?? 0) + 1;
             if (r.status !== 'skipped') rememberLogin(id, site, r);
           });
@@ -1640,6 +2136,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
     restore({ files, recreate = false, allowRecreate = false, test = false, groupId, name, cache = true, verify = true }) {
       const list = [...new Set([].concat(files ?? []))];
       if (!list.length) throw new HttpError(400, 'Chưa chọn dữ liệu đã lưu');
+      if (list.length > MAX_RESTORE) throw new HttpError(400, `Tối đa ${MAX_RESTORE} profile mỗi lần`);
       const bundles = list.map((f) => {
         const p = bundlePath(f);
         const b = loadBundle(p);
@@ -1649,16 +2146,38 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
       const claims = bundles.flatMap((b) => [`bundle:${b.file}`, b.sourceId]);
       return jobs.create({
         kind: 'restore',
-        title: `Khôi phục${recreate ? ' mới' : ''} ${bundles.length === 1 ? `profile #${bundles[0].no}` : count(bundles.length, 'tài khoản')}`,
+        title: `Khôi phục${recreate ? ' mới' : ''} ${bundles.length === 1 ? `profile #${bundles[0].no}` : count(bundles.length, 'profile')}`,
         items: bundles.map((b) => ({ key: b.file, label: b.label })),
         claims,
         run: async (ctx) => {
+          const brought = new Set(); // profiles this job has brought back: they take a slot before the list shows them
+          // The proxy a profile comes back with must not be on another profile (see oldProxyTaken); one that is not known is not compared.
+          let taken;
+          try {
+            const gone = bundles.filter((x) => !monitor.profile(x.sourceId)).map((x) => x.sourceId);
+            const proxyOf = (id) => { try { const c = loadBundle(bundles.find((x) => x.sourceId === id).path).config?.user_proxy_config; return { host: c?.proxy_host, port: c?.proxy_port }; } catch { return null; } };
+            taken = gone.length ? await oldProxyTaken(gone, proxyOf) : new Map();
+          } catch (err) {
+            logDetail(err, 'đọc proxy cũ trước khi khôi phục');
+            taken = null;
+          }
           const r = await each(ctx, bundles.map((b) => b.file), async (f) => {
-            ctx.update(f, 'working', recreate ? 'tạo profile mới' : 'tìm trong thùng rác');
             const b = bundles.find((x) => x.file === f);
+            const wasHere = Boolean(monitor.profile(b.sourceId));
+            if (!wasHere) {
+              if (!taken) throw new RowError('Chưa đọc được proxy: thử lại');
+              if (taken.has(b.sourceId)) {
+                ctx.log(OLD_PROXY_TAKEN, { key: f, level: 'warn' });
+                throw new RowError(OLD_PROXY_TAKEN);
+              }
+            }
+            // Asked again before EACH row: when the slots are gone the rest end "Hết chỗ" and nothing is sent.
+            if (!wasHere && slotsLeft(brought) < 1) throw noRoom();
+            ctx.update(f, 'working', recreate ? 'tạo profile mới' : 'tìm trong thùng rác');
             let res;
             try {
               const bundle = loadBundle(b.path);
+              ctx.sent?.([f]); // from here a dead server leaves this row unknown ("Chưa rõ"), never restored again by itself
               res = await restoreProfile(ads, bundle, {
                 lock: lockOf(bundle),
                 recreate, allowRecreate: recreate || allowRecreate, test, cache,
@@ -1671,9 +2190,26 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
                 logDetail(err, 'khôi phục');
                 throw new RowError('Không còn trong thùng rác');
               }
+              // The profile came back but its data folder could not be copied: it is restored, without its login.
+              if (!recreate && !wasHere && cache && loadBundle(b.path).cache && (await ads.getProfile(b.sourceId))) {
+                logDetail(err, `chép lại dữ liệu ${b.sourceId}`);
+                brought.add(b.sourceId);
+                ctx.log(copyWhy(err), { key: f, level: 'warn' });
+                monitor.tick({ full: true });
+                return ctx.update(f, 'done', RESTORED_LOST);
+              }
               throw err;
             }
-            const how = { 'already-exists': 'Profile vẫn còn', 'recycle-bin': 'Lấy từ thùng rác', recreated: 'Tạo lại từ bản lưu' }[res.method] ?? res.method;
+            if (res.method !== 'already-exists' && res.profile_id) brought.add(res.profile_id);
+            const how = { 'already-exists': 'Profile vẫn còn', 'recycle-bin': res.cacheRestored ? RESTORED : RESTORED_LOST, recreated: 'Tạo lại từ bản lưu' }[res.method] ?? res.method;
+            if (res.method === 'recycle-bin' && !res.cacheRestored) ctx.log('Bản lưu không có dữ liệu', { key: f, level: 'warn' });
+            if (res.cacheRestored) {
+              const saved = savedOn(loadBundle(b.path).exported_at);
+              if (saved) {
+                ctx.log(saved, { key: f });
+                ctx.info?.(f, { saved });
+              }
+            }
             ctx.log(`${how} · #${res.profile_no ?? '?'} ${res.name ?? ''}`, { key: f });
             let locked = null;
             let done = async () => {};
@@ -1701,7 +2237,12 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
                 const [st, detail] = await runFidelity(ctx, f, res.profile_id, f, {
                   hintsWritten: res.method === 'recreated' ? res.clientHints?.written === true : undefined,
                 });
-                ctx.update(f, st, detail);
+                if (res.method === 'recycle-bin') {
+                  // The same two outcomes as every restore; the comparison's verdict goes to the log, and a bad one still shows.
+                  ctx.log(detail, { key: f });
+                  if (['match', 'known-diff', 'partial'].includes(st)) ctx.update(f, 'done', how);
+                  else ctx.update(f, st, res.cacheRestored ? detail : `${detail} · mất đăng nhập`);
+                } else ctx.update(f, st, detail);
               } else {
                 const cc = res.cookieCheck;
                 const g = res.method === 'recreated' ? await rebuiltGate(ctx, f, res.profile_id, loadBundle(b.path)) : null;
@@ -1715,7 +2256,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
             }
           });
           monitor.tick({ full: true });
-          return r;
+          return endSummary(ctx, r);
         },
       });
     },
@@ -1757,30 +2298,63 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
     // the second delete, i.e. 30 days left again. deleteAgain=false only restores (accounts deleted
     // outside this tool, which have no bundle to restore from).
     async renew({ profileIds, deleteAgain = true }) {
-      const ids = [...new Set([].concat(profileIds ?? []).map(String))];
-      if (!ids.length) throw new HttpError(400, 'Chưa chọn tài khoản');
+      const ids = [...new Set([].concat(profileIds ?? []).filter((x) => x !== null && x !== undefined && String(x).trim()).map(String))];
+      if (!ids.length) throw new HttpError(400, 'Chưa chọn profile nào');
+      if (ids.length > MAX_RESTORE) throw new HttpError(400, `Tối đa ${MAX_RESTORE} profile mỗi lần`);
       for (const id of ids) if (monitor.profile(id)) throw new HttpError(400, `${id} đang có profile rồi`);
-      requireSlots(deleteAgain ? 1 : ids.length);
       if (!deleteAgain) {
+        // The whole batch is checked BEFORE the first command: every id is in the bin now, and the slots are enough.
+        forgetRecycleBin();
+        const inBin = new Map((await recycleBin(ads)).map((x) => [String(x.profile_id), x]));
+        const missing = ids.filter((id) => !inBin.has(id));
+        if (missing.length) throw new HttpError(404, missing.length === 1 ? `${missing[0]} không còn trong thùng rác` : `Thiếu ${missing.length} profile trong thùng rác`);
+        requireSlots(ids.length);
         return jobs.create({
           kind: 'restore',
-          title: `Khôi phục từ thùng rác · ${count(ids.length, 'tài khoản')}`,
-          items: ids.map((id) => ({ key: id, label: id })),
+          title: `Khôi phục từ thùng rác · ${count(ids.length, 'profile')}`,
+          items: ids.map((id) => ({ key: id, label: `#${inBin.get(id).profile_no} ${inBin.get(id).name ?? ''}`.trim() })),
           claims: ids,
           run: async (ctx) => {
+            const brought = new Set();
+            let taken;
+            try {
+              taken = await oldProxyTaken(ids);
+            } catch (err) {
+              logDetail(err, 'đọc proxy cũ trước khi khôi phục');
+              taken = null;
+            }
             const r = await each(ctx, ids, async (id) => {
+              // Before any command for this row: the proxy it comes back with must not be on another profile.
+              if (!taken) throw new RowError('Chưa đọc được proxy: thử lại');
+              if (taken.has(id)) {
+                ctx.log(OLD_PROXY_TAKEN, { key: id, level: 'warn' });
+                throw new RowError(OLD_PROXY_TAKEN);
+              }
+              // Asked again before EACH command: when the slots are gone the rest end "Hết chỗ" and nothing is sent.
+              if (slotsLeft(brought) < 1) throw noRoom();
               const hit = await findInRecycleBin(ads, id);
               if (!hit) throw new RowError('Không còn trong thùng rác');
               const groupId = monitor.groups.find((g) => g.name === hit.group_name)?.id ?? '0';
+              ctx.sent?.([id]); // from here a dead server leaves this row unknown; never restored again by itself
               const back = await restoreFromRecycleBin(ads, id, groupId);
-              ctx.log(`#${back.profile_no} ${back.name}: không đối chiếu`, { key: id });
-              ctx.update(id, 'done', 'Đã khôi phục, mất dữ liệu');
+              brought.add(id);
+              const owner = store.byProfile(id); // its email holds the proxy again (it was let go at the delete)
+              if (owner && !owner.proxyId && owner.freedProxyId) store.setProxy(owner.email, owner.freedProxyId);
+              // One rule for every restore: the data folder is copied back when a saved copy exists, and the outcome says which.
+              const put = putDataBack(id);
+              ctx.log(`#${back.profile_no} ${back.name}: không đối chiếu${put.copied ? ' · dữ liệu trình duyệt chép lại' : ` · ${put.why}`}`, { key: id, level: put.copied ? 'info' : 'warn' });
+              if (put.saved) {
+                ctx.log(put.saved, { key: id });
+                ctx.info?.(id, { saved: put.saved });
+              }
+              ctx.update(id, 'done', put.copied ? RESTORED : RESTORED_LOST);
             });
             monitor.tick({ full: true });
-            return r;
+            return endSummary(ctx, r);
           },
         });
       }
+      requireSlots(1);
       // Renewing is an account's upkeep: profiles with no email can only be restored (TEST exempt).
       const bin = new Map((await recycleBin(ads)).map((x) => [String(x.profile_id), x]));
       for (const id of ids) {
@@ -1792,27 +2366,40 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
       }
       return jobs.create({
         kind: 'renew',
-        title: `Gia hạn thùng rác · ${count(ids.length, 'tài khoản')}`,
+        title: `Gia hạn thùng rác · ${count(ids.length, 'profile')}`,
         items: ids.map((id) => ({ key: id, label: id })),
         claims: ids,
         run: async (ctx) => {
           let failed = 0;
+          let taken = null;
+          try {
+            taken = await oldProxyTaken(ids);
+          } catch (err) {
+            logDetail(err, 'đọc proxy cũ trước khi gia hạn');
+          }
           for (const [i, id] of ids.entries()) {
             ctx.checkCancel();
             let back = null; // set once the profile is out of the recycle bin
             try {
+              if (!taken) throw new RowError('Chưa đọc được proxy: thử lại');
+              if (taken.has(id)) throw new RowError(OLD_PROXY_TAKEN);
               ctx.update(id, 'working', 'tìm trong thùng rác');
               const hit = await findInRecycleBin(ads, id);
               if (!hit) throw new RowError('Không còn trong thùng rác');
               const groupId = monitor.groups.find((g) => g.name === hit.group_name)?.id ?? '0';
               // Newest saved copy of its browser data: the delete removed the folder, and retire
               // must not back up an empty one over it.
-              const withCache = listBundles().find((b) => !b.error && b.source.id === id && b.cache);
+              const withCache = cacheBundleFor(id);
               ctx.update(id, 'working', `khôi phục #${hit.profile_no} (còn ${hit.daysLeft} ngày)`);
               back = await restoreFromRecycleBin(ads, id, groupId);
               if (withCache) {
                 ctx.update(id, 'working', 'chép lại dữ liệu trình duyệt');
-                restoreCache(loadBundle(bundlePath(withCache.file)).cache, id);
+                const put = putDataBack(id);
+                if (!put.copied) {
+                  // Retiring now would save an empty folder over the saved copy: stop, the profile stays restored (rule 1).
+                  ctx.log(`#${back.profile_no} ${back.name}: ${put.why}`, { key: id, level: 'error' });
+                  throw new RowError('Mất đăng nhập: chưa xóa lại');
+                }
               }
               ctx.update(id, 'working', 'lưu dữ liệu rồi xóa lại');
               const { bundle } = await toolOpen(id, () => retireProfile(ads, id, { measure: true, cache: true }));
@@ -1827,7 +2414,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
               if (back && !back.retired) {
                 // Rule 1: a refused retire is reported, never worked around. The profile stays restored.
                 logDetail(err, `gia hạn ${id}: không xóa lại được`);
-                const msg = 'Chưa xóa lại được: đã dừng';
+                const msg = err instanceof RowError ? err.message : 'Chưa xóa lại được: đã dừng';
                 ctx.update(id, 'error', msg);
                 ctx.log(`#${back.profile_no} còn trong AdsPower`, { key: id, level: 'error' });
                 for (const rest of ids.slice(i + 1)) ctx.update(rest, 'skipped', 'Chưa chạy: đã dừng');
@@ -1909,6 +2496,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
           if (fresh) {
             profileNo = String(fresh.profile_no ?? '');
             if ((await ads.getActive(id)).active) throw new RowError('Profile đang mở: đóng trước');
+            await keepCountries([fresh]);
             if (!noteProxies(ctx, [fresh])) {
               ctx.info?.(key, { retry: true });
               throw new RowError(NOT_NOTED);
@@ -1937,7 +2525,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
           store.save.flush();
           ctx.log(how, { key });
           if (px) ctx.log(`Proxy ${proxyWord(proxies, px.id)} cần đổi`, { key, level: 'warn' });
-          ctx.update(key, 'done', `Đã xóa · hẳn ngày ${new Date(tomb.purgeAt).toLocaleDateString('vi-VN')}`);
+          ctx.update(key, 'done', `Đã xóa · hẳn ngày ${new Date(tomb.purgeAt).toLocaleDateString({ en: 'en-GB', zh: 'zh-CN' }[store.settings.lang] ?? 'vi-VN')}`);
           monitor.tick({ full: true });
         }),
       });
@@ -2021,6 +2609,32 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
       });
     },
 
+    /**
+     * A profile renamed to an email (profile-edit.js, owner 2026-12-08): that email becomes the profile's own. Added to
+     * the vault when it is not there, then linked and saved for the first time, as "add emails" links by name. Nothing
+     * is linked when the email already has another profile or the profile already has another email.
+     */
+    async linkByName({ profileId, email }) {
+      const id = String(profileId);
+      const addr = String(email ?? '').trim().toLowerCase();
+      if (!EMAIL_RE.test(addr)) return { ok: false, text: 'Không phải email' };
+      const mine = store.byProfile(id);
+      if (mine) return mine.email === addr ? { ok: true, text: `Đã gắn ${addr}` } : { ok: false, text: `Profile đã gắn ${mine.email}` };
+      if (jobs.claims?.has(`email:${addr}`)) return { ok: false, text: `Đang bận: ${addr}` };
+      const had = store.find(addr);
+      if (had?.profileId) return { ok: false, text: `${addr} đã gắn profile khác` };
+      const p = monitor.profile(id);
+      if (!p) return { ok: false, text: 'Không thấy profile' };
+      const proxies = await savedProxies(ads); // read before the vault is written
+      // Looked at again after the read: nothing above may have linked either side meanwhile (no email left unlinked).
+      if (store.byProfile(id) || store.find(addr)?.profileId || jobs.claims?.has(`email:${addr}`)) return { ok: false, text: 'Chưa gắn được email' };
+      if (!store.find(addr)) store.add([addr]);
+      store.link(addr, id, proxyIdOf(proxies, p));
+      monitor.publish();
+      const saving = api.saveFirst({ profileId: id });
+      return { ok: true, text: saving ? `Đã gắn ${addr}` : `Đã gắn ${addr} · chưa lưu` };
+    },
+
     /** What each row of a create run was sent: { key: applied | null }. null: the run is no longer held in memory. */
     appliedOf(jobId) {
       const run = runs.get(String(jobId));
@@ -2062,7 +2676,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
     },
 
     /** Create `count` profiles that have no email yet: name = prefix + counter, proxy picked within the limit. */
-    createByCount({ prefix: rawPrefix, count: n, groupId, groupName, tabs = [], name: exact, proxyTag = '', slots = [], list = null }) {
+    createByCount({ prefix: rawPrefix, count: n, groupId, groupName, tabs = [], name: exact, proxyTag = '', slots = [], list = null, noiseMode }) {
       const prefix = countPrefix(rawPrefix);
       const total = Number(n);
       if (!Number.isInteger(total) || total < 1 || total > MAX_CREATE) throw new HttpError(400, `Số lượng từ 1 đến ${MAX_CREATE}`);
@@ -2079,7 +2693,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
       const run = crypto.randomUUID().slice(0, 8);
       const targets = names.map((name, i) => {
         const key = name || `blank:${run}:${i + 1}`;
-        return { key, label: name || `Profile ${i + 1}`, email: null, name, test: name.startsWith('TEST'), claim: name ? `name:${name.toLowerCase()}` : key, tabs: startTabs, proxyTag: tag, proxyId: slots[i] ?? null };
+        return { key, label: name || `Profile ${i + 1}`, email: null, name, test: name.startsWith('TEST'), claim: name ? `name:${name.toLowerCase()}` : key, tabs: startTabs, proxyTag: tag, proxyId: slots[i] ?? null, noiseMode: noiseModeFor(noiseMode) };
       });
       const what = names[0] ? ` · ${names[0]}${total > 1 ? ` … ${names.at(-1)}` : ''}` : '';
       return createJob(targets, { group, list, title: `Tạo ${total} profile chưa gắn email${what}` });
@@ -2090,8 +2704,13 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
      * email whose name matches an existing profile is linked to it, as in addEmails) and create a profile for
      * each one that has none. What gets no profile is shown as a skipped row of the job.
      */
-    async quickCreate({ mode, emails, prefix, count: n, groupId, groupName: rawGroup, proxies: picks, proxyIds, name, tabs: rawTabs, rowTabs = {}, newEmail = null, saveTabs = false, proxyTag: rawTag = '', proxyLines: rawLines = '' }) {
+    async quickCreate(request) {
+      let { mode, emails, prefix, count: n, groupId, groupName: rawGroup, proxies: picks, proxyIds, name, tabs: rawTabs, rowTabs = {}, newEmail = null, saveTabs = false, proxyTag: rawTag = '', proxyLines: rawLines = '', noiseMode: rawMode } = request;
       if (mode !== 'count' && mode !== 'email') throw new HttpError(400, `Kiểu tạo không hợp lệ: ${mode}`);
+      if (request.early === true && !earlyRun.getStore()) return startEarly(request);
+      // The noise mode (owner 2026-12-06: middle / batch / clean): always explicit from here on, refused before anything is
+      // written where the host does not allow it. Not sent (an older page) = this host's default, not an implicit one.
+      const noiseMode = askedNoiseMode(rawMode);
       // Owner 2026-12-03: an email is optional, a proxy never is (createOne refuses a row it cannot give one).
       const tabs = cleanTabs(rawTabs);
       const proxyTag = askedTag(rawTag);
@@ -2105,9 +2724,26 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
         if (saveTabs) store.setStartTabs?.(tabs);
         return job;
       };
-      const list = mode === 'email' ? [].concat(emails ?? []).map((e) => String(e).trim()).filter(Boolean) : [];
+      let list = mode === 'email' ? [].concat(emails ?? []).map((e) => String(e).trim()).filter(Boolean) : [];
       if (list.length > MAX_ENTRIES) throw new HttpError(400, `Tối đa ${MAX_ENTRIES} dòng email`);
-      if (newEmail && !list.length) return done(await createWithNewMail({ total: mode === 'count' ? Number(n) : 1, newEmail, groupId, groupName, shared: tabs, own, proxyTag, proxyLines, slots: proxyIds }));
+      // "Tạo nhanh" with exactly one valid email in the name (owner 2026-12-06): a mailbox that exists is bound as "Dán email" does;
+      // else its domain must be one the email system lets us create on ("Email mới" then makes it, after every check); else refused.
+      // Reads only until the create call: the mailbox and its tag are made on the click, never earlier.
+      if (!list.length && !newEmail) {
+        const addr = mailInName(mode === 'count' ? prefix : name);
+        if (addr) {
+          if (mode === 'count' && Number(n) !== 1) throw new HttpError(400, 'Một email chỉ tạo một profile');
+          const route = await routeNameEmail(addr);
+          if (route.have) {
+            list = [addr];
+            mode = 'email';
+          } else {
+            newEmail = route.newEmail;
+            mode = 'email';
+          }
+        }
+      }
+      if (newEmail && !list.length) return done(await createWithNewMail({ total: mode === 'count' ? Number(n) : 1, newEmail, groupId, groupName, shared: tabs, own, proxyTag, proxyLines, slots: proxyIds, noiseMode }));
       if (!list.length) {
         const total = mode === 'count' ? Number(n) : 1;
         const slots = cleanSlots(proxyIds, Number.isInteger(total) ? total : 0);
@@ -2116,11 +2752,21 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
         await checkSlots(slots, () => asTest);
         const rows = Number.isInteger(total) && total >= 1 && total <= MAX_CREATE ? Array.from({ length: total }, (_, i) => ({ test: asTest, picked: slots[i] })) : [];
         const proxyList = await checkWay(rows, { proxyTag, proxyLines });
-        if (mode === 'count') return done(api.createByCount({ prefix, count: n, groupId, groupName, tabs, proxyTag, slots, list: proxyList }));
-        return done(api.createByCount({ count: 1, groupId, groupName, tabs, name: name ?? '', proxyTag, slots, list: proxyList }));
+        if (mode === 'count') return done(api.createByCount({ prefix, count: n, groupId, groupName, tabs, proxyTag, slots, list: proxyList, noiseMode }));
+        return done(api.createByCount({ count: 1, groupId, groupName, tabs, name: name ?? '', proxyTag, slots, list: proxyList, noiseMode }));
       }
       // Order of this path: read, look, refuse; only then write. A refused request leaves the vault as it was.
-      const reads = await readsForAdd();
+      // Owner 2026-12-07 («Có, sửa đi»): each list is read once, all started together (AdsPower's queue still takes them
+      // one a second); the refusal shown is the first in the order below, as before. Times go to the server log.
+      const clock = stopwatch();
+      const byWay = Boolean(proxyTag || proxyLines); // checked as a whole: every row gets a proxy, or nothing is written
+      const pre = {
+        proxies: ahead(clock.timed('proxy đã lưu', () => savedProxies(ads))),
+        countries: byWay ? null : ahead(clock.timed('nước proxy', () => proxyCountryMap())),
+        profiles: byWay ? null : ahead(clock.timed('danh sách profile', () => profilesNow())),
+        book: byWay || !proxyBook ? null : ahead(clock.timed('sổ proxy', () => ads.listProxies())),
+      };
+      const reads = await readsForAdd({ emails: list, pre, timed: clock.timed });
       // A NEW email that will only be linked (a listed profile, a recycle-bin entry or saved data of that name)
       // needs no slot. One already in the vault is never linked by name: it gets a new profile.
       const claimable = [
@@ -2139,13 +2785,13 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
       if (wanted.length > MAX_CREATE) throw new HttpError(400, `Tối đa ${MAX_CREATE} email mỗi lần`);
       const planned = wanted.map((r) => r.email);
       // A proxy picked for one email (owner 2026-12-03): a row whose pick breaks a rule is refused alone, the others go on.
-      const refused = planned.some((e) => pick.has(e)) ? await checkPicks(planned, pick) : new Map();
-      const named = refused.size ? await savedProxies(ads) : [];
+      const refused = planned.some((e) => pick.has(e)) ? await checkPicks(planned, pick, isTestEmail, { proxies: pre.proxies, countries: pre.countries ?? undefined, profiles: pre.profiles ?? undefined }) : new Map();
+      const named = refused.size ? reads.proxies : [];
       const why = (e) => `Proxy ${proxyWord(named, pick.get(e))}: ${refused.get(e)}`;
       const possible = planned.filter((e) => !refused.has(e));
-      const byWay = Boolean(proxyTag || proxyLines); // checked as a whole: every row gets a proxy, or nothing is written
-      const room = possible.length && !byWay ? await anyProxyFor(possible, pick, proxyTag) : null;
-      const proxyList = byWay ? await checkWay(possible.filter((e) => !store.find(e)?.profileId).map((e) => ({ email: e, test: isTestEmail(e), picked: pick.get(e) })), { proxyTag, proxyLines }) : null;
+      const room = possible.length && !byWay ? await anyProxyFor(possible, pick, proxyTag, pre) : null;
+      const proxyList = byWay ? await clock.timed('cách gán proxy', () => checkWay(possible.filter((e) => !store.find(e)?.profileId).map((e) => ({ email: e, test: isTestEmail(e), picked: pick.get(e) })), { proxyTag, proxyLines })) : null;
+      clock.say('chuẩn bị email có sẵn');
       // ---- nothing awaits from here to the job: what is checked here still holds when it is written ----
       const links = rows.filter((r) => r.kind === 'link').map((r) => r.email);
       let create = possible.filter((e) => !store.find(e)?.profileId);
@@ -2189,7 +2835,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
         }
       }
       if (!todo.length) return done(skipJob(skipped, added.linked));
-      return done(createJob(emailTargets(todo, { pick, shared: tabs, own, proxyTag }), { group, skipped, list: proxyList, title: emailTitle(todo) }));
+      return done(createJob(emailTargets(todo, { pick, shared: tabs, own, proxyTag, noiseMode }), { group, skipped, list: proxyList, title: emailTitle(todo) }));
     },
 
     /**
@@ -2198,27 +2844,34 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
      * here deletes anything; cancel stops before the next proxy. PROBE profiles still listed at the end (a refusal, a
      * crash earlier) are reported, never deleted: the owner retires them.
      * proxyIds: the proxies just added (Cài đặt › Proxy); left out: every unmeasured one, one such run at a time.
+     * known: what the add already read of those proxies ({ proxyId, name, host }), all of them without a country: nothing
+     * is read again before the job starts.
      */
-    async probeProxies({ proxyIds } = {}) {
+    async probeProxies({ proxyIds, known } = {}) {
       const asked = Array.isArray(proxyIds) ? new Set(proxyIds.map(String)) : null;
       if (!asked && jobs.claims?.get(PROBE_CLAIM)) throw new HttpError(409, 'Chờ cập nhật nước xong');
       requireSlots(1);
-      const countries = await proxyCountryMap();
-      const ids = [...countries].filter(([id, c]) => c.error === 'PROXY_COUNTRY_UNMEASURED' && (!asked || asked.has(String(id)))).map(([id]) => id).sort((a, b) => Number(a) - Number(b));
+      const ids = (asked && known ? [...asked]
+        : [...await proxyCountryMap()].filter(([id, c]) => c.error === 'PROXY_COUNTRY_UNMEASURED' && (!asked || asked.has(String(id)))).map(([id]) => id)).sort((a, b) => Number(a) - Number(b));
       if (!ids.length) throw new HttpError(400, 'Mọi proxy đã rõ nước');
+      const names = known ? namesFrom(known.map((p) => ({ id: String(p.proxyId), remark: p.name, host: p.host }))) : await proxyNames();
       return jobs.create({
         kind: 'probe',
         title: `${asked ? 'Thêm' : 'Cập nhật nước'} ${count(ids.length, 'proxy')}`,
-        items: await proxyNames().then((named) => ids.map((id) => ({ key: `proxy:${id}`, label: named(id) }))),
+        items: ids.map((id) => ({ key: `proxy:${id}`, label: names(id) })),
         claims: asked ? ids.map((id) => `${PROBE_CLAIM}:${id}`) : [PROBE_CLAIM],
         run: async (ctx) => {
-          const r = await probeIds(ctx, ids);
-          await monitor.tick?.({ full: true });
+          const r = await probeIds(ctx, ids, { names });
+          unhurried(() => monitor.tick?.({ full: true }))?.catch?.(() => {}); // the table is read again behind: the job does not wait
           // The result goes to the page with the job: counts only, no code, id or name.
           return r;
         },
       });
     },
+
+    /** How many probes are running: the shutdown waits for them (server-wiring.js). */
+    probing: () => probing,
+    stopProbing: () => { probesClosed = true; },
 
     /** The countries of these proxies, found inside the job that needs them (a pasted list). */
     measureProxies(ctx, ids) {
@@ -2255,6 +2908,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
             const isTest = String(fresh.name ?? '').startsWith(TEST_PREFIX);
             if (!isTest && confirmText(id, fresh.name) !== confirm?.[id]) throw new RowError('Tên đã đổi, không xóa');
             if ((await ads.getActive(id)).active) throw new RowError('Profile đang mở: không xóa');
+            await keepCountries([fresh]);
             if (mode === 'retire') {
               ctx.update(id, 'working', 'lưu dữ liệu rồi xóa');
               let saved;
@@ -2275,11 +2929,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
               await ads.deleteTestProfiles([id]);
               ctx.update(id, 'done', 'Đã xóa · thùng rác 30 ngày');
             }
-            recent.delete(id);
-            forgetRecycleBin(); // the vault, read again for the shorter list, finds it in the bin
-            monitor.forget?.(id);
-            markScoreDeleted(state, id);
-            persist();
+            bookDeleted(id); // the vault, read again for the shorter list, finds it in the bin; the proxy of the profile is let go
             ctx.log(`Đã xóa profile ${id}`, { key: id, level: 'warn' });
           });
           monitor.tick({ full: true });
@@ -2298,8 +2948,9 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
      * none open, none claimed by a running job (such a row is refused with its reason, the rest go on).
      * Per-row answer: 'done' (deleted), 'error' (refused or failed, with the reason), 'unknown' (sent, outcome not seen).
      */
-    deleteProfiles({ profileIds, save } = {}) {
+    deleteProfiles({ profileIds, save, keepProxy = false } = {}) {
       if (typeof save !== 'boolean') throw new HttpError(400, 'Chưa rõ có lưu không');
+      if (typeof keepProxy !== 'boolean') throw new HttpError(400, 'Chưa rõ có giữ proxy không');
       if (!Array.isArray(profileIds) || !profileIds.length) throw new HttpError(400, 'Chưa chọn profile nào');
       if (!profileIds.every((x) => typeof x === 'string')) throw new HttpError(400, 'Mã profile không hợp lệ');
       if (profileIds.length > TRASH_MAX) throw new HttpError(400, `Tối đa ${TRASH_MAX} profile một lần`);
@@ -2310,6 +2961,8 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
         else if (jobs.claims?.has(p.id)) refusedWhy.set(p.id, 'Đang có việc chạy.');
       }
       const go = profiles.filter((p) => !refusedWhy.has(p.id));
+      for (const p of profiles) keepProxyOf.delete(p.id); // an earlier request that never reached its delete leaves nothing behind
+      if (keepProxy) for (const p of go) keepProxyOf.add(p.id); // read by bookDeleted when the delete is booked (also a late settle)
       return jobs.create({
         kind: save ? 'retire' : 'delete',
         title: `Xóa ${who(profiles)}${save ? ' (lưu dữ liệu trước)' : ''}`,
@@ -2338,6 +2991,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
           // written, keeps the profile; the same delete may simply be asked again.
           const records = new Map(go.map((p) => [p.id, monitor.raw?.find((x) => String(x.profile_id) === p.id)]));
           const known = [...records].filter(([, record]) => record);
+          if (known.length) await keepCountries(known.map(([, record]) => record));
           const ids = known.length && noteProxies(ctx, known.map(([, record]) => record)) ? known.map(([id]) => id) : [];
           const unnoted = go.filter((p) => !ids.includes(p.id));
           for (const p of unnoted) {

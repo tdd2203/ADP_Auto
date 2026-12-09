@@ -5,6 +5,7 @@ import { maskProxyText } from './error-reply.js';
 import { restoreMasked } from './remark.js';
 import { createProfileAccess } from './profile-access.js';
 import { HttpError, RowError } from './jobs.js';
+import { EMAIL_RE } from './accounts.js';
 
 export const MAX_NAME = 100;
 // Starts that decide what may be done to a profile: the base layer takes every name starting "TEST" for a test one
@@ -45,12 +46,24 @@ function createEditor(deps, saving) {
 /**
  * @param {object} deps
  * @param {{byProfile:(id:string)=>object|null}} [deps.store] the vault: a linked profile is named after its email
+ * @param {(body:{profileId:string, email:string})=>Promise<{ok:boolean, text:string}>} [deps.linkName] actions.js
+ *   linkByName: a profile renamed to an email gets that email as its own (owner 2026-12-08)
  * @param {{wanted:(groupId:any, groupName:any)=>any, id:(wanted:any)=>Promise<string>}} deps.groups actions.js: an
  *   existing group by id or name, else a new one, made once however many ask for that name
  */
-export function createProfileEditor({ ads, monitor, jobs, store, groups, rereadMs }) {
+export function createProfileEditor({ ads, monitor, jobs, store, groups, linkName, rereadMs }) {
   const { edit, write, free, access } = createEditor({ ads, monitor, jobs, rereadMs }, new Set());
   const maskedName = (p) => maskProxyText(p.name, [p.user_proxy_config?.proxy_password]);
+
+  /** The email a rename gave the profile, linked in the vault; the name is written either way, so a refusal is only said. */
+  async function linked(id, email) {
+    if (!email || !linkName) return {};
+    try {
+      return { email: await linkName({ profileId: id, email }) };
+    } catch (err) {
+      return { email: { ok: false, text: err instanceof HttpError ? err.message : 'Chưa gắn được email' } };
+    }
+  }
 
   /** @param {{profileId:string, name:string, base:string}} body base: the shown name the person started from */
   async function rename({ profileId, name, base } = {}) {
@@ -68,13 +81,18 @@ export function createProfileEditor({ ads, monitor, jobs, store, groups, rereadM
         access.refresh(profile);
         throw new HttpError(409, 'Tên vừa đổi: sửa lại');
       }
-      if (next === shown.trim()) return { changed: false, name: shown };
-      const text = restoreMasked(raw, next, [profile.user_proxy_config?.proxy_password]);
-      if (text === null) throw new HttpError(400, 'Xóa *** rồi lưu lại');
+      if (next === shown.trim() && !EMAIL_RE.test(next)) return { changed: false, name: shown };
+      const restored = restoreMasked(raw, next, [profile.user_proxy_config?.proxy_password]);
+      if (restored === null) throw new HttpError(400, 'Xóa *** rồi lưu lại');
+      // Owner 2026-12-08 («tên profile mặc định sẽ là tên email được gán vào. hoặc sử dụng email đó để coi là email gán
+      // cho profile đó»): a name that is one email is written as the vault writes it (lower case) and that email is linked.
+      const email = restored.length <= 254 && EMAIL_RE.test(restored) ? restored.toLowerCase() : null;
+      const text = email ?? restored;
       if (takesReserved(text, raw)) throw new HttpError(400, 'Tên này cho phép xóa thẳng');
       if (store?.byProfile(id)) throw new HttpError(409, 'Tên đang đi theo email'); // linked while it was read
+      if (text === raw.trim()) return { changed: false, name: shown, ...(await linked(id, email)) };
       const now = await write(id, { send: () => ads.updateProfile(id, { name: text }), held: (p) => String(p.name ?? '').trim() === text, failed: 'Chưa lưu được tên', field: 'name' });
-      return { changed: true, name: maskedName(now) };
+      return { changed: true, name: maskedName(now), ...(await linked(id, email)) };
     });
   }
 

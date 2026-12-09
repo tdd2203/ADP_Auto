@@ -10,7 +10,7 @@ import { toImportCookies } from './cookies.js';
 import { findInRecycleBin, restoreFromRecycleBin } from './recycle.js';
 import { backupCache, restoreCache, restoreCacheIntoNew, checkCacheBackup } from './cache.js';
 import { canCopySeeds, seedsProblem, configFromMeasurement } from './fingerprint.js';
-import { settingsForBundle, noiseGaps } from './settings.js';
+import { settingsForBundle } from './settings.js';
 
 /** Why this bundle would lose the launch settings on a recreate, or null. */
 function settingsProblem(bundle) {
@@ -215,7 +215,6 @@ export async function restoreProfile(ads, bundle, options = {}) {
         : []),
       ...settingsForBundle(bundle).gaps,
       ...(created.rebuildGaps ?? []),
-      ...noiseGaps(bundle.noise?.seeds),
       ...(created.launchArgs?.written === false ? [`launch args NOT written (${created.launchArgs.error}): a shown window is not coherent with the pinned screen`] : []),
       ...(created.languages?.written === false ? [`languages NOT written (${created.languages.error}): AdsPower matches them by IP (adds fr-FR on a VN proxy)`] : []),
       ...(created.noiseSeeds?.written === false ? [`noise seeds NOT written (${created.noiseSeeds.error}): canvas/webgl image/audio will differ`] : []),

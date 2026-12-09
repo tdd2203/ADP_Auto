@@ -114,7 +114,8 @@ Gộp từ hai nhánh `claude/zen-cerf-db348b` và `claude/verify-gate-os` (2026
 | GPU, số nhân, RAM (Windows 8; Mac 16 / 32) | một trong 5 máy Intel gen-12lp (`hardware-presets.js`; 5 máy card rời giữ trong danh sách với tỉ lệ 0, xem "Năng lực GPU") | một trong 14 máy chip Apple (`src/platform/mac-presets.js`) | một máy thật, không bốc rời |
 | `screen_resolution` | ghim theo kiểu máy, kèm `launch_args` lưu vào profile | `none` | chủ dự án 2026-12-01 |
 | `webrtc` | `forward` | `forward` | chủ dự án 2026-12-01 |
-| `canvas`, `webgl_image`, `client_rects`, `audio` | `1` | `1` | không lộ hash của máy thật |
+| `canvas`, `audio` | `1` | canvas `0`, audio `1` (mức `clean`) | chủ dự án 2026-12-06: dưới 10 tài khoản mỗi nền tảng; `clean` là mức duy nhất không có nhiễu nào bị phát hiện (vòng 21-24). Windows giữ `1`/`1` |
+| `webgl_image`, `client_rects` | `1` (mức `batch`) | `0` (mức `clean`, mặc định mới 2026-12-06) | mức nhiễu mới (2026-12-06, vòng 20-24): `middle`/`clean` bỏ nhiễu ảnh WebGL và clientRects nên hết lộ WebGL `readPixels`; Windows chưa đo nên vẫn `batch` và từ chối `middle` |
 | `speech_switch` | `0` | `0` | danh sách thay thế không có giọng local (đo: 22 giọng, 0 local) |
 | `media_devices`, `mac_address_config.model`, `device_name_switch` | `1` | `1` | **tạm**, chủ dự án chưa chốt |
 | `fonts`, `automatic_timezone`, `location_switch` / `location`, `do_not_track` | `['all']`, `1`, `1` / `ask`, `default` | như Windows (chưa đo) | gửi rõ, không dựa mặc định của AdsPower; đo 2026-12-02 trên Windows, ẩn: trang thấy y như khi không gửi (`adspower-explicit-fields.mjs`) |
@@ -152,9 +153,11 @@ Gộp từ hai nhánh `claude/zen-cerf-db348b` và `claude/verify-gate-os` (2026
 ```
 node scripts/browser/adspower-batch-create.mjs <mẫu.xlsx|.csv|.tsv> "<nhóm>" ["ghi chú nhóm"] [tùy chọn]
   --dry-run   --limit N   --offset M   --concurrency N (8, không vượt số chỗ trống)
-  --max-retries N (10)   --noise-mode batch|clean   --country vn   --languages a,b,...
+  --max-retries N (10)   --noise-mode middle|batch|clean   --country vn   --languages a,b,...
   --no-verify   --headed   --allow-duplicate-names   --report <đường dẫn>
 ```
+
+`--noise-mode`: `clean` (mặc định trên macOS) = tắt canvas, ảnh WebGL, clientRects, giữ audio; `middle` = nhiễu canvas + audio, tắt ảnh WebGL + clientRects; `batch` = bật hết (mặc định trên Windows, giữ nguyên). Nguồn: `src/browser/adspower/noise-modes.js` (bảng bốn trường, `noiseModeOf`). Windows chưa có luật cho `middle` (chưa đo): chọn rõ `--noise-mode middle` trên Windows bị từ chối, không chọn thì vẫn `batch`. Cổng nhận `noiseMode` (`judge`, `verifyProfile`); `noise: true/false` cũ vẫn chạy (= `batch` / `clean`).
 
 1. Tạo **rỗng** (`createProfile(..., { fresh: true })`): không cookie, mật khẩu, 2FA, tabs, platform, username.
 2. Mở ẩn, đo, đóng. Cổng trượt: `deleteFreshProfiles` xóa thẳng rồi tạo lại. Cổng qua: lúc này mới ghi dữ liệu.
@@ -384,7 +387,7 @@ await ads.withProfile(id, async ({ ws }) => { /* ... */ });
 | `getProfile(id)` | `get-browser-list` | 1 profile hoặc `null` |
 | `proxyCountry(id)` / `proxyCountries()` / `measureProfileCountry(profileId)` | `get-proxy-list` + `get-browser-list`; `measure` thêm `open-browser`/`close-browser` | nước của IP thoát proxy, xem mục "Nước của proxy" |
 | `getNewProfileSettings()` / `await setNewProfileSettings(patch, { os? })` / `await resetNewProfileSettings(keys?, { os? })` | — (file) | cấu hình profile mới do người dùng chọn, xem mục "Cấu hình profile mới chỉnh được" |
-| `createProfile(params, options?)` | (`get-kernel-list`) + `create-browser` | `{ profile_id, profile_no, chrome_version, kernel_pick, hardware_preset, host_os, screen_resolution, launch_args, languages, fingerprint_config }`; `kernel_pick` là `named`, `quota` hoặc `quota-test`; sáu trường cuối là `null` ở đường tạo lại từ gói. Mặc định `group_id: "0"`; **bắt buộc** `proxyid` hoặc `user_proxy_config`; profile `TEST*` không có proxy bị từ chối; bản Chrome theo luật 7. Profile mới: `options = { country \| languages (bắt buộc một trong hai), preset?, fresh? }`, xem mục "Profile mới" |
+| `createProfile(params, options?)` | (`get-kernel-list`) + `create-browser` | `{ profile_id, profile_no, chrome_version, kernel_pick, hardware_preset, host_os, screen_resolution, launch_args, languages, fingerprint_config }`; `kernel_pick` là `named`, `quota` hoặc `quota-test`; sáu trường cuối là `null` ở đường tạo lại từ gói. Mặc định `group_id: "0"`; **bắt buộc** `proxyid` hoặc `user_proxy_config`; profile `TEST*` không có proxy bị từ chối; bản Chrome theo luật 7. Profile mới: `options = { country \| languages (bắt buộc một trong hai), preset?, fresh? }`, xem mục "Profile mới". Mọi profile (trừ `PROBE-`) được thêm dòng cuối remark «Chỉ mở máy tạo (<chip>)» (chủ dự án 2026-12-08; hàm: `host-only-remark.js`). Lần ghi remark đầu tiên bằng `updateProfile` trong cùng tiến trình giữ lại dòng đó |
 | `newProfileVersions()` | — (đọc file) | các bản Chrome luật 7 cho profile mới (tỉ lệ > 0) |
 | `deleteFreshProfiles(ids)` / `isFresh(id)` | list + `get-browser-active` + `delete-browser` | xóa thẳng profile tiến trình này vừa tạo rỗng mà trượt cổng; thiếu điều kiện thì `DELETE_REFUSED` (bảng điều kiện ở mục «Tạo cả lô») |
 | `ensureGroup(tên)` | `get-group-list` (+ `create-group`) | `{ group_id, created }` |
@@ -400,7 +403,7 @@ await ads.withProfile(id, async ({ ws }) => { /* ... */ });
 | `activeAccount()` | `get-opened-browser` (keyed) | `'real'` / `'test'` / `null`: thử lần lượt key thật rồi key TEST, tài khoản nào đáp code 0 |
 | `clientHintsFromUaData(uaData)` | (không gọi API) | đầu vào cho `writeClientHints` từ `uaData` của probe |
 | `getKernelSettings()` | — (đọc file) | `{ versions: [{ version, weight }], updated_at, is_default }` |
-| `saveKernelSettings({ versions })` | `get-kernel-list` | danh sách đã lưu; sai thì ném `KernelVersionError` có `.code` |
+| `saveKernelSettings({ versions })` | (`get-kernel-list`) | danh sách đã lưu; sai thì ném `KernelVersionError` có `.code`. Kiểm theo danh sách nhân đọc gần nhất (quá 10 phút thì đọc lại ở nền, không chờ); báo `NOT_LISTED` / `NOT_DOWNLOADED` thì đọc mới một lần rồi mới ném |
 | `kernelQuotaStatus()` | — (đọc file) | `{ versions, counted, used, share, chances }`: `counted` là số profile mới đã ghi sổ từ lần lưu danh sách gần nhất; `used` là số theo từng bản; `share` là tỉ lệ đặt (0..1); `chances` là xác suất của từng bản ở lần bốc tiếp theo (0..1), chỉ liệt kê bản có thể ra. Không còn `next`, vì bản chỉ biết lúc tạo |
 | `chromeKernels({ refresh? })` | `get-kernel-list` | danh sách nhân Chrome `{ kernel_type, kernel, is_downloaded }` (lưu tạm 10 phút) |
 | `assertChromeKernelDownloaded(version)` | `get-kernel-list` | không trả gì; nhân chưa tải thì ném `KernelVersionError` mã `NOT_DOWNLOADED` (chưa thấy thì hỏi lại một lần trước khi ném) |
@@ -771,3 +774,13 @@ Số thô (git bỏ qua): `out/score/round-02/profiles.json` (6 profile `TEST-`,
 - `audio` `1`: cổng `audioStable` và `dedupAudio` đạt 6/6 profile.
 - `webrtc` `forward`: ba profile đo WebRTC chạy chế độ này (số IP thật 0 ở 3/3 nằm ở bảng "Vòng 2: WebRTC" trong `docs/bang-cham-thong-so.md`).
 
+
+## Hiện cửa sổ của profile đang mở (`window-show.js`)
+
+`showProfileWindow(ads, profileId, { connect, timeoutMs = 5000, platform, run, commandLine, account })` → `{ shown: true, how: [...] }` hoặc ném lỗi có `.code`: `WINDOW_NOT_OPEN` (không có trong `get-opened-browser`; chưa mở CDP), `WINDOW_HIDDEN_MODE`, `WINDOW_SHOW_FAILED` (còn lại, `.detail` ngắn, đã bỏ địa chỉ ws và đường dẫn). Không bao giờ đổi trình duyệt ẩn thành hiện.
+
+**Luật ẩn:** dòng lệnh thật của tiến trình trình duyệt (`browserProcessCommandLine` của `src/platform/`) có cờ `--headless` dưới bất kỳ dạng nào (`--headless`, `--headless=new`, `--headless=old`) thì là ẩn. Kiểm TRƯỚC mọi lệnh cửa sổ, ngay sau khi đọc trạng thái mở. Không đọc được dòng lệnh thì từ chối (`WINDOW_SHOW_FAILED`, "không đọc được trạng thái"), không đoán. `Browser.getVersion` chỉ là tín hiệu phụ (AdsPower có thể che chữ Headless nên không dựa vào).
+
+Lệnh CDP, đúng thứ tự, chỉ cấp trình duyệt: `Browser.getVersion`, `Target.getTargets`, `Browser.getWindowForTarget`, `Browser.setWindowBounds` (chỉ khi cửa sổ `minimized` / `fullscreen` / `hidden`; đặt `windowState: normal`, không đổi vị trí, cỡ, màn hình), `Target.activateTarget`. Không có `Runtime.evaluate`, `Target.createTarget`, `Page.*`, điều hướng: trang không chạy mã nào của ta. Hệ quả tự nhiên: bỏ thu nhỏ hoặc kích hoạt tab làm `document.visibilityState` của trang đổi `hidden` → `visible`, như khi người dùng tự bấm vào cửa sổ. Tab chọn: chỉ `type=page`, bỏ `devtools://` và `chrome-extension://` (`chrome://newtab` được); ưu tiên tab đang gắn client, không thì tab đầu. **Không chọn theo mức dùng gần nhất** (CDP không cho biết). Cửa sổ ngoài mọi màn hình thì không biết được: chỉ kích hoạt.
+
+Bước hệ điều hành (chỉ macOS, `how` có `open-app`) chạy khi đủ TẤT CẢ: đúng một profile đang mở; không ẩn; cổng gỡ lỗi có đúng một pid nghe (`lsof`); dòng lệnh nêu một `.app`; file chạy của pid (`ps`) nằm dưới `<bundle>/Contents/MacOS/`. Khi đó `open <bundle>` (không `-n`, không mở bản mới). Thêm: pid nghe cổng phải CHÍNH LÀ tiến trình mang `cache/<id>_` của profile này (đọc bằng `ps -axww -o pid=,command=`, đúng một dòng) hoặc cha / con trực tiếp của nó, để cổng cũ còn sót của cùng bundle không lọt qua. Thiếu một điều kiện hoặc lệnh lỗi thì bỏ qua (không phải lỗi). Không AppleScript, không quyền Accessibility. Giới hạn: `--headless` đặt qua file cờ (không nằm trên dòng lệnh) sẽ không thấy. Chưa chạy trên trình duyệt thật. Người kiểm: (1) profile ẩn bị từ chối, không có gì nhúc nhích; (2) profile hiện bị che, thu nhỏ, ở màn khác thì lên được; (3) dòng `ps` của trình duyệt có `.app/Contents/MacOS/`; (4) hình dạng `ws` của `get-opened-browser`; (5) `open-app` có mặt trong `how` khi chỉ mở một profile.

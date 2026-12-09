@@ -42,3 +42,18 @@ test('forget is called once however the job ends, also when cancelled while queu
   await tick();
   assert.deepEqual(said, ['queued', 'first']);
 });
+
+test('an adopted job lets go of a profile its run claimed later (owner 2026-12-07: a done create kept it busy)', async () => {
+  const jobs = manager();
+  const claims = [];
+  const job = jobs.create({ kind: 'create', title: 't', items: [{ key: 'p', label: 'p' }], run: async (ctx) => {
+    ctx.adopt({ title: 'T', items: [{ key: 'r', label: 'r' }], claims });
+    // createOnProxy's claim(): the new profile is added to the adopted list while the job runs
+    jobs.claims.set('new-profile', ctx.job?.id ?? job.id);
+    claims.push('new-profile');
+    ctx.update('r', 'done', 'xong');
+  } });
+  for (let i = 0; i < 20 && job.status !== 'done'; i++) await tick();
+  assert.equal(job.status, 'done');
+  assert.deepEqual(jobs.busyMap(), {});
+});

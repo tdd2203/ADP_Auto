@@ -9,7 +9,7 @@
 //   * Profile: an empty list has the columns of a filled one; same table width with 4 and 7 columns, Tài khoản at most 40 %, ⋯ at the right edge, filter bar on one
 //     line, ticking a row moves the head and the row 0 px;
 //   * Tạo profile, Cài đặt, Đổi proxy keep their agreed widths.
-// Not part of `npm test` (it starts Chrome). Hard limit 85 s; Chrome and the server are always closed.
+// Not part of `npm test` (it starts Chrome). Hard limit 150 s; Chrome and the server are always closed.
 //   node scripts/ui-width.browser.mjs [--shots <dir>] [--pub <dir>]
 //   exit 0 pass, 1 fail, 2 no Chrome (CHROME_BIN overrides the path). --pub: other page files (to compare before).
 import assert from 'node:assert/strict';
@@ -20,7 +20,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createProxyBookUi } from '../src/ui/proxy-book-ui.js';
-import { CLIPPED, FRAME, TABS, frameFaults, frameLine } from './ui-width-lib.mjs';
+import { CLIPPED, CUT_MEASURE, FRAME, TABS, frameFaults, frameLine } from './ui-width-lib.mjs';
 
 const arg = (name) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : null; };
 const PUB = arg('--pub') ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'ui', 'public');
@@ -28,11 +28,11 @@ const SHOTS = arg('--shots');
 const CHROME = [process.env.CHROME_BIN, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', '/usr/bin/google-chrome'].find((p) => p && fs.existsSync(p));
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-const SIZES = [[861, 800], [1000, 800], [1024, 800], [1181, 800], [1440, 900], [2000, 1100], [2560, 1300], [3840, 2000]];
+const SIZES = [[917, 800], [1000, 800], [1024, 800], [1181, 800], [1280, 800], [1401, 900], [1440, 900], [1600, 900], [2000, 1100], [2560, 1300], [3840, 2000]];
 // Dialog widths on screen (px): their own caps times the zoom step; not tied to the page frame. At 1024 Cài đặt is
 // 94 % of the window without its scrollbar.
 // macOS style 2026-12-04: Tạo profile grows one more step at 1800 / 2300 / 3000 (was 675 / 750 / 1050 at 2000 / 2560 / 3840)
-const DIALOGS = { 1440: [640, 1280, 480], 2000: [720, 1400, 480], 2560: [720, 1400, 480], 3840: [720, 1400, 480] }; // v12: sized by content, never scaled: quick 640 (720 from 1800 px), Settings 1280 (1400 from 1800 px) // round 2: no page zoom, so the dialogs keep one size at every width (were 600/720/875/1330 x 1440/1700/2380 x 540/600/840); the quick create is the mock's 560
+const DIALOGS = { 1401: [640, 1280, 480], 1440: [640, 1280, 480], 1600: [640, 1280, 480], 2000: [720, 1400, 480], 2560: [720, 1400, 480], 3840: [720, 1400, 480] }; // v12: sized by content, never scaled: quick 640 (720 from 1800 px), Settings 1280 (1400 from 1800 px) // round 2: no page zoom, so the dialogs keep one size at every width (were 600/720/875/1330 x 1440/1700/2380 x 540/600/840); the quick create is the mock's 560
 const dialogsAt = (w, win) => DIALOGS[w] ?? [w >= 1800 ? 720 : 640, Math.round(0.94 * win), 480]; // Tạo profile: "Tạo nhanh", the narrow box
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 if (!CHROME) {
@@ -42,19 +42,31 @@ if (!CHROME) {
 
 // ---- invented data ----
 const now = Date.now();
+// v22: REALISTIC lengths (the owner's data is longer than "an.nguyen@example.com"): emails of 29-34 characters, plain names of 20-28, a row with no name,
+// groups of 6-18 characters, proxy hosts of 16-30, exit IPs of the longest form, notes from empty to 80 characters, one open profile (with the
+// "Hiện cửa sổ" button), one running, scores present and absent, the five systems. Example domains and TEST-NET addresses only.
 const NAMES = ['an', 'binh', 'chi', 'dung', 'giang', 'hoa', 'khanh', 'lan', 'minh', 'nam', 'phuong', 'quang'];
-const profiles = NAMES.map((n, i) => ({ id: `p${i}`, no: 7 + i, name: `${n}.nguyen@example.com`, remark: '', groupId: '1', groupName: 'Claude', ip: '', country: i % 3 ? 'VN' : 'US', lastOpen: null, created: now - i * 86400e3,
-  proxy: { soft: 'other', type: 'http', host: `203.0.113.${10 + i}`, port: '8080', auth: true }, tags: [], isTest: false, email: `${n}.nguyen@example.com`, linked: true, login: {}, gate: null, score: null }));
+const SURNAMES = ['thanh.tung', 'van.quoc', 'thi.mai.anh', 'tien.dung', 'huong', 'ngoc.hoa.89', 'gia.khanh', 'phuong.lan', 'duc.dev', 'hoai.nam', 'thao.pt', 'minh'];
+const PLAIN = { 3: 'Hồ sơ mua hàng Hà Nội 03', 7: 'Tài khoản dự phòng số 7', 10: '' }; // plain names (no email); 10: no name at all
+const GROUP_NAMES = ['Claude Team User', 'Claude Ultra 20x', 'Claude Admin', 'Mua hàng', 'CNA Copy Nhóm 2', 'Claude'];
+const HOSTS = ['pw109-dgproxy-01.example.org', 'resi-sgp-edge-04.example.net', 'proxy-vn-hcm-0231.example.org', 'gw7.mobile-pool.example.org', 'rot-eu-12.example.org', 'dc-fra-static-03.example.net', 'hn-4g-77.example.org', 'px16.example.org'];
+const NOTES = ['', '', 'đăng nhập từ máy chính', '', 'Tài khoản dự phòng, chỉ dùng khi tài khoản chính bị khóa; nhớ đổi proxy sau mỗi tuần.', '', 'chờ xác minh điện thoại', ''];
+const OSES = ['macOS', 'Windows', 'Linux', 'Android', 'iOS'];
+const profiles = NAMES.map((n, i) => {
+  const email = i in PLAIN ? '' : `${n}.nguyen.${SURNAMES[i]}@example.org`;
+  return { id: `p${i}`, no: 7 + i, name: i in PLAIN ? PLAIN[i] : email, remark: NOTES[i % NOTES.length], groupId: String(1 + (i % GROUP_NAMES.length)), groupName: GROUP_NAMES[i % GROUP_NAMES.length], ip: '', country: i % 3 ? 'VN' : 'US', lastOpen: null, created: now - i * 86400e3,
+    proxy: { soft: 'other', type: i % 2 ? 'http' : 'socks5', host: HOSTS[i % HOSTS.length], port: '8080', auth: true }, tags: [], isTest: false, email, linked: Boolean(email), login: {}, gate: null, score: null, os: OSES[i % 5] };
+});
 const GROUPS = [{ label: 'User-Agent và nhân', part: 'required' }, { label: 'Ngôn ngữ và múi giờ', part: 'required' }, { label: 'Giọng đọc', part: 'advanced' }, { label: 'WebGL', part: 'advanced' }];
 const score = (i) => ({ score: 96 - ((i * 7) % 31), required: { got: 42 - (i % 4 === 3 ? 6 : 0), max: 42 }, advanced: { got: 5 + (i % 3), max: 8 }, groups: i % 3 ? [] : [{ ...GROUPS[i % 4], state: 'fail' }], at: now - i * 3600e3, source: 'new', verdict: i % 4 === 3 ? 'fail' : 'pass' });
-const bundle = (i) => ({ file: `p${i}-2026.json`, source: { id: i < 3 ? `gone${i}` : `p${i}`, no: 7 + i, name: profiles[i].name, groupName: 'Claude' }, exportedAt: new Date(now - (i + 1) * 7200e3).toISOString(), cookieCount: 12 + i * 3, measured: true, layers: ['cookie', 'config', 'fingerprint'], seeds: true, cache: { mb: 30 + i }, topDomains: [['claude.ai', 8], ['google.com', 4]], domainCount: 6, deletedAt: i < 3 ? new Date(now - 3600e3).toISOString() : null });
+const bundle = (i) => ({ file: `p${i}-2026.json`, source: { id: i < 3 ? `gone${i}` : `p${i}`, no: 7 + i, name: profiles[i].name, groupName: GROUP_NAMES[i % GROUP_NAMES.length] }, exportedAt: new Date(now - (i + 1) * 7200e3).toISOString(), cookieCount: 12 + i * 3, measured: true, layers: ['cookie', 'config', 'fingerprint'], seeds: true, cache: { mb: 30 + i }, topDomains: [['claude.ai', 8], ['google.com', 4]], domainCount: 6, deletedAt: i < 3 ? new Date(now - 3600e3).toISOString() : null });
 let full = true; // 8 columns (proxy, score, login, saved, last opened) or without the last four of data
 let none = false; // no scores, no bundles
 const gate = { status: 'fail', passed: 20, total: 26, fails: ['cores=4!=8'], at: now }; // p2: a profile the gate locked
-const rows = () => profiles.map((p, i) => ({ ...(full ? { ...p, ip: i % 4 === 3 ? '' : `198.51.100.${100 + i}`, lastOpen: Math.floor(now / 1000) - i * 5000, score: score(i), login: { 'claude.ai': { status: i % 5 === 4 ? 'out' : 'ok', at: now - (i + 1) * 3600e3 } } } : p), ...(i === 2 ? { gate } : {}) }));
-const snapshot = () => ({ api: { ok: true, up: true, port: 50325 }, profiles: rows(), groups: [{ id: '1', name: 'Claude' }], openIds: ['p1'], busy: {}, profilesAt: Date.now() });
+const rows = () => profiles.map((p, i) => ({ ...(full ? { ...p, ip: i % 4 === 3 ? '' : i === 1 ? '198.51.100.100' : `198.51.100.${100 + i}`, lastOpen: Math.floor(now / 1000) - (i === 7 ? 420 * 86400 : i * 5000), score: i % 3 === 2 ? null : score(i), login: { 'claude.ai': { status: i % 5 === 4 ? 'out' : 'ok', at: now - (i + 1) * 3600e3 } } } : p), ...(i === 2 ? { gate } : {}) }));
+const snapshot = () => ({ api: { ok: true, up: true, port: 50325 }, profiles: rows(), groups: GROUP_NAMES.map((name, i) => ({ id: String(1 + i), name })), openIds: ['p1'], busy: { p4: { status: 'running', title: 'Đang đổi proxy' } }, profilesAt: Date.now() });
 const vault = () => ({
-  accounts: rows().map((p, i) => ({ email: p.email, status: 'active', profile: { id: p.id, no: p.no, name: p.name }, isTest: false, ...(full ? { bundle: bundle(i) } : {}) })), unlinked: [], proxies: [],
+  accounts: rows().filter((p) => p.email).map((p, i) => ({ email: p.email, status: 'active', profile: { id: p.id, no: p.no, name: p.name }, isTest: false, ...(full ? { bundle: bundle(i) } : {}) })), unlinked: [], proxies: [],
   proxyLimit: 1, limit: 52, used: profiles.length, limitStated: 52, limitSource: 'default', limitMax: 10000, mail: { configured: true, mailboxes: 0 }, warnDays: 5,
 });
 const quality = () => ({
@@ -62,9 +74,10 @@ const quality = () => ({
   profiles: profiles.map((p, i) => ({ profileId: p.id, no: p.no, name: p.name, exists: true, ...score(i) })),
   history: Array.from({ length: 40 }, (_, i) => ({ ...score(39 - i), name: profiles[i % 12].name, at: now - (40 - i) * 3600e3 })),
 });
-const jobs = Array.from({ length: 9 }, (_, i) => ({ id: `j${i}`, kind: 'create', lane: 'quick', title: i % 2 ? 'Xuất dữ liệu 3 profile' : 'Tạo 5 profile cho nhóm Claude', status: i === 4 ? 'failed' : 'done', createdAt: now - (i + 1) * 5400e3, startedAt: now - (i + 1) * 5400e3, endedAt: now - (i + 1) * 5400e3 + 95e3, error: i === 4 ? 'Proxy không trả lời' : null, items: [{ key: 'a', label: 'a', status: 'done' }, { key: 'b', label: 'b', status: i === 4 ? 'failed' : 'done' }] }));
+// v23 round 4: real, long job names and targets
+const jobs = Array.from({ length: 9 }, (_, i) => ({ id: `j${i}`, kind: 'create', lane: 'quick', title: ['Tạo 1 profile chưa gắn email', 'Khôi phục từ thùng rác · 3 profile', 'Xuất dữ liệu 3 profile', 'Đổi proxy 4 profile nhóm Claude', 'Tạo 5 profile cho nhóm Claude'][i % 5], status: i === 4 ? 'failed' : 'done', createdAt: now - (i + 1) * 5400e3, startedAt: now - (i + 1) * 5400e3, endedAt: now - (i + 1) * 5400e3 + 95e3, error: i === 4 ? 'Proxy không trả lời' : null, items: [{ key: 'a', label: i % 2 ? 'olivia.stanton.ops@example.org' : 'k.lindqvist.sales@mail.example.org', status: 'done' }, { key: 'b', label: 'b', status: i === 4 ? 'failed' : 'done' }] }));
 const book = Array.from({ length: 6 }, (_, i) => ({ proxyId: String(i + 1), name: `VN-0${i + 1}`, type: 'http', host: `203.0.113.${60 + i}`, port: '8080', country: 'VN', tags: ['VN'], usedBy: 0, test: false }));
-const proxyBook = createProxyBookUi({ ads: { async listProxies() { return book.map((p) => ({ ...p })); }, async proxyTags() { return ['VN']; } }, jobs: null, monitor: null, on: true, parse: () => [] });
+const proxyBook = createProxyBookUi({ ads: { async call() { return { list: [] }; }, async listProxies() { return book.map((p) => ({ ...p })); }, async proxyTags() { return ['VN']; } }, jobs: null, monitor: null, on: true, parse: () => [], reachOf: async () => ({ ok: true, ms: 40 }) });
 
 const STATIC = { '/': 'index.html', '/app.js': 'app.js', '/views.js': 'views.js', '/sheet.js': 'sheet.js', '/style.css': 'style.css' };
 const TYPES = { html: 'text/html', js: 'text/javascript', css: 'text/css' };
@@ -84,7 +97,7 @@ const limit = setTimeout(() => {
   console.error('FAIL: over 85 s');
   cleanup();
   process.exit(1);
-}, 85_000);
+}, 240_000);
 const json = (res, status, data) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)); };
 
 // The profile table (owner 2026-12-03): no "Trạng thái" column; "Đóng" of the open profile filled and marked is-open,
@@ -128,7 +141,7 @@ try {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
       sse.add(res);
       req.on('close', () => sse.delete(res));
-      return res.write(`event: hello\ndata: ${JSON.stringify({ snapshot: snapshot(), jobs, sites: [{ site: 'claude.ai', canLogin: true }], config: { mail: true, testPrefix: 'TEST-', headlessDefault: true, planLimit: 52, planLimitStated: 52, warnDays: 5, maxCreate: 50, maxTabs: 20, startTabs: [] } })}\n\n`);
+      return res.write(`event: hello\ndata: ${JSON.stringify({ snapshot: snapshot(), jobs, sites: [{ site: 'claude.ai', canLogin: true }], config: { mail: true, showWindow: true, testPrefix: 'TEST-', headlessDefault: true, planLimit: 52, planLimitStated: 52, warnDays: 5, maxCreate: 50, maxTabs: 20, startTabs: [] } })}\n\n`);
     }
     if (url.pathname.startsWith('/api/proxy-book')) return proxyBook.handle(req, res, url, { readJson: async () => ({}), sendJson: json });
     if (url.pathname === '/api/vault') return json(res, 200, { vault: vault() });
@@ -192,6 +205,7 @@ try {
     await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/?c=${seven ? 7 : 4}` });
     await until('typeof S !== "undefined" && !!S.vault && !!S.snap && !!document.querySelector("#rows td.col-account") && PXB.on === true', 'page loaded');
     for (const [w, h] of SIZES) {
+      const we = w - (w >= 1600 ? 208 : 56); // v23: the table has the window minus the sidebar (208 px from 1600, else the 56 px rail): its column rules are the old window rules at this width
       await size(w, h);
       for (const t of ['light', 'dark']) {
         await theme(t);
@@ -201,6 +215,16 @@ try {
           const f = await ev(FRAME);
           faults.push(...frameFaults(f).map((x) => `${tag}: ${x}`));
           faults.push(...(await ev(CLIPPED)).map((x) => `${tag}: chữ bị cắt: ${x}`));
+          // v22: REALISTIC data from 1181 px: no cell of Số / Nhóm / Tên / IP / Mở lần cuối / Điểm / Thao tác and no head cell cut (the proxy's own host line and Ghi chú may be: they carry a tooltip);
+          // a name only below 1280 and only when it is over 34 characters; every data row one height; with all the columns, no stretch of empty cell over 12 % of the table
+          if (t === 'light' && tab === 'accounts' && we >= 1181) {
+            const m = await ev(CUT_MEASURE);
+            assert.ok(m.rows >= 10, `${tag}: rows measured`);
+            for (const c of m.cut) if (!(c.col === 'col-account' && we < 1280 && (c.len > 34 || c.marked))) faults.push(`${tag}: cắt ở ${c.col}: «${c.what}» ${c.w}`);
+            if (Math.max(...m.heights) - Math.min(...m.heights) > 1) faults.push(`${tag}: hàng cao khác nhau: ${m.heights}`);
+            if (seven && m.gapPct > 12) faults.push(`${tag}: khoảng trống ${m.gapMax} px = ${m.gapPct} % bảng (${JSON.stringify(m.gaps)})`);
+            if (w === 1440 || w === 1181) console.log(`${w} cột: ${m.cols.join(' · ')} · hàng ${m.heights} px · khoảng trống lớn nhất ${m.gapPct} %`);
+          }
           if (t === 'light') console.log(`${frameLine(f)}${tab === 'accounts' ? ` · ${seven ? 7 : 4} cột` : ''}`);
           if (SHOTS && w >= 1440 && (t === 'light' ? true : w === 2000 && seven)) await shot(`${tab}${seven ? '' : '-4col'}-${w}-${t}`);
           if (tab !== 'accounts') continue;
@@ -211,7 +235,9 @@ try {
               shown: [...t.tHead.rows[0].cells].filter((c) => c.getBoundingClientRect().width > 1).length }; })()`);
           faults.push(...(await ev(TABLE)).map((x) => `${tag}: ${x}`));
           if (seven) contrast[t] = await ev(CONTRAST);
-          assert.equal(p.shown, (w > 1100 ? 9 : w > 960 ? 8 : 6) + (seven && w > 1400 ? 2 : 0), // Đăng nhập, Đã lưu go at 1400; Ghi chú at 1100; Nhóm, Mở lần cuối at 960
+          // v22: Đăng nhập from 1401, Đã lưu from 1800 (both only with data); Ghi chú goes at 1100, under 1401 (the first to yield), and with Đăng nhập (under 1600) when under 96 px are left for it (fitColumns); Nhóm, Mở lần cuối go at 960
+          const noteGone = we > 1100 && (we < 1375 || (seven && we > 1400 && we < 1600)); // v23: Ghi chú waits for a 1310 px table frame (round 4: the proxy host needs the room under it) (was a 1401 px window)
+          assert.equal(p.shown, (we > 1100 ? 9 : we > 960 ? 8 : 6) - (noteGone ? 1 : 0) - (we <= 1315 ? 1 : 0) /* v23 round 3: Điểm goes under a 1250 px frame */ + (seven && we > 1400 ? 1 : 0) + (seven && we >= 1800 ? 1 : 0),
             `${tag}: columns shown (with the tick column)`);
           if (p.more > 24 * p.z) faults.push(`${tag}: ⋯ cách mép phải ${Math.round(p.more)} px`);
           if (w >= 1024 && !p.oneLine) faults.push(`${tag}: thanh lọc xuống dòng`);
@@ -284,8 +310,98 @@ try {
       const got = [await dlg('quickCreateDialog()', `!!document.querySelector('#q2-group')`), await dlg(`settingsDialog('system')`, `!!document.querySelector('#q2-plan')`), await dlg(`rowAction('change-proxy', allRows().find((r) => r.p?.id === 'p0').key)`, `!!document.querySelector('input[name="px-new"]')`)];
       console.log(`${w} hộp thoại: Tạo profile ${got[0]} · Cài đặt ${got[1]} · Đổi proxy ${got[2]}`);
       const want = dialogsAt(w, await ev('(() => { const p = document.createElement("div"); p.style.cssText = "position:fixed;left:0;right:0"; document.body.append(p); const n = p.getBoundingClientRect().width; p.remove(); return n; })()'));
-      if (got.some((v, i) => Math.abs(v - want[i]) > 2)) faults.push(`${w}: hộp thoại ${got} khác ${want}`);
+      want[1] = (await ev('document.documentElement.clientWidth')) - (w >= 1600 ? 208 : 56); // v23: Cài đặt is a section laid over the content area (the window minus the sidebar), not a box of its own width
+      if (got.some((v, i) => (i === 0 ? v < want[0] - 2 : Math.abs(v - want[i]) > (i === 1 ? 16 : 2)))) faults.push(`${w}: hộp thoại ${got} khác ${want}`); // Cài đặt: the classic scrollbar (15 px) may or may not be there; Tạo profile may be wider than the agreed width, never narrower (v23: the owner asked for a bigger create box)
     }
+  }
+  // v23 rounds 2-3: the sidebar button pressed at run time must leave EVERY screen as a fresh load in that state does (a grader saw the Profile table, then the
+  // Chất lượng chart, keep the old width): for each section and each part of Cài đặt, at 1280 / 1440 / 1920, open -> close -> open: no sideways scroll, nothing
+  // of the frame wider than the frame, and for Profile the same visible columns and cut cells as a fresh load, the proxy host never cut. Under 1410 px the
+  // sidebar cannot be opened (a frame too narrow for Số, Nhóm, Tên, IP and the proxy host: under 1410 px): the button must leave the rail as it is.
+  {
+    full = true;
+    const LOADED = 'typeof S !== "undefined" && !!S.vault && !!S.snap && !!document.querySelector("#rows td.col-account") && PXB.on === true';
+    const SIG = `(() => { const t = document.querySelector('.grid.accounts'); const box = t.parentElement; const cols = [...t.tHead.rows[0].cells].filter((c) => c.getBoundingClientRect().width > 1).map((c) => c.className.split(' ')[0]).join(','); return { cols, side: document.documentElement.dataset.side, over: Math.round(t.getBoundingClientRect().width - box.clientWidth), hostCut: [...t.querySelectorAll('td.col-px .cell-s, td.col-px .px-name, td.col-px .px-ip, td.col-px .two-b')].filter((e) => e.scrollWidth > e.clientWidth + 1).length }; })()`;
+    const WIDE = `(() => { const de = document.documentElement; const dlg = document.querySelector('#dlg'); const frame = dlg.open && dlg.dataset.screen === 'settings' ? dlg : document.querySelector('#main'); const fr = frame.getBoundingClientRect().right;
+      const clipped = (e) => { for (let a = e.parentElement; a && a !== frame; a = a.parentElement) if (/(auto|scroll|hidden|clip)/.test(getComputedStyle(a).overflowX)) return true; return false; };
+      const bad = [...frame.querySelectorAll('*')].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && e.getClientRects().length && r.right > fr + 1 && !e.closest('.sr-only, [hidden], .bulk, .job, .job-bubble, .toasts') && getComputedStyle(e).position !== 'fixed' && !clipped(e); }).map((e) => (e.id || (e.getAttribute('class') || '').split(' ')[0] || e.tagName) + ':' + Math.round(e.getBoundingClientRect().right - fr));
+      return { sideways: de.scrollWidth - de.clientWidth, bad: bad.slice(0, 4), side: de.dataset.side }; })()`;
+    // Lịch sử, Dữ liệu, Chất lượng: real, long values (job names such as «Khôi phục từ thùng rác · 3 profile», emails of 37 characters) must not be cut while the table has room
+    const TABLE_CUT = `[...document.querySelectorAll('.grid.history td, .grid.bundles td, .grid.qs td')].filter((td) => td.getClientRects().length).flatMap((td) => [td, ...td.querySelectorAll('*')].filter((e) => e.getClientRects().length && !e.closest('.sr-only') && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== 'visible')).map((e) => (e.textContent || '').trim().slice(0, 40)).filter(Boolean)`;
+    const fresh = async (mode) => {
+      await ev(`localStorage.setItem('ui.side', '${mode}')`);
+      await send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/?c=7` });
+      await until(LOADED, 'page loaded (sidebar toggle)');
+      await sleep(250);
+    };
+    const go = async (target) => {
+      if (target.startsWith('settings:')) await ev(`openSettings('${target.slice(9)}', false)`);
+      else await ev(`document.querySelector('.nav-item[data-tab="${target}"]').click()`);
+      await sleep(700);
+    };
+    const TARGETS = ['accounts', 'quality', 'bundles', 'history', 'settings:proxy', 'settings:config', 'settings:system'];
+    for (const [w, h] of [[1280, 800], [1440, 900], [1920, 1080]]) {
+      await size(w, h);
+      await theme('light');
+      const canOpen = w >= 1410;
+      for (const target of TARGETS) {
+        await fresh('rail');
+        await go(target);
+        let want = 'rail';
+        const seen = [];
+        for (let press = 0; press < 3; press++) {
+          await ev(`document.querySelector('#btn-side').click()`);
+          want = canOpen ? (want === 'rail' ? 'full' : 'rail') : 'rail';
+          await sleep(650);
+          await frames();
+          const m = await ev(WIDE);
+          seen.push(`${m.side}:${m.sideways}`);
+          const tag = `${w} ${target} press ${press + 1}`;
+          if (m.side !== want) faults.push(`${tag}: sidebar ${m.side}, want ${want}`);
+          if (m.sideways > 0) faults.push(`${tag}: sideways scroll ${m.sideways}`);
+          if (m.bad.length) faults.push(`${tag}: wider than its frame: ${m.bad.join(', ')}`);
+          if (['quality', 'bundles', 'history'].includes(target)) { const cut = await ev(TABLE_CUT); if (cut.length) faults.push(`${tag}: ${cut.length} table cells cut: ${JSON.stringify(cut.slice(0, 3))}`); }
+          if (target === 'accounts') {
+            const pressed = { ...(await ev(SIG)), cut: (await ev(CUT_MEASURE)).cut.map((c) => `${c.col}:${c.what}`) };
+            if (pressed.over > 0) faults.push(`${tag}: the table is ${pressed.over} px wider than its frame`);
+            if (pressed.cut.length) faults.push(`${tag}: cut cells ${JSON.stringify(pressed.cut)}`);
+            if (pressed.hostCut) faults.push(`${tag}: ${pressed.hostCut} proxy host lines cut`);
+            // the same as a fresh load in that state
+            await ev(`localStorage.setItem('ui.side', '${want}')`);
+            const live = pressed.cols;
+            const keep = await ev(`location.href`);
+            await send('Page.navigate', { url: keep });
+            await until(LOADED, 'reloaded');
+            await sleep(250);
+            const loaded = await ev(SIG);
+            if (live !== loaded.cols) faults.push(`${tag}: columns ${live} (fresh load: ${loaded.cols})`);
+            await go(target);
+            // back in the state the loop expects (the next press toggles from the stored mode)
+          }
+        }
+        console.log(`${w} ${target}: ${seen.join(' ')}`);
+      }
+    }
+    // round 4: windows from 1393 px in steps of 8 px (the sidebar stored as open): the rail under 1410 px, open from there, always no clipped Số / Nhóm / Tên / IP, no clipped proxy host, no sideways scroll
+    await theme('light');
+    await size(1393, 900);
+    await fresh('full');
+    for (let w = 1393; w <= 1457; w += 8) {
+      await size(w, 900);
+      await sleep(350);
+      await frames();
+      const m = await ev(SIG);
+      const cut = (await ev(CUT_MEASURE)).cut.map((c) => `${c.col}:${c.what}`);
+      const wide = await ev(WIDE);
+      if (m.side !== (w >= 1410 ? 'full' : 'rail')) faults.push(`${w}: the sidebar is ${m.side}, want ${w >= 1410 ? 'open' : 'the rail (too narrow)'}`);
+      const btn = await ev(`(() => { const b = document.querySelector('#btn-side'); return b.getAttribute('aria-disabled') + '|' + b.title + '|' + b.getAttribute('aria-label'); })()`);
+      if (w < 1410 && btn !== 'true|Cửa sổ hẹp, không mở được|Cửa sổ hẹp, không mở được') faults.push(`${w}: the disabled button says «${btn}»`);
+      if (w >= 1410 && btn !== 'false|Thanh bên|Thanh bên') faults.push(`${w}: the button says «${btn}»`);
+      if (m.hostCut) faults.push(`${w}: ${m.hostCut} proxy host lines cut (sidebar ${m.side})`);
+      if (cut.length) faults.push(`${w} open: cut cells ${JSON.stringify(cut)}`);
+      if (wide.sideways > 0 || wide.bad.length) faults.push(`${w} open: sideways ${wide.sideways} ${wide.bad.join(', ')}`);
+    }
+    await ev(`localStorage.removeItem('ui.side')`);
   }
   // The compact list (<= 860): the same rules for the row buttons, the locked row and the row heights.
   full = true;

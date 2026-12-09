@@ -1,7 +1,10 @@
 #!/usr/bin/env node
-// Cài đặt › Proxy as a four-column table, in a real headless Chrome: tick and delete (asked once, kept proxies said,
-// every refusal in its row), the note, and in the detail every profile on a proxy. Behind the page: the real adapter
-// and proxy back end (deleteProxies, setProxyNote) over a fake CLI with invented data. Nothing reaches AdsPower.
+// Cài đặt › Proxy as a four-column table, in a real headless Chrome: tick and delete, the note, and in the detail every profile
+// on a proxy. "Xóa" is the dashboard's own list since 2026-12-06 (src/ui/proxy-shelf.js; owner: «xoá ở đây chỉ là xoá trên web này
+// thôi, không liên quan đến adspower»): it is asked once ("Xóa N proxy khỏi danh sách? AdsPower giữ nguyên"), sends ONE
+// request (/api/proxy-book/hide) with the ids, never asks AdsPower to delete (no delete-proxy, no job), leaves the profiles that use
+// a proxy as they are, keeps a test proxy, and shows the result (rows gone, toast). Behind the page: the real adapter and proxy
+// back end over a fake CLI with invented data. Nothing reaches AdsPower.
 // Not part of `npm test`. Hard limit 90 s.
 //   node scripts/ui-proxy-delete.browser.mjs [--shots <dir>]        exit 0 pass, 1 fail, 2 no Chrome
 import assert from 'node:assert/strict';
@@ -14,13 +17,14 @@ import { fileURLToPath } from 'node:url';
 import { AdsCliError, AdsPower, ProxyHolds } from '../src/browser/adspower/index.js';
 import { digest, ofProxy } from '../src/browser/adspower/proxy-country.js';
 import { createProxyBookUi, bookError } from '../src/ui/proxy-book-ui.js';
+import { createProxyShelf, shelfAds } from '../src/ui/proxy-shelf.js';
 import { errorReply } from '../src/ui/error-reply.js';
 import { sendJson } from '../src/ui/wire.js';
 import { readJson } from '../src/ui/read-json.js';
 import { JobManager } from '../src/ui/jobs.js';
 import { publicProfile } from '../src/ui/monitor.js';
 
-const PUB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'ui', 'public');
+const PUB = process.env.UI_PUBLIC ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'ui', 'public');
 const CHROME = [process.env.CHROME_BIN, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', '/usr/bin/google-chrome'].find((p) => p && fs.existsSync(p));
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -89,7 +93,10 @@ const snapshot = () => ({ api: { up: true, port: 50325 }, profiles: listed(), gr
 const monitor = { openIds: open, profiles: [], raw: [], groups: [], profile: (id) => listed().find((p) => p.id === id) ?? null, async tick() { hub.send('snapshot', snapshot()); }, publish() { hub.send('snapshot', snapshot()); } };
 jobs.onClaimsChange = () => monitor.publish();
 const store = { all: () => [{ email: 'giu@example.com', proxyId: '10' }], removed: () => [], byProfile: () => null, find: () => null, setProxy() {} };
-const ui = createProxyBookUi({ ads, jobs, monitor, store, on: true, rereadMs: [], reachOf: async (p) => (['3', '13'].includes(p.id) ? { ok: false, why: 'x' } : { ok: true, ms: 12 }), measure: async () => {} });
+const shelf = createProxyShelf(null); // the dashboard's own list, in memory
+shelf.decide(true, []); // the one question is answered: every proxy of AdsPower is on the list
+const sent = []; // every proxy-book request the page makes: path and body
+const ui = createProxyBookUi({ ads: shelfAds(ads, shelf), shelf, jobs, monitor, store, on: true, rereadMs: [], reachOf: async (p) => (['3', '13'].includes(p.id) ? { ok: false, why: 'x' } : { ok: true, ms: 12 }), measure: async () => {} });
 const vault = () => ({
   accounts: [...profiles.map((p) => ({ email: p.name, status: 'active', profile: { id: p.profile_id, no: Number(p.profile_no), name: p.name }, isTest: false })), { email: 'giu@example.com', status: 'saved', profile: null, proxy: { id: '10' }, isTest: false }], unlinked: [],
   proxies: proxies.map((p) => ({ id: p.proxy_id, type: p.type, host: p.host, port: p.port, test: false, used: profiles.filter((x) => x.user_proxy_config.proxy_host === p.host).length, accounts: [], others: [], users: [], removed: [], needsChange: false })),
@@ -134,7 +141,7 @@ try {
         req.on('close', () => hub.clients.delete(res));
         return res.write(`event: hello\ndata: ${JSON.stringify({ snapshot: snapshot(), jobs: [], sites: [], config: { proxyEdit: true, mail: true, testPrefix: 'TEST-', headlessDefault: true, planLimit: 200, planLimitStated: 200, warnDays: 5, maxCreate: 50, maxTabs: 20, startTabs: [] } })}\n\n`);
       }
-      if (url.pathname.startsWith('/api/proxy-book')) return await ui.handle(req, res, url, { readJson, sendJson });
+      if (url.pathname.startsWith('/api/proxy-book')) return await ui.handle(req, res, url, { readJson: async (r) => { const b = await readJson(r); sent.push({ path: url.pathname, body: b }); return b; }, sendJson });
       if (url.pathname === '/api/vault') return sendJson(res, 200, { vault: vault() });
       if (url.pathname === '/api/proxy-countries') return sendJson(res, 200, { proxies: proxies.map((p) => ({ id: p.proxy_id, country: p.country, reason: null })) });
       if (url.pathname === '/api/mailboxes') return sendJson(res, 200, { mailboxes: [] });
@@ -193,7 +200,7 @@ try {
     const base = dlg.open ? dlg : document.querySelector('#bulk');
     const d = base.getBoundingClientRect(); const body = dlg.open ? dlg.querySelector('.q2-body, .dlg-body') : base;
     const long = [...base.querySelectorAll('button, label > span, .q2-rlab, .q2-lbl, .pw-note, .note, summary, h2, .bulk-count')].filter(seen).filter((e) => !e.closest('.q2-prow, .cr-px, .q2-pxl .q2-rlab, .cr-pk')).map((e) => e.innerText.trim()).filter((t) => t.split(/\\s+/).filter((w) => w !== '·').length > 6);
-    return { hp: +(d.height / innerHeight * 100).toFixed(1), w: Math.round(d.width), x: body.scrollWidth - body.clientWidth, scroll: dlg.open ? body.scrollHeight - body.clientHeight : 0, long, numbers: [...base.querySelectorAll('.q2-pname, .cr-px, .pw, .bulk, .q2-det-h')].map((e) => e.innerText).join().match(/#\\d+/g)?.join() ?? '' }; })()`;
+    return { hp: +(document.querySelector('dialog').matches(':modal') ? d.height / innerHeight * 100 : 0).toFixed(1), w: Math.round(d.width), x: body.scrollWidth - body.clientWidth, scroll: dlg.open ? body.scrollHeight - body.clientHeight : 0, long, numbers: [...base.querySelectorAll('.q2-pname, .cr-px, .pw, .bulk, .q2-det-h')].map((e) => e.innerText).join().match(/#\\d+/g)?.join() ?? '' }; })()`;
   const faults = [];
   const look = async (name) => {
     for (const [w, h, theme] of [[1440, 900, 'dark'], [2560, 1300, 'dark'], [1440, 900, 'light']]) {
@@ -219,7 +226,8 @@ try {
   const bar = () => ev(`document.querySelector('.q2-tickbar')?.innerText.replace(/\\s+/g, ' ').trim() ?? ''`);
   await ev(`openSettings('proxy')`);
   await until(`document.querySelectorAll('.q2-prow').length === 16`, 'sixteen proxies');
-  assert.equal(await ev(`[...document.querySelectorAll('.q2-phead [role=columnheader]')].map((x) => x.textContent).join()`), ',Proxy,Tài khoản,IP,Chú thích');
+  assert.equal(await ev(`[...document.querySelectorAll('.q2-phead [role=columnheader]')].map((x) => x.textContent).join()`), ',Proxy,Tài khoản,IP,Chú thích'); // v19: "Thử tất cả" lives at the end of the filter row now, not in the header cell
+  // // the quiet "Thử tất cả" sits in the last header cell (2026-12-05)
   assert.match(await row(1), /^198\.51\.100\.10 SOCKS5 · 1 profile \| 198\.51\.100\.10:8000.*user1/);
   await look('proxy-bang');
 
@@ -232,31 +240,64 @@ try {
   await look('proxy-chi-tiet');
   await click('#q2-det-x');
 
-  // tick: one in use, one kept by an email, one on a binned profile, one AdsPower keeps, two that go
-  for (const i of ['1', '10', '11', '13', '14', '15']) await click(`[data-q2-tick="${i}"]`);
+  // tick: six proxies (one in use by a profile, one kept by an email, one on a binned profile, one AdsPower flags, two free)
+  const goIds = ['1', '10', '11', '13', '14', '15'];
+  for (const i of goIds) await click(`[data-q2-tick="${i}"]`);
   await look('proxy-chon');
   await click('#q2-del');
-  assert.match(await bar(), /^Xóa 4 proxy khỏi AdsPower\? Giữ lại 2 đang dùng Hủy Xóa$/);
+  // the question, once: the list only, AdsPower stays as it is, the test proxy is kept
+  assert.equal(await bar(), 'Xóa 6 proxy khỏi danh sách? AdsPower giữ nguyên Hủy Xóa');
   await look('proxy-hoi-xoa');
+  const askedCalls = sent.length;
   await click('#q2-del-no');
-  assert.equal(deleted.length, 0, 'nothing sent before the yes');
+  assert.equal(shelf.hidden().size, 0, 'nothing off the list before the yes');
+  assert.equal(sent.filter((r) => /hide|delete/.test(r.path)).length, 0, 'nothing sent before the yes');
+  assert.equal(deleted.length, 0);
   await click('#q2-del');
+  assert.match(await bar(), /^Xóa 6 proxy khỏi danh sách\? AdsPower giữ nguyên/);
   await click('#q2-del-yes');
-  await until(`SET.delJob === null && !SET.delSending && document.querySelectorAll('.q2-prow').length === 14`, 'two gone');
-  assert.deepEqual(deleted, [['13', '14', '15']]);
-  assert.match(await row(1), /Đang dùng: giữ lại/);
-  assert.match(await row(10), /Dành cho email: giữ lại/);
-  assert.match(await row(11), /Profile đã xóa còn dùng/);
-  assert.match(await row(13), /AdsPower chưa xóa/);
-  assert.deepEqual(await ev(`[...SET.ticked].sort()`), ['1', '10', '11', '13'], 'what stayed stays ticked');
+  await until(`!SET.delSending && document.querySelectorAll('.q2-prow').length === 10`, 'six rows gone from the list');
+  // what was sent: ONE hide request with exactly the six ids (not the test proxy); no delete route, no job, no AdsPower delete
+  const hides = sent.filter((r) => /\/hide$/.test(r.path));
+  assert.equal(hides.length, 1, 'one hide request');
+  assert.deepEqual([...hides[0].body.proxyIds].sort(), [...goIds].sort(), 'exactly the six ticked ones');
+  assert.deepEqual(sent.filter((r) => /delete|remove/.test(r.path)), [], 'no delete request');
+  assert.ok(sent.length >= askedCalls);
+  assert.deepEqual(deleted, [], 'AdsPower was never asked to delete a proxy');
+  assert.equal(await ev(`S.jobs.size`), 0, 'no job was started');
+  assert.deepEqual([...shelf.hidden()].sort(), [...goIds].sort(), 'the server keeps them off the list');
+  assert.ok(proxies.length === 16 && goIds.every((id) => proxies.some((p) => p.proxy_id === id)), 'every proxy is still in AdsPower');
+  assert.equal(profiles[0].user_proxy_config.proxy_host, '198.51.100.10', 'a profile on a deleted proxy keeps it');
+  // the result is shown: the rows are gone, the test proxy stays (still ticked), the toast says how many, no refusal row
+  assert.match(await ev(`document.querySelector('#toast, .toast')?.textContent ?? ''`), /Đã xóa 6 proxy khỏi danh sách/);
+  assert.deepEqual(await ev(`[...document.querySelectorAll('.q2-prow')].map((r) => r.dataset.q2Row).filter((i) => ${JSON.stringify(goIds)}.includes(String(i)))`), [], 'the six rows are gone');
+  assert.deepEqual(await ev(`[...SET.ticked].sort()`), [], 'nothing stays ticked: every ticked proxy was taken off the list');
+  assert.equal(await ev(`document.querySelectorAll('.q2-prow .err-text').length`), 0, 'no refusal in any row');
   assert.deepEqual(await ev(`[...document.querySelectorAll('.q2-prow .err-text')].map((e) => e.textContent).filter((t) => t.split(' ').length > 6)`), []);
+  // read again from the server: still gone
+  await ev('(PXB.at = 0, loadProxyBook().then(() => renderSettings()), true)');
+  await sleep(500);
+  assert.equal(await ev(`document.querySelectorAll('.q2-prow').length`), 10, 'still ten after a re-read');
+  // a test proxy is kept: the bar says so and the page does not send it (shown only with "Proxy thử" on)
+  ads.cfg.testProxyIds = ['16'];
+  await ev(`S.showTest = true; PXB.at = 0; loadProxyBook().then(redrawProxies)`);
+  await until(`bookRows().find((x) => x.proxyId === '16')?.test === true && document.querySelectorAll('.q2-prow').length === 10`, 'the test proxy is listed as a test proxy');
+  for (const i of ['16', '2']) await click(`[data-q2-tick="${i}"]`);
+  await click('#q2-del');
+  assert.equal(await bar(), 'Xóa 1 proxy khỏi danh sách? AdsPower giữ nguyên Giữ 1 proxy thử Hủy Xóa');
+  await click('#q2-del-no');
+  // the server keeps the test proxy even when it is asked for it
+  const direct = await ev(`api('/api/proxy-book/hide', { proxyIds: ['16', '2'] })`);
+  assert.deepEqual(direct, { hidden: 1, kept: 1 });
+  assert.ok(!shelf.hidden().has('16'), 'the test proxy is not off the list');
+  assert.equal(deleted.length, 0);
   await look('proxy-sau-xoa');
   assert.equal(await secretOnPage(), false);
 
   assert.deepEqual(faults, []);
   assert.deepEqual(errors, [], 'no page errors');
   assert.ok(!serverLog.join('\n').includes(PASS), 'no password in the server log');
-  console.log('PASS: four columns; detail names every profile; note saved; delete asked once, kept ones said, every refusal in its row, gone ones leave the list');
+  console.log('PASS: four columns; detail names every profile; note saved; delete takes six proxies off the dashboard list (one hide request, no AdsPower delete, test proxy kept, result shown)');
 } catch (err) {
   quiet.error(`FAIL: ${err.message}\n${String(err.stack).split('\n').filter((l) => l.includes('ui-proxy-delete')).slice(0, 3).join('\n')}`);
   code = 1;

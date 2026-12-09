@@ -4,7 +4,7 @@ export { retireProfile, restoreProfile, checkRetireBundle, RetireRefused } from 
 export { findInRecycleBin, restoreFromRecycleBin, RECYCLE_DAYS } from './recycle.js';
 export { probeFingerprint, configFromMeasurement, compareFingerprints, compareWithBundle, canCopySeeds, seedsProblem, emptySeeds, weakFieldsForSeeds, SEED_KEYS, NOISE_FIELDS,
   canWriteClientHints, clientHintsFromMeasurement, clientHintsForBundle, clientHintsComplete } from './fingerprint.js';
-export { settingsFromLaunch, settingsForBundle, noiseModesForSeeds, noiseGaps } from './settings.js';
+export { settingsFromLaunch, settingsForBundle, noiseModesForSeeds } from './settings.js';
 export { gateRebuilt, expectedOfBundle } from './gate.js';
 export { findCacheDir, backupCache, restoreCache, restoreCacheIntoNew, isLauncherFile, checkCacheBackup, CACHE_ROOT, CACHE_BACKUP_DIR } from './cache.js';
 export { verifyProfile, SITES } from './verify.js';

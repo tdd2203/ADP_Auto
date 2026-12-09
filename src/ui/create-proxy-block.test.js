@@ -107,8 +107,9 @@ test('the proxy block is part of "Tạo nhanh" and of "Theo email", and no tab o
   const dialog = src.slice(src.indexOf("const dlg = shell('create', 'q2-create');"));
   const formAt = dialog.indexOf('<div class="cr-form">');
   assert.match(dialog.slice(formAt, formAt + 200), /\$\{!list \? proxyBlock\(\) : ''\}/, 'quick create: the block is in the form column, always');
-  const pickAt = dialog.indexOf('<section class="cr-pick"');
-  assert.match(dialog.slice(pickAt, pickAt + 600), /proxyBlock\(\)/, 'by email: the block is in the right column');
+  const rowAt = dialog.indexOf('<div class="cr-px-row">');
+  assert.ok(rowAt > dialog.indexOf('<section class="cr-pick"'), 'by email: the block is under the two columns');
+  assert.match(dialog.slice(rowAt, rowAt + 60), /proxyBlock\(\)/, 'by email: the block spans the whole width');
   const block = src.slice(src.indexOf('const proxyBlock = ()'), src.indexOf('const proxyBlock = ()') + 1500);
   assert.match(block, /WAYS_HERE/, 'its ways are those of this dialog');
   assert.doesNotMatch(block, /Dán danh sách|Tùy chọn proxy/, 'no tab of a pasted list, no "Tùy chọn proxy"');
