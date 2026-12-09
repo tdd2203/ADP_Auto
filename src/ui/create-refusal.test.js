@@ -330,9 +330,12 @@ test('two accounts without a profile holding one proxy: neither gets it', async 
   }
 });
 
-test('a pick of a second saved entry of a used host:port is refused', async () => {
+// Owner 2026-12-10: a proxy in use is taken all the same (the page warns over the limit).
+test('a pick of a second saved entry of a used host:port is taken', async () => {
   const t = setup({ proxies: [saved('1'), { ...saved('2'), host: 'p1.example' }], ads: { listProfiles: listing([onP1]) } });
-  await refused(t, { mode: 'email', emails: ['n@x.com'], proxies: { 'n@x.com': '2' } }, /Proxy \S+: đang được dùng/);
+  await t.actions.quickCreate({ mode: 'email', emails: ['n@x.com'], proxies: { 'n@x.com': '2' } });
+  await t.run();
+  assert.deepEqual(t.made.map((b) => b.proxyid), ['2']);
 });
 
 // Owner 2026-12-08: a profile renamed to an email (profile-edit.js) gets that email as its own.

@@ -118,15 +118,15 @@ test('on: proxies of a country without a language list are named apart from the 
   await assert.rejects(m.actions.quickCreate({ mode: 'count', count: 2, newEmail: { tag: '' } }), /Thiếu 1 proxy, 1 sai nước/);
 });
 
-test('on: two creates naming the same proxy at once: one gets it, the other row is refused, the hold is given back', async () => {
+// Owner 2026-12-10 («quá thì sẽ cảnh báo ... nhưng vẫn cho sử dụng. không cấm sử dụng»): a named proxy is never refused for being in use.
+test('on: two creates naming the same proxy at once: both get it, the one hold is given back', async () => {
   const t = setup({ slow: true });
   await t.actions.quickCreate({ mode: 'email', emails: ['a@x.com'], proxies: { 'a@x.com': '1' } });
   await t.actions.quickCreate({ mode: 'email', emails: ['b@x.com'], proxies: { 'b@x.com': '1' } });
   const ctx = { job: { id: 1 }, update: (...a) => t.rows.push(a), log: () => {}, checkCancel: () => {} };
   const out = await Promise.all(t.jobs.map((j) => j.run(ctx)));
-  assert.deepEqual(t.made.map((b) => b.proxyid), ['1'], 'one profile on the proxy, not two');
-  assert.deepEqual(out.map((r) => r.failed).sort(), [0, 1]);
-  assert.ok(t.rows.some((r) => r[1] === 'error' && r[2] === 'Proxy p1.example: đang được dùng'));
+  assert.deepEqual(t.made.map((b) => b.proxyid), ['1', '1'], 'both profiles on the proxy');
+  assert.deepEqual(out.map((r) => r.failed), [0, 0]);
   assert.deepEqual(t.released, ['1']);
 });
 

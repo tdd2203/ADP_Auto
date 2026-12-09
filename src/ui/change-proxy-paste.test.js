@@ -64,18 +64,19 @@ test('host:port of a saved proxy (no password) names that proxy', async () => {
   assert.deepEqual(calls[0], ['/api/proxy-book/add', { text: 'pw192.example.org:8000' }]);
 });
 
-test('a pasted proxy used by another profile is refused, not swapped; the other refusals have their words', () => {
+// Owner 2026-12-10: a proxy in use is taken all the same («không cấm sử dụng»); the dialog warns over the limit.
+test('a pasted proxy used by another profile is taken; the other refusals have their words', () => {
   const { t } = page(() => ({}));
   t.PXB.proxies = BOOK;
   const find = (id) => t.bookRows().find((x) => x.proxyId === id);
-  assert.equal(t.pastedChangeWhy(find('3'), TEST_PROFILE, '1'), 'Proxy dán đang được dùng');
+  assert.equal(t.pastedChangeWhy(find('3'), TEST_PROFILE, '1'), '');
   assert.equal(t.pastedChangeWhy(find('1'), TEST_PROFILE, '1'), 'Profile đang dùng proxy này');
   assert.equal(t.pastedChangeWhy(find('4'), TEST_PROFILE, '1'), 'Đang dò nước');
   assert.equal(t.pastedChangeWhy(find('4'), TEST_PROFILE, '1', 'Gói đã đầy'), 'Gói đã đầy');
   assert.equal(t.pastedChangeWhy(find('2'), { id: 'r', name: 'real@x.com', isTest: false }, null), 'Proxy thử: chỉ cho TEST');
   assert.equal(t.pastedChangeWhy({ ...find('2'), otherType: true }, TEST_PROFILE, '1'), 'Chỉ nhận HTTP, SOCKS5');
   assert.equal(t.pastedChangeWhy(null, TEST_PROFILE, '1'), 'Đang đọc sổ proxy');
-  for (const why of ['Proxy dán đang được dùng', 'Profile đang dùng proxy này', 'Proxy thử: chỉ cho TEST']) assert.ok(why.split(' ').length <= 6, why);
+  for (const why of ['Profile đang dùng proxy này', 'Proxy thử: chỉ cho TEST']) assert.ok(why.split(' ').length <= 6, why);
 });
 
 test('a line the book refuses comes back as its error; nothing else is asked', async () => {

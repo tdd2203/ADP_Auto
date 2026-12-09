@@ -135,7 +135,7 @@ test('change-many: a wrong request is refused whole and nothing is written', asy
   await refused(ask({ profileIds: ['a'], way: 'list', text: 'n.example:1\nn.example:1' }), 400, /^Dòng 2 trùng dòng 1$/);
   await refused(ask({ profileIds: ['a'], way: 'list', text: '127.0.0.1:80' }), 400, /địa chỉ máy này/);
   await refused(ask({ profileIds: ['a'], way: 'list', text: Array.from({ length: 201 }, (_, i) => `n${i}.example:1`).join('\n') }), 413, /Tối đa 200 dòng/);
-  await refused(ask({ profileIds: ['a'], way: 'list', text: `p2.example:802:u2:${PASS}` }), 409, /^Dòng 1: proxy đang dùng$/);
+  // A proxy in use (p2) is no longer a refusal (owner 2026-12-10: «không cấm sử dụng»).
   await refused(ask({ profileIds: ['a'], way: 'list', text: `p9.example:809:u9:${PASS}` }), 409, /chỉ cho TEST/);
   assert.deepEqual(writes(w.ads), []);
   assert.equal(w.jobs.list().length, 0);

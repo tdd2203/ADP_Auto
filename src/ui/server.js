@@ -182,7 +182,7 @@ function hello() {
     jobs: jobs.list(),
     sites: knownSites(),
     // clientHints: a recreate can copy the source's uaData (platformVersion); see recreateDiffs in app.js
-    config: { showWindow: true, directDelete: true, proxyPaste: true, proxyEdit: true, proxyCopy: true, proxyAccounts: true, mail: mailStatus().ok, testPrefix: TEST_PREFIX, headlessDefault: ads.cfg.headless, planLimit: planLimit({ used: monitor.profiles.length }), planLimitStated: planLimitInfo().stated, planLimitSource: planLimitInfo().source, warnDays: WARN_DAYS, clientHints: canWriteClientHints(ads), needsMeasured: hostNeedsMeasuredBundle(), keepProxy: true,  jobSteps: true, nameEmail: true, maxCreate: MAX_CREATE, createVaultEmails: CREATE_VAULT_EMAILS, maxTabs: MAX_TABS, startTabs: store.settings.startTabs ?? [], lang: settingsView(store).lang },
+    config: { showWindow: true, directDelete: true, proxyPaste: true, proxyEdit: true, proxyCopy: true, proxyAccounts: true, mail: mailStatus().ok, testPrefix: TEST_PREFIX, headlessDefault: ads.cfg.headless, planLimit: planLimit({ used: monitor.profiles.length }), planLimitStated: planLimitInfo().stated, planLimitSource: planLimitInfo().source, warnDays: WARN_DAYS, clientHints: canWriteClientHints(ads), needsMeasured: hostNeedsMeasuredBundle(), keepProxy: true,  jobSteps: true, nameEmail: true, maxCreate: MAX_CREATE, createVaultEmails: CREATE_VAULT_EMAILS, maxTabs: MAX_TABS, startTabs: store.settings.startTabs ?? [], proxyLimit: store.settings.proxyLimit ?? 1, proxyShareLimit: store.settings.proxyShareLimit ?? 5, lang: settingsView(store).lang },
   };
 }
 
@@ -254,6 +254,7 @@ async function route(req, res, url) {
     const body = await readJson(req);
     const out = {};
     if (body.proxyLimit !== undefined) store.setProxyLimit(body.proxyLimit);
+    if (body.proxyShareLimit !== undefined) store.setProxyShareLimit(body.proxyShareLimit);
     if (body.emailApiKey) out.mail = await setEmailApiKey(body.emailApiKey);
     return sendJson(res, 200, { settings: settingsView(store), ...out });
   }

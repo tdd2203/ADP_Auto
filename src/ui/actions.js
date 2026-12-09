@@ -976,21 +976,17 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
   /** pre: reads already started by the caller ({proxies, countries, profiles} promises), so no list is read twice. */
   // emailOf: the email a key stands for (a key may be "slot:<i>"), whose root-domain mates may share the picked proxy.
   async function checkPicks(emails, pick, testOf = isTestEmail, pre = {}, emailOf = (e) => e) {
-    const [proxies, countries, profiles] = await Promise.all([pre.proxies ?? savedProxies(ads), pre.countries ?? proxyCountryMap(), pre.profiles ?? profilesNow()]);
+    const [proxies, countries] = await Promise.all([pre.proxies ?? savedProxies(ads), pre.countries ?? proxyCountryMap()]);
     const flagged = new Set([...proxyHistory(proxies, removedWithout(emails))].filter(([, h]) => h.needsChange).map(([pid]) => pid));
-    const taken = new Map(); // proxy id -> emails of this request's earlier rows on it
     const refused = new Map();
     for (const e of emails) {
       const id = pick.get(e);
       if (!id) continue;
-      const email = emailOf(e);
-      const acc = email ? store.find(email) : null; // a new email holds no proxy yet
       const proxy = proxies.find((p) => p.id === id) ?? null;
-      const earlier = taken.get(id) ?? [];
-      const busy = earlier.some((x) => !mailRoot(email) || mailRoot(x) !== mailRoot(email)) || usedProxyIds(proxies, profiles, acc, { share: email }).includes(id);
-      const why = pickRefusal({ proxy, test: testOf(e), flagged: flagged.has(id), countries, count: busy ? 1 : 0, limit: 1 });
+      // A proxy in use is taken all the same (owner 2026-12-10: «quá thì sẽ cảnh báo lúc tạo profile thôi nhưng vẫn cho sử
+      // dụng. không cấm sử dụng»): the page warns over the limits of Cài đặt › Hệ thống; only the other rules refuse.
+      const why = pickRefusal({ proxy, test: testOf(e), flagged: flagged.has(id), countries, count: 0, limit: 1 });
       if (why) refused.set(e, why);
-      else for (const x of sameEndpoint(proxies, [id])) taken.set(x, [...(taken.get(x) ?? []), email]);
     }
     return refused;
   }
@@ -1465,9 +1461,10 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
         chosen = true;
         // Picked by the owner for this email: checked again now (the list may have changed since the request).
         proxy = proxies.find((p) => p.id === t.proxyId) ?? null;
-        const busy = usedProxyIds(proxies, profiles, acc, { share: email }).includes(t.proxyId);
-        let why = pickRefusal({ proxy, test, flagged: flagged.has(t.proxyId), countries, count: busy ? 1 : 0, limit: 1 });
-        if (!why && proxyBook && !sharedUse(proxies, profiles, acc, proxy.id) && !(await holdNamed(proxies, proxy.id, test, held))) why = 'đang được dùng';
+        // In use or not, it is taken (owner 2026-12-10: over the limit is a warning on the page, never a refusal). An
+        // unused one is held for this row; when the hold is not had (another row of the request has it), it is shared.
+        const why = pickRefusal({ proxy, test, flagged: flagged.has(t.proxyId), countries, count: 0, limit: 1 });
+        if (!why && proxyBook && !sharedUse(proxies, profiles, acc, proxy.id)) await holdNamed(proxies, proxy.id, test, held);
         if (why) throw new RowError(t.pasted ? `Proxy dán: ${why}` : `Proxy ${proxyWord(proxies, t.proxyId)}: ${why}`);
       } else if (acc?.proxyId && tagged && ownProxyFree(proxies, profiles, acc, acc.proxyId)) {
         chosen = true;
@@ -1716,10 +1713,9 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
     }
     if (proxyTag && !views.some((v) => v.tags.includes(proxyTag))) throw new HttpError(400, 'Không có tag này');
     const back = heldBack(views, store, health);
-    // A pasted proxy that only emails of the row's root domain use may be shared (owner 2026-12-08).
+    // A pasted proxy in use is taken whoever uses it (owner 2026-12-10: warned over the limit, never refused).
     const [proxies, profiles] = rows.some((r) => mailRoot(r.email)) ? await Promise.all([savedProxies(ads), profilesNow()]) : [null, null];
-    const mayShare = (saved, row) => Boolean(proxies) && Boolean(mailRoot(row.email))
-      && !usedProxyIds(proxies, profiles, store.find(row.email), { share: row.email }).includes(String(saved.proxyId));
+    const mayShare = () => true;
     const picked = new Set(rows.map((r) => r.picked).filter(Boolean));
     const used = new Set();
     const auto = [];
@@ -2164,13 +2160,8 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
           const r = await each(ctx, bundles.map((b) => b.file), async (f) => {
             const b = bundles.find((x) => x.file === f);
             const wasHere = Boolean(monitor.profile(b.sourceId));
-            if (!wasHere) {
-              if (!taken) throw new RowError('Chưa đọc được proxy: thử lại');
-              if (taken.has(b.sourceId)) {
-                ctx.log(OLD_PROXY_TAKEN, { key: f, level: 'warn' });
-                throw new RowError(OLD_PROXY_TAKEN);
-              }
-            }
+            // Owner 2026-12-10: a proxy on other profiles is warned about, never refused.
+            if (!wasHere && taken?.has(b.sourceId)) ctx.log(OLD_PROXY_TAKEN, { key: f, level: 'warn' });
             // Asked again before EACH row: when the slots are gone the rest end "Hết chỗ" and nothing is sent.
             if (!wasHere && slotsLeft(brought) < 1) throw noRoom();
             ctx.update(f, 'working', recreate ? 'tạo profile mới' : 'tìm trong thùng rác');
@@ -2325,11 +2316,8 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
             }
             const r = await each(ctx, ids, async (id) => {
               // Before any command for this row: the proxy it comes back with must not be on another profile.
-              if (!taken) throw new RowError('Chưa đọc được proxy: thử lại');
-              if (taken.has(id)) {
-                ctx.log(OLD_PROXY_TAKEN, { key: id, level: 'warn' });
-                throw new RowError(OLD_PROXY_TAKEN);
-              }
+              // Owner 2026-12-10: a proxy on other profiles is warned about, never refused.
+              if (taken?.has(id)) ctx.log(OLD_PROXY_TAKEN, { key: id, level: 'warn' });
               // Asked again before EACH command: when the slots are gone the rest end "Hết chỗ" and nothing is sent.
               if (slotsLeft(brought) < 1) throw noRoom();
               const hit = await findInRecycleBin(ads, id);
@@ -2381,8 +2369,7 @@ export function createActions({ ads, jobs, monitor, state, persist, store, makeM
             ctx.checkCancel();
             let back = null; // set once the profile is out of the recycle bin
             try {
-              if (!taken) throw new RowError('Chưa đọc được proxy: thử lại');
-              if (taken.has(id)) throw new RowError(OLD_PROXY_TAKEN);
+              if (taken?.has(id)) ctx.log(OLD_PROXY_TAKEN, { key: id, level: 'warn' }); // warned, never refused (owner 2026-12-10)
               ctx.update(id, 'working', 'tìm trong thùng rác');
               const hit = await findInRecycleBin(ads, id);
               if (!hit) throw new RowError('Không còn trong thùng rác');

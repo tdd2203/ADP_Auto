@@ -2344,4 +2344,12 @@ globalThis.I18N_DICT = [
 ["Chưa chọn profile nào.","No profile selected.","未选择 profile。"],
 ["Tối đa {} profile một lần.","At most {} profiles at a time.","每次最多 {} 个 profile。"],
 ["Không còn trong thùng rác hoặc đang bận: {} profile. Chưa xóa gì, tải lại rồi thử lại.","No longer in the recycle bin or busy: {} profiles. Nothing removed; reload and try again.","已不在回收站或正忙：{} 个 profile。未移除任何内容，请刷新后重试。"],
+["Giới hạn cùng domain: 1 đến 50","Same-domain limit: 1 to 50","同域名上限：1 到 50"],
+["Vượt giới hạn proxy: {}/{} profile","Over proxy limit: {}/{} profiles","超出代理上限：{}/{} 个配置文件"],
+["Profile mỗi proxy","Profiles per proxy","每个代理的配置文件数"],
+["Vượt thì cảnh báo","Warns when exceeded","超出时警告"],
+["Cùng domain email","Same email domain","同邮箱域名"],
+["proxy {} · cùng domain {}","proxy {} · same domain {}","代理 {} · 同域名 {}"],
+["Đang dùng · {}","In use · {}","使用中 · {}"],
+["Proxy dán không hợp dòng nào","Pasted proxy fits no row","粘贴的代理不适合任何行"],
 ];

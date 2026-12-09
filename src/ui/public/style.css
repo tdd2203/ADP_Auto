@@ -2669,6 +2669,9 @@ select.input { background-size: 16px 16px; background-position: right 8px center
 .sys-in > .input:focus-visible { background: var(--bg); border-color: var(--link); outline: 2px solid var(--focus); outline-offset: 0; }
 .sys-in > .input::placeholder { color: var(--text-3); opacity: 1; }
 .sys-in > .input[readonly] { padding-right: 12px; color: var(--text-2); }
+/* Số ở Hệ thống: gõ tay, không mũi tên lên/xuống (owner 2026-12-10, «bỏ mũi tên đi»). */
+.sys-in > input[type=number] { appearance: textfield; -moz-appearance: textfield; }
+.sys-in > input[type=number]::-webkit-inner-spin-button, .sys-in > input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; appearance: none; margin: 0; }
 .sys-row > .sys-in { width: min(240px, 42%); }
 .q2-body[data-section="config"] { gap: 12px; }
 .q2-body[data-section="config"] .cfg-fixed { margin-top: 4px; padding-bottom: 0; }
@@ -4951,3 +4954,9 @@ html body dialog#dlg.dialog.q2-create[data-src="quick"] #q2-px:has(.pp-t) .pp-in
 :root { -webkit-locale: "zh-CN"; }
 /* the frame of a switch: nothing slides or fades after the words have changed */
 :root.lang-switching *, :root.lang-switching *::before, :root.lang-switching *::after { transition: none !important; }
+
+/* Hệ thống: no pen icon (owner 2026-12-10, «bỏ emojo bút»), and the values end on the same right edge as the buttons
+   of the column («cân lại cho thẳng cho đẹp»): the hover background reaches 8px past it, into the row's padding. */
+.sys-in.sys-nopen { margin-right: -8px; }
+:is(.dialog.q2-set, [data-screen="settings"]):not(#mac-settings) .sys-in.sys-nopen > .input,
+.sys-in.sys-nopen > .input { padding-right: 8px; }

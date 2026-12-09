@@ -15,7 +15,7 @@ import { cleanGroupName, sameGroup } from './group-name.js';
 import { LIST_MAX, PROXY_TYPES, languagesForCountry, parseProxyLines } from '../browser/adspower/index.js';
 import { CancelledError, HttpError } from './jobs.js';
 import { SERVER_ERROR_TEXT, hideLogins, logDetail, learnSecrets } from './error-reply.js';
-import { proxyHistory, mailRoot } from './accounts.js';
+import { proxyHistory } from './accounts.js';
 import { cleanTag, createProxyBatch, isPrivateAddress, lineText, testProfile } from './proxy-batch.js';
 import { detectPaste, previewPaste } from './proxy-paste.js';
 import { createProxyRemove } from './proxy-remove.js';
@@ -23,7 +23,6 @@ import { createProxyHealth } from './proxy-health.js';
 import { proxyReach } from './proxy-reach.js';
 import { createSwr } from './swr-cache.js';
 /** Emails of one root domain (owner 2026-12-08: they may share a proxy). */
-const mailMates = (a, b) => Boolean(mailRoot(a)) && mailRoot(a) === mailRoot(b);
 
 export const PROXY_BOOK_ON = true;
 
@@ -201,15 +200,8 @@ export function createProxyBookUi({ ads, jobs, monitor, store = null, check = nu
     }
   };
 
-  /** Another account that keeps this proxy (its profile may be in the bin, where AdsPower does not count it). */
-  const holder = (proxyId, profileId) => (store?.all?.() ?? []).find((a) => String(a.proxyId ?? '') === proxyId && a.profileId !== profileId
-    && !mailMates(a.email, emailOf(profileId))) ?? null;
-  // Owner 2026-12-08: a profile may join a proxy that only profiles of its email's root domain use.
-  const emailOf = (id) => store?.byProfile?.(id)?.email ?? (monitor?.profile?.(id) && monitor.emailFor ? monitor.emailFor(monitor.profile(id)) : '');
-  const mayShare = (profileId, otherIds) => {
-    const mine = emailOf(profileId);
-    return Boolean(mailRoot(mine)) && otherIds.every((id) => mailMates(mine, emailOf(id)));
-  };
+  // Owner 2026-12-10: any proxy may be shared («không cấm sử dụng»); the limits of Cài đặt only warn at a create.
+  const mayShare = () => true;
 
   const batch = createProxyBatch({ ads, jobs, monitor, store, measure, reachOf, health, rereadMs, planMs, parse, call });
   const removeProxies = createProxyRemove({ ads, jobs, store, call });
@@ -492,8 +484,6 @@ export function createProxyBookUi({ ads, jobs, monitor, store = null, check = nu
       const p = monitor.profile(pid);
       if (!p) throw new HttpError(404, 'Không thấy profile này');
       const label = p.name || `Profile ${p.no ?? pid}`;
-      const kept = holder(target, pid);
-      if (kept) throw new HttpError(409, `Proxy đang dành cho ${kept.email}`);
       return jobs.create({
         kind: 'change-proxy',
         lane: 'quick',

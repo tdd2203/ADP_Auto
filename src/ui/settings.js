@@ -186,5 +186,5 @@ export const DEFAULT_LANG = 'en';
 export const htmlLang = (code) => (code === 'vi' ? 'vi' : code === 'zh' ? 'zh-CN' : 'en');
 
 export function settingsView(store) {
-  return { lang: ['vi', 'en', 'zh'].includes(store.settings.lang) ? store.settings.lang : DEFAULT_LANG, proxyLimit: store.settings.proxyLimit, mail: { configured: Boolean(process.env.EMAIL_API_KEY), ...mailStatus() } };
+  return { lang: ['vi', 'en', 'zh'].includes(store.settings.lang) ? store.settings.lang : DEFAULT_LANG, proxyLimit: store.settings.proxyLimit ?? 1, proxyShareLimit: store.settings.proxyShareLimit ?? 5, mail: { configured: Boolean(process.env.EMAIL_API_KEY), ...mailStatus() } };
 }

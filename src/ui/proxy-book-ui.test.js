@@ -180,7 +180,8 @@ test('on: moving a linked profile also moves the proxy its email holds', async (
   assert.deepEqual(set, [['an@example.com', '5']]);
 });
 
-test('on: a proxy another account keeps, a test proxy for a real profile, or one waiting to be changed is refused', async () => {
+// Owner 2026-12-10: a proxy another account keeps is taken all the same («không cấm sử dụng»).
+test('on: a proxy another account keeps is taken; a test proxy for a real profile, or one waiting to be changed, is refused', async () => {
   const moved = [];
   let run;
   const accounts = [{ email: 'cu@x.com', profileId: 'in-the-bin', proxyId: '1' }];
@@ -194,7 +195,7 @@ test('on: a proxy another account keeps, a test proxy for a real profile, or one
     monitor: { profile: () => ({ id: 'p1', no: 7, name: 'an', isTest: false }), tick: async () => {} },
     store: { byProfile: () => null, setProxy: () => {}, all: () => accounts, removed: () => [{ email: 'bo@x.com', removedAt: 1, proxy: { id: '3', host: 'c', port: '1' }, proxyId: '3', proxyKey: 'c:1' }] },
   });
-  assert.throws(() => ui.change({ profileId: 'p1', proxyId: '1' }), /đang dành cho cu@x\.com/);
+  assert.doesNotThrow(() => ui.change({ profileId: 'p1', proxyId: '1' }));
   ui.change({ profileId: 'p1', proxyId: '2' });
   await assert.rejects(run({ update: () => {} }), /Proxy thử: chỉ cho TEST/);
   assert.equal(moved.length, 0);

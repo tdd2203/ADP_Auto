@@ -148,7 +148,8 @@ test('a profile with no email on a proxy: nothing to release, the delete still w
   assert.equal((await t.usage())['6'], 0);
 });
 
-test('the proxy let go is given to a new profile; restoring the old one is refused with its reason and sends nothing', async () => {
+// Owner 2026-12-10 («không cấm sử dụng»): a restore whose old proxy another profile has now is warned about, not refused.
+test('the proxy let go is given to a new profile; restoring the old one goes on, with a warning in the log', async () => {
   const t = setup();
   await t.del({ profileIds: ['p1'] });
   assert.equal((await t.usage())['1'], 0);
@@ -159,14 +160,13 @@ test('the proxy let go is given to a new profile; restoring the old one is refus
   assert.equal((await t.usage())['1'], 1);
   const job = await t.actions.renew({ profileIds: ['p1'], deleteAgain: false });
   await until(() => ['done', 'failed'].includes(job.status));
-  assert.deepEqual(t.restored, [], 'not restored');
-  assert.deepEqual(job.items.map((i) => [i.status, i.detail]), [['error', 'Proxy cũ có profile khác dùng']]);
-  assert.ok(job.items[0].detail.split(/\s+/).length <= 6);
-  assert.equal(t.store.find('chi@example.net').proxyId, '1', 'the other email still has it: never on two');
-  assert.equal(t.store.find('an@example.org').proxyId, null);
+  assert.deepEqual(t.restored, ['p1'], 'restored');
+  assert.equal(job.items[0].status, 'done');
+  assert.ok(job.log.some((l) => l.msg === 'Proxy cũ có profile khác dùng' && l.level === 'warn'), 'warned');
+  assert.equal(t.store.find('chi@example.net').proxyId, '1', 'the other email keeps it');
 });
 
-test('the same, when a profile without an email (no account) used the proxy: the trash book names it, another profile took it', async () => {
+test('the same, when a profile without an email (no account) used the proxy: the trash book names it, restored with a warning', async () => {
   const t = setup();
   t.live.push({ id: 'p9', no: 9, name: 'khong-email', isTest: false, proxy: { host: '192.0.2.6', port: '80' } });
   const book = createTrashBook(null);
@@ -178,8 +178,8 @@ test('the same, when a profile without an email (no account) used the proxy: the
   t.live.push({ id: 'p8', no: 8, name: 'moi', isTest: false, proxy: { host: '192.0.2.6', port: '80' } }); // someone else is on it now
   const job = await actions.renew({ profileIds: ['p9'], deleteAgain: false });
   await until(() => ['done', 'failed'].includes(job.status));
-  assert.deepEqual(t.restored, []);
-  assert.equal(job.items[0].detail, 'Proxy cũ có profile khác dùng');
+  assert.deepEqual(t.restored, ['p9']);
+  assert.ok(job.log.some((l) => l.msg === 'Proxy cũ có profile khác dùng' && l.level === 'warn'), 'warned');
 });
 
 test('restore when the old proxy is still free: it comes back, the email holds the proxy again, nothing else changes', async () => {

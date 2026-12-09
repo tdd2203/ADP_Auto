@@ -44,12 +44,12 @@ function load(file = FILE) {
   try {
     const d = JSON.parse(fs.readFileSync(file, 'utf8'));
     return {
-      settings: { proxyLimit: 1, ...(d.settings ?? {}) },
+      settings: { proxyLimit: 1, proxyShareLimit: 5, ...(d.settings ?? {}) },
       accounts: Array.isArray(d.accounts) ? d.accounts : [],
       removed: Array.isArray(d.removed) ? d.removed : [],
     };
   } catch {
-    return { settings: { proxyLimit: 1 }, accounts: [], removed: [] };
+    return { settings: { proxyLimit: 1, proxyShareLimit: 5 }, accounts: [], removed: [] };
   }
 }
 
@@ -248,6 +248,13 @@ export function createAccountStore({ file = FILE } = {}) {
       const v = Number(n);
       if (!Number.isInteger(v) || v < 1 || v > 50) throw new HttpError(400, 'Giới hạn proxy: 1 đến 50');
       data.settings.proxyLimit = v;
+      save();
+    },
+    /** Profiles of one email root domain on one proxy before a create warns (owner 2026-12-10; default 5). */
+    setProxyShareLimit(n) {
+      const v = Number(n);
+      if (!Number.isInteger(v) || v < 1 || v > 50) throw new HttpError(400, 'Giới hạn cùng domain: 1 đến 50');
+      data.settings.proxyShareLimit = v;
       save();
     },
   };

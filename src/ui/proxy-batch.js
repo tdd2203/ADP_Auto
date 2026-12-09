@@ -180,9 +180,8 @@ export function distinct(views) {
  * May line `item` go to the row it was dealt to? Throws the refusal of the whole batch. row: {test, email?, profileId?}.
  * A new line is never a test proxy (those are named in .env), so a TEST row only takes a saved test proxy.
  */
-// mayShare(saved, row): the proxy is used only by emails of the row's root domain (owner 2026-12-08: a pasted proxy of
-// the same root domain is taken however many profiles use it; the page warns).
-export function checkLine(item, row, views, back, mayShare = () => false) {
+// mayShare(saved, row): may the row share a proxy in use (owner 2026-12-10: yes, always by default; the page warns over the limit).
+export function checkLine(item, row, views, back, mayShare = () => true) { // owner 2026-12-10: in use is never a refusal
   const saved = savedOf(item, views);
   const no = (text) => new HttpError(409, `Dòng ${item.line}: ${text}`);
   if (!saved) {

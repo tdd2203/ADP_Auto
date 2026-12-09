@@ -186,16 +186,14 @@ test('mixed: an automatic row before a picked one does not take its place', asyn
   assert.deepEqual([t.proxyOf('a@x.com'), t.proxyOf('b@x.com')], ['2', '1'], 'a would take #1 (lowest) without the hold');
 });
 
-test('the same proxy picked twice over the limit: the second row (another domain) is refused alone with a reason, the first goes on', async () => {
+// Owner 2026-12-10 («quá thì sẽ cảnh báo lúc tạo profile thôi nhưng vẫn cho sử dụng. không cấm sử dụng»): the page warns, the server takes it.
+test('the same proxy picked twice over the limit (another domain): both rows take it; the row with no pick gets an unused one', async () => {
   const t = setup();
   await t.actions.quickCreate({ mode: 'email', emails: ['a@x.com', 'b@y.com', 'c@x.com'], proxies: { 'a@x.com': '1', 'b@y.com': '1' } });
-  const job = t.jobs.at(-1);
-  assert.deepEqual(job.items.map((i) => i.key), ['a@x.com', 'c@x.com', 'b@y.com']);
   await t.run();
   assert.equal(t.proxyOf('a@x.com'), '1');
+  assert.equal(t.proxyOf('b@y.com'), '1');
   assert.equal(t.proxyOf('c@x.com'), '2');
-  assert.equal(t.proxyOf('b@y.com'), undefined);
-  assert.deepEqual(t.row('b@y.com').slice(1), ['skipped', 'Proxy real-a.example: đang được dùng']);
 });
 
 test('an unmeasured proxy, a test proxy for a real email, a missing proxy: each row refused alone; nothing is probed', async () => {
@@ -211,14 +209,13 @@ test('an unmeasured proxy, a test proxy for a real email, a missing proxy: each 
   assert.equal(probed, 0);
 });
 
-test('a pick checked again when its turn comes: taken meanwhile -> that row errors, no profile', async () => {
+test('a pick checked again when its turn comes: taken meanwhile by another domain -> still taken (owner 2026-12-10)', async () => {
   const t = setup();
   await t.actions.quickCreate({ mode: 'email', emails: ['a@x.com'], proxies: { 'a@x.com': '1' } });
   t.accounts.push({ email: 'other@y.com', profileId: 'p9', proxyId: '1' }); // someone of another domain took #1 since the request
   const r = await t.run();
-  assert.equal(r.failed, 1);
-  assert.match(t.row('a@x.com')[2], /Proxy real-a\.example: đang được dùng/);
-  assert.equal(t.made.length, 0);
+  assert.equal(r.failed, 0);
+  assert.equal(t.proxyOf('a@x.com'), '1');
 });
 
 test('a TEST email takes the test proxy picked for it; a non-number pick is refused before anything', async () => {
@@ -470,23 +467,23 @@ test('the retest gives up after its time cap: a proxy that never answers does no
 });
 
 // Owner 2026-12-08: «nếu 1 email chung gốc domain cho phép nó sử dụng chung proxy».
-test('emails of one root domain may pick the same proxy; an email of another domain may not', async () => {
+// Owner 2026-12-10: an email of another domain may pick it too (over the limit: a warning on the page only).
+test('emails of one root domain may pick the same proxy; an email of another domain may too', async () => {
   const t = setup();
   await t.actions.quickCreate({ mode: 'email', emails: ['a@shop.example', 'b@mail.shop.example', 'c@other.example'], proxies: { 'a@shop.example': '1', 'b@mail.shop.example': '1', 'c@other.example': '1' } });
   await t.run();
-  assert.deepEqual([t.proxyOf('a@shop.example'), t.proxyOf('b@mail.shop.example')], ['1', '1']);
-  assert.equal(t.proxyOf('c@other.example'), undefined);
-  assert.match(t.row('c@other.example')[2], /đang được dùng/);
+  assert.deepEqual([t.proxyOf('a@shop.example'), t.proxyOf('b@mail.shop.example'), t.proxyOf('c@other.example')], ['1', '1', '1']);
 });
 
-test('a picked proxy an email of the same root domain holds is taken; a public mailbox provider is never a domain', async () => {
+test('a picked proxy an email of the same root domain holds is taken; so is one of a public mailbox provider (owner 2026-12-10)', async () => {
   const same = setup({ accounts: [{ email: 'old@shop.example', profileId: 'p9', proxyId: '1' }] });
   await same.actions.quickCreate({ mode: 'email', emails: ['n@shop.example'], proxies: { 'n@shop.example': '1' } });
   await same.run();
   assert.equal(same.proxyOf('n@shop.example'), '1');
   const gmail = setup({ accounts: [{ email: 'old@gmail.com', profileId: 'p9', proxyId: '1' }] });
-  await assert.rejects(gmail.actions.quickCreate({ mode: 'email', emails: ['n@gmail.com'], proxies: { 'n@gmail.com': '1' } }), /đang được dùng/);
-  assert.equal(gmail.jobs.length, 0);
+  await gmail.actions.quickCreate({ mode: 'email', emails: ['n@gmail.com'], proxies: { 'n@gmail.com': '1' } });
+  await gmail.run();
+  assert.equal(gmail.proxyOf('n@gmail.com'), '1');
 });
 
 test('the automatic pick never shares: a row with no pick still gets an unused proxy', async () => {

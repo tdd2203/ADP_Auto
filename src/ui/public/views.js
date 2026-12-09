@@ -1843,9 +1843,13 @@ const freeRows = (test) => bookRows().filter((x) => x.test === test && !x.needsC
 // ---- Emails of one root domain may share a proxy (owner 2026-12-08: «nếu 1 email chung gốc domain cho phép nó sử dụng
 // chung proxy»; «danh sách proxy cũng sẽ hiện cả proxy cùng gốc với domain đó. nhưng nếu sử dụng 5 profile rồi thì sẽ
 // không hiện nữa. tuy nhiên nếu người dùng copy và dán vào thì cảnh báo thôi nhưng vẫn sử dụng được nếu chung domain»).
-// The automatic pick still takes unused proxies only. The server checks the same rule (actions.js usedProxyIds share).
-/** A shared proxy leaves the lists from this many profiles on it; pasted, it is still taken, with a warning. */
-const SHARE_LIST_MAX = 5;
+// The automatic pick still takes unused proxies only.
+// Owner 2026-12-10 («cho nó vào cài đặt ... mặc định là 1, nhưng nếu cùng domain thì sử dụng chung tối đa cho 5 profile, quá
+// thì sẽ cảnh báo lúc tạo profile thôi nhưng vẫn cho sử dụng. không cấm sử dụng»): both numbers are in Cài đặt › Hệ thống.
+// Under them a proxy in use is offered in the lists; over them it is still taken (picked or pasted), with a warning.
+/** Profiles one proxy may carry (default 1), and when all of them are of one email root domain (default 5). */
+const proxyLimit = () => Math.max(1, Number(S.config?.proxyLimit) || 1);
+const shareLimit = () => Math.max(1, Number(S.config?.proxyShareLimit) || 5);
 /** Profiles on one exit IP from which a warning is shown (public/mail-root.js). */
 const IP_CROWD = globalThis.MailRoot?.CROWD ?? 6;
 const mailRootOf = (email) => globalThis.MailRoot?.root(email) ?? null;
@@ -1872,52 +1876,62 @@ function sharedWith(x, email) {
   const on = proxyEmails(x);
   return Boolean(on) && on.every((e) => mailMates(e, email));
 }
+/** How many profiles proxy x may carry with `emails` joining it: the domain limit when every one on it, those joining
+ *  included, has one email root domain; else the general limit. */
+function capOf(x, emails) {
+  const on = x.usedBy > 0 ? proxyEmails(x) : [];
+  const all = [...(on ?? []), ...emails];
+  const r = mailRootOf(all[0]);
+  return on && Boolean(r) && all.every((e) => mailRootOf(e) === r) ? Math.max(proxyLimit(), shareLimit()) : proxyLimit();
+}
+/** Is proxy x under its limit with `emails` joining it? */
+const underCap = (x, emails) => (x.usedBy || 0) + emails.length <= capOf(x, emails);
 /** Profiles on the exit IP of a saved proxy (every saved proxy that shows that IP), `more` to come on top. */
 function ipCount(x, more = 0) {
   const n = x.exitIp ? bookRows().filter((r) => r.exitIp === x.exitIp).reduce((t, r) => t + (r.usedBy || 0), 0) : x.usedBy || 0;
   return n + more;
 }
-/** Proxies the row's email may share with its root-domain mates, of the row's kind, under `cap` profiles. */
-function shareRows(slot, cap = SHARE_LIST_MAX) {
-  if (!slot.email) return [];
-  return bookRows().filter((x) => x.test === slot.test && !x.needsChange && !x.otherType && x.country && !x.unsupported && !downWord(x) && x.usedBy < cap && sharedWith(x, slot.email));
+/** Proxies in use of the row's kind: under the limit with this row on them, or (any) every one of them. */
+function shareRows(slot, any = false) {
+  return bookRows().filter((x) => x.usedBy > 0 && x.test === slot.test && !x.needsChange && !x.otherType && x.country && !x.unsupported && !downWord(x) && (any || underCap(x, [slot.email ?? ''])));
 }
-/** May this row have proxy `id`: free, or shared with its mates (under `cap` profiles). */
-const pickable = (slot, id, cap) => freeRows(slot.test).some((x) => String(x.proxyId) === id) || shareRows(slot, cap).some((x) => String(x.proxyId) === id);
-/** Has row `slot` room on proxy `id` that an earlier row of this request holds: only when that row is a mate. */
-const roomBeside = (holders, id, slot) => !holders.has(id) || holders.get(id).every((e) => mailMates(e, slot.email));
-/** The picks by hand that still hold: a free proxy of the row's kind, or one its root-domain mates use; a free one goes
- *  to one row only, unless the rows are mates. Anything else falls back to automatic. */
+/** May this row have proxy `id`: any proxy of its kind, free or in use (over the limit only warns). */
+const pickable = (slot, id) => freeRows(slot.test).some((x) => String(x.proxyId) === id) || shareRows(slot, true).some((x) => String(x.proxyId) === id);
+/** The picks by hand that still hold: a proxy of the row's kind, free or in use, however many rows have it (over the
+ *  limit: shareWarning). Anything else falls back to automatic. */
 function handPicks(slots) {
-  const holders = new Map(); // proxy id -> emails of the rows that have it
   const out = new Map();
   for (const slot of slots) {
     const id = Q.px[slot.key];
-    if (!id || !roomBeside(holders, id, slot) || !pickable(slot, id, Infinity)) continue;
-    holders.set(id, [...(holders.get(id) ?? []), slot.email]);
-    out.set(slot.key, id);
+    if (id && pickable(slot, id)) out.set(slot.key, id);
   }
   return out;
 }
-/** The warning of a request that puts rows on a proxy in use (root-domain mates): 6 or more profiles on one IP, or a
- *  pasted proxy that already has SHARE_LIST_MAX profiles (no longer in the list). '' when none. */
-function shareWarning(picks) {
-  const rows = new Map();
-  for (const id of picks.values()) rows.set(id, (rows.get(id) ?? 0) + 1);
-  let crowd = 0;
-  let full = 0;
-  for (const [id, more] of rows) {
-    const x = bookRows().find((r) => String(r.proxyId) === id);
-    if (!x || (!(x.usedBy > 0) && more < 2)) continue;
-    crowd = Math.max(crowd, ipCount(x, more));
-    if (x.usedBy >= SHARE_LIST_MAX) full = Math.max(full, x.usedBy);
+/** The warning of a request that puts rows on a proxy over its limit (Cài đặt › Hệ thống), or 6 or more profiles on one
+ *  IP. '' when none. slots: the rows, for their emails (a key is the email where no slot says it). */
+function shareWarning(picks, slots = PXSLOTS) {
+  const joining = new Map(); // proxy id -> emails of the rows going on it
+  for (const [key, id] of picks) {
+    const email = slots.find((s) => s.key === key)?.email ?? (String(key).includes('@') ? key : '');
+    joining.set(id, [...(joining.get(id) ?? []), email]);
   }
-  if (crowd >= IP_CROWD) return `${crowd} profile chung một IP`;
-  return full ? `Proxy đã có ${full} profile` : '';
+  let crowd = 0;
+  let over = null;
+  for (const [id, emails] of joining) {
+    const x = bookRows().find((r) => String(r.proxyId) === id);
+    if (!x || (!(x.usedBy > 0) && emails.length < 2)) continue;
+    crowd = Math.max(crowd, ipCount(x, emails.length));
+    const total = (x.usedBy || 0) + emails.length;
+    const cap = capOf(x, emails);
+    if (total > cap && (!over || total - cap > over[0] - over[1])) over = [total, cap];
+  }
+  if (over) return `Vượt giới hạn proxy: ${over[0]}/${over[1]} profile`;
+  return crowd >= IP_CROWD ? `${crowd} profile chung một IP` : '';
 }
 /** Under "Tự gán": proxies were pasted, none of them goes with the request, and one is used by a profile already. The
  *  create would silently take another free proxy (owner 2026-12-07: «dán proxy ... nhưng đến khi chạy lại là proxy
  *  khác»): refused instead, so a pasted proxy is never swapped unseen. */
+// Owner 2026-12-10: a pasted proxy in use is taken (liveProxyPicks), so one left out here is one no row may have (its kind).
 function pastedBusy(picked) {
   if (Q.pw.way !== 'auto' || !Q.pp.first.length || Q.pp.first.some((id) => picked.has(id))) return false;
   return Q.pp.first.some((id) => (bookRows().find((r) => String(r.proxyId) === id)?.usedBy ?? 0) > 0);
@@ -1926,14 +1940,15 @@ function pastedBusy(picked) {
 function liveProxyPicks(slots) {
   const out = handPicks(slots);
   if (Q.pw.way !== 'auto' || !Q.pp.first.length) return out;
-  const holders = new Map();
-  for (const slot of slots) if (out.has(slot.key)) holders.set(out.get(slot.key), [...(holders.get(out.get(slot.key)) ?? []), slot.email]);
+  const given = new Set(out.values());
   for (const slot of slots) {
     if (out.has(slot.key)) continue;
-    // A pasted proxy of the row's root domain is taken however many profiles use it (warned: shareWarning).
-    const id = Q.pp.first.find((x) => roomBeside(holders, x, slot) && pickable(slot, x, Infinity));
+    // A pasted proxy is taken however many profiles use it (over the limit: shareWarning); each pasted one goes to one
+    // row first, and only when every one is given does a row share one.
+    const ok = Q.pp.first.filter((x) => pickable(slot, x));
+    const id = ok.find((x) => !given.has(x)) ?? ok[0];
     if (!id) continue;
-    holders.set(id, [...(holders.get(id) ?? []), slot.email]);
+    given.add(id);
     out.set(slot.key, id);
   }
   return out;
@@ -2024,7 +2039,7 @@ function createPlan() {
   else if (makes && n > 0 && Q.pw.way === 'auto' && sending.wait) why = sending.wait;
   else if (makes && n > 0 && Q.pw.way === 'auto' && Q.pp.adding) why = shown = 'Đang thêm proxy';
   else if (makes && n > 0 && Q.pw.way === 'auto' && pasteMeasuring()) why = shown = 'Đang kiểm proxy';
-  else if (makes && n > 0 && pastedBusy(picked)) why = shown = 'Proxy dán đang được dùng';
+  else if (makes && n > 0 && pastedBusy(picked)) why = shown = 'Proxy dán không hợp dòng nào';
   else if (short) why = tagged ? `Thiếu ${short} proxy tag này` : `Thiếu ${short} proxy trống`;
   const warn = makes && n > 0 && !why ? shareWarning(bySlot ? liveProxyPicks(bySlot) : picks) : '';
   return { entries, items, typed, byEmail, noEmail, mk, make, link, linkOnly, n, name, names, group, tabs, why, shown, warn, pasted: pasted ? sending : null, short, unsupported, other, reload: reload && why === down };
@@ -2359,7 +2374,7 @@ function autoWords(test) {
 let PXSLOTS = [];
 const pickHtml = (slot, i, picks, plan, one) => {
   const mine = picks.get(slot.key) ?? '';
-  const x = [...freeRows(slot.test), ...shareRows(slot, Infinity)].find((r) => String(r.proxyId) === mine);
+  const x = [...freeRows(slot.test), ...shareRows(slot, true)].find((r) => String(r.proxyId) === mine);
   const off = slot.none ? ' disabled' : '';
   return `<button type="button" class="input cr-px" id="q2-px-${i}" data-q2-px="${esc(slot.key)}" data-value="${esc(mine)}" role="combobox" aria-haspopup="listbox" aria-expanded="false"${off} aria-label="${esc(`${one ? 'Proxy' : `Proxy của ${slot.label}`}: ${x ? proxyTitle(x) : plan}`)}">${x ? proxyLine(x) : `<span class="cr-auto">${esc(plan)}</span>`}${icon('updown', 'cr-chev')}</button>`;
 };
@@ -2441,9 +2456,10 @@ function openProxyList(button) {
   const holders = new Map(); // proxy id -> emails of the other rows that have it
   for (const s of PXSLOTS) if (s.key !== slot.key && picks.has(s.key)) holders.set(picks.get(s.key), [...(holders.get(picks.get(s.key)) ?? []), s.email]);
   const rank = (x) => { const i = Q.pp.first.indexOf(String(x.proxyId)); return i < 0 ? Infinity : i; };
-  // Free ones, then those the row's root-domain mates use while under SHARE_LIST_MAX profiles (this request's rows counted).
-  const room = (x) => String(x.proxyId) === mine || roomBeside(holders, String(x.proxyId), slot);
-  const shared = shareRows(slot, Infinity).filter((x) => room(x) && (String(x.proxyId) === mine || x.usedBy + (holders.get(String(x.proxyId))?.length ?? 0) < SHARE_LIST_MAX));
+  // Free ones, then those in use, while under the limits of Cài đặt › Hệ thống with this row (and the request's other rows
+  // on them) counted. One over the limit can still be pasted (shareWarning).
+  const room = (x) => String(x.proxyId) === mine || underCap(x, [...(holders.get(String(x.proxyId)) ?? []), slot.email ?? '']);
+  const shared = shareRows(slot, true).filter(room);
   const free = [...freeRows(slot.test).filter(room), ...shared].sort((a, b) => (rank(a) === rank(b) ? 0 : rank(a) < rank(b) ? -1 : 1));
   const lost = bookRows().filter((x) => x.test === slot.test && !x.needsChange && x.usedBy === 0 && !x.otherType && x.country && !x.unsupported && downWord(x));
   const text = (x) => [proxyTitle(x), x.exitIp, x.host, x.port, ...(x.tags ?? [])].join(' ').toLowerCase();
@@ -2603,7 +2619,7 @@ const pasteMeasuring = () => Q.pp.jobs.some(jobRuns) && Q.pp.first.some((id) => 
   const x = bookRows().find((r) => String(r.proxyId) === id);
   return x && !x.country && x.usedBy === 0;
 });
-/** In use, and only by root-domain mates of an email of this request: a pasted line is still taken (owner 2026-12-08). */
+/** In use, and only by root-domain mates of an email of this request (a pasted line is taken in any case: owner 2026-12-10). */
 const mateShared = (x) => PXSLOTS.some((slot) => sharedWith(x, slot.email));
 /** The word of an added line, by what the book says now. */
 function addedState(x) {
@@ -3393,9 +3409,10 @@ function wireSettings(dlg) {
     } else if (t.dataset.q2Kern !== undefined) {
       SET.kern[Number(t.dataset.q2Kern)].weight = t.value.trim() === '' ? '' : Number(t.value);
       renderButtons();
-    } else if (t.id === 'q2-plan' || t.id === 'q2-mailkey') {
+    } else if (t.id === 'q2-plan' || t.id === 'q2-mailkey' || t.id === 'q2-pxlimit' || t.id === 'q2-pxshare') {
       const was = SET.sysDirty;
-      SET.sysDirty = $('#q2-plan').value !== String(sysVault()?.limitStated ?? '') || $('#q2-mailkey').value.trim() !== '';
+      SET.sysDirty = $('#q2-plan').value !== String(sysVault()?.limitStated ?? '') || $('#q2-mailkey').value.trim() !== ''
+        || $('#q2-pxlimit').value !== String(proxyLimit()) || $('#q2-pxshare').value !== String(shareLimit());
       if (was !== SET.sysDirty) renderSettingsFoot();
     }
   };
@@ -4083,7 +4100,7 @@ async function saveKernels() {
   return ok;
 }
 
-// Hệ thống: plan limit and the email API key ("Tài khoản tối đa mỗi proxy" is gone: a new profile gets an unused proxy).
+// Hệ thống: plan limit, the email API key, and how many profiles one proxy may carry before a create warns.
 /** What Hệ thống needs, from what the page already holds (the stream's first message), until the vault read arrives:
  *  the limit, how many profiles there are, whether the email key is set. The mailbox count is the only thing that waits. */
 function sysVault() {
@@ -4103,12 +4120,18 @@ function sectSystem() {
   return `<div class="q2-sys"><section class="sys-top" aria-labelledby="sys-top-h"><h3 class="sys-h" id="sys-top-h">Gói và email</h3><div class="sys-card">
     <div class="sys-row"><div class="sys-t"><label class="q2-lbl" for="q2-plan">Hạn mức profile của gói</label>
       <div class="q2-sub">${env ? 'Khóa bởi cấu hình máy chủ' : v.limitDisproved ? `<span class="err-text">Sai: đang có ${esc(v.used)} profile</span>` : `Đang có ${esc(v.used)}`}</div></div>
-      <span class="sys-in">${env ? '' : icon('rename')}<input class="input num" id="q2-plan" type="number" min="1" max="${esc(v.limitMax ?? 10000)}" step="1" value="${esc(v.limitStated)}" ${env ? 'readonly' : ''}></span></div>
+      <span class="sys-in sys-nopen"><input class="input num" id="q2-plan" type="number" min="1" max="${esc(v.limitMax ?? 10000)}" step="1" value="${esc(v.limitStated)}" ${env ? 'readonly' : ''}></span></div>
     <div class="sys-row"><div class="sys-t"><label class="q2-lbl" for="q2-mailkey">API key email</label>
       <div class="q2-sub">${v.mail.configured ? `${esc(v.mail.mailboxes ?? '?')} hộp thư` : 'Chưa nối hộp thư'}</div></div>
-      <span class="sys-in">${icon('rename')}<input class="input" id="q2-mailkey" type="password" autocomplete="off" spellcheck="false" placeholder="${v.mail.configured ? 'Đã có key · đổi' : 'Chưa có key'}" aria-label="API key email"></span></div>
-    ${SYS_ROWS}</div>${langCard()}</section>${SYS_HELP}</div>`;
+      <span class="sys-in sys-nopen"><input class="input" id="q2-mailkey" type="password" autocomplete="off" spellcheck="false" placeholder="${v.mail.configured ? 'Đã có key · đổi' : 'Chưa có key'}" aria-label="API key email"></span></div>
+    ${SYS_ROWS}</div>${proxyCard()}${langCard()}</section>${SYS_HELP}</div>`;
 }
+/** How many profiles one proxy may carry before a create warns (owner 2026-12-10); nothing is refused over it. */
+const proxyCard = () => `<div class="sys-card">
+    <div class="sys-row"><div class="sys-t"><label class="q2-lbl" for="q2-pxlimit">Profile mỗi proxy</label><div class="q2-sub">Vượt thì cảnh báo</div></div>
+      <span class="sys-in sys-nopen"><input class="input num" id="q2-pxlimit" type="number" min="1" max="50" step="1" value="${esc(proxyLimit())}"></span></div>
+    <div class="sys-row"><div class="sys-t"><label class="q2-lbl" for="q2-pxshare">Cùng domain email</label><div class="q2-sub">Profile mỗi proxy</div></div>
+      <span class="sys-in sys-nopen"><input class="input num" id="q2-pxshare" type="number" min="1" max="50" step="1" value="${esc(shareLimit())}"></span></div></div>`;
 // What the old top-bar "Công cụ" menu held besides Chrome versions (owner 2026-12-03: rarely used, so here).
 // "Thêm email vào kho" stays: Tạo profile cannot add an email without making a profile, nor link one by name.
 const SYS_ROWS = `<div class="sys-row"><div class="sys-t"><span class="q2-lbl">Kho email</span>
@@ -4128,12 +4151,24 @@ async function saveSystem() {
   const env = v.limitSource === 'env';
   const plan = Number($('#q2-plan').value);
   const key = $('#q2-mailkey').value.trim();
+  const pxLimit = Number($('#q2-pxlimit').value);
+  const pxShare = Number($('#q2-pxshare').value);
   if (!env && !(Number.isInteger(plan) && plan >= 1 && plan <= (v.limitMax ?? 10000))) {
     toast('Hạn mức là số nguyên từ 1', 'bad');
     return false;
   }
+  if (![pxLimit, pxShare].every((n) => Number.isInteger(n) && n >= 1 && n <= 50)) {
+    toast('Giới hạn proxy: 1 đến 50', 'bad');
+    return false;
+  }
   try {
     const done = [];
+    if (pxLimit !== proxyLimit() || pxShare !== shareLimit()) {
+      const r = await api('/api/settings', { proxyLimit: pxLimit, proxyShareLimit: pxShare });
+      S.config.proxyLimit = r.settings.proxyLimit;
+      S.config.proxyShareLimit = r.settings.proxyShareLimit;
+      done.push(`proxy ${r.settings.proxyLimit} · cùng domain ${r.settings.proxyShareLimit}`);
+    }
     if (key) {
       const r = await api('/api/settings', { emailApiKey: key });
       S.config.mail = Boolean(r.mail); // the create dialog offers the mailboxes without a reload
@@ -4609,11 +4644,10 @@ function changeLineWhy(text) {
  * place (owner 2026-12-07: a pasted proxy is never swapped unseen): one used by another profile is refused.
  * to: its row of bookRows(), null while the book does not have it yet.
  */
-// email: the profile's; a proxy only its root-domain mates use is taken however many they are (owner 2026-12-08).
+// email: the profile's. A proxy in use is taken whoever uses it (owner 2026-12-10); over the limit the dialog warns.
 function pastedChangeWhy(to, p, curId, countryError = '', email = '') {
   if (!to) return 'Đang đọc sổ proxy';
   if (curId && to.proxyId === String(curId)) return 'Profile đang dùng proxy này';
-  if (to.usedBy > 0 && !sharedWith(to, email)) return 'Proxy dán đang được dùng';
   if (to.otherType) return 'Chỉ nhận HTTP, SOCKS5';
   if (Boolean(to.test) !== testProfile(p)) return to.test ? 'Proxy thử: chỉ cho TEST' : 'TEST: chỉ dùng proxy thử';
   if (to.needsChange) return 'Proxy chờ đổi: chọn khác';
@@ -4650,11 +4684,11 @@ function changeProxyDialog(r) {
   let line = null; // this dialog's own box: #dlg is reused, so another dialog may stand in it by the time an answer comes
   const mine = (dlg) => Boolean(line) && dlg.open && $('#px-line', dlg) === line;
   const drop = () => { paste.gen += 1; Object.assign(paste, { got: null, error: '' }); };
-  // Unused ones, then those its email's root-domain mates use while under SHARE_LIST_MAX profiles (owner 2026-12-08).
-  const free = () => bookRows().filter((x) => (x.usedBy === 0 || (x.usedBy < SHARE_LIST_MAX && sharedWith(x, r.email))) && !x.needsChange && !x.otherType && x.country && !x.unsupported && x.test === testProfile(p) && x.proxyId !== String(curId) && (!tag || x.tags.includes(tag)));
+  // Unused ones, then those in use while under the limits of Cài đặt › Hệ thống with this profile on them (owner 2026-12-10).
+  const free = () => bookRows().filter((x) => (x.usedBy === 0 || underCap(x, [r.email ?? ''])) && !x.needsChange && !x.otherType && x.country && !x.unsupported && x.test === testProfile(p) && x.proxyId !== String(curId) && (!tag || x.tags.includes(tag)));
   const list = () => {
     const f = free();
-    return f.length ? f.map((x) => `<label class="px-pick"><input type="radio" name="px-new" value="${esc(x.proxyId)}"><span class="px-pn"><b>${esc(pxbName(x))}</b><span>${[x.type, x.country].filter(Boolean).map(esc).join(' · ')}</span></span><span class="px-tags">${x.usedBy > 0 ? `<span class="px-tag">Chung domain · ${esc(x.usedBy)}</span>` : ''}${x.tags.map((t) => `<span class="px-tag" data-user>${esc(t)}</span>`).join('')}</span></label>`).join('')
+    return f.length ? f.map((x) => `<label class="px-pick"><input type="radio" name="px-new" value="${esc(x.proxyId)}"><span class="px-pn"><b>${esc(pxbName(x))}</b><span>${[x.type, x.country].filter(Boolean).map(esc).join(' · ')}</span></span><span class="px-tags">${x.usedBy > 0 ? `<span class="px-tag">${sharedWith(x, r.email) ? `Chung domain · ${esc(x.usedBy)}` : `Đang dùng · ${esc(x.usedBy)}`}</span>` : ''}${x.tags.map((t) => `<span class="px-tag" data-user>${esc(t)}</span>`).join('')}</span></label>`).join('')
       : '<div class="cell-sub">Không còn proxy trống phù hợp.</div>';
   };
   const pastedRow = () => (paste.got ? bookRows().find((x) => x.proxyId === paste.got.proxyId) ?? null : null);
@@ -4740,8 +4774,8 @@ function changeProxyDialog(r) {
       const to = target(dlg);
       const other = to && curCountry && to.country !== curCountry;
       const row = to ? bookRows().find((x) => x.proxyId === to.proxyId) : null;
-      const crowd = row?.usedBy > 0 ? ipCount(row, 1) : 0; // shared with root-domain mates: 6 or more on one IP warn
-      const share = !crowd ? '' : crowd >= IP_CROWD ? `${crowd} profile chung một IP` : row.usedBy >= SHARE_LIST_MAX ? `Proxy đã có ${row.usedBy} profile` : '';
+      const crowd = row?.usedBy > 0 ? ipCount(row, 1) : 0; // shared: over the limit, or 6 or more on one IP, warn
+      const share = !crowd ? '' : !underCap(row, [r.email ?? '']) ? `Vượt giới hạn proxy: ${row.usedBy + 1}/${capOf(row, [r.email ?? ''])} profile` : crowd >= IP_CROWD ? `${crowd} profile chung một IP` : '';
       $('#px-sum', dlg).innerHTML = to ? `${cur ? `Đổi <b>${esc(pxbName(cur))}</b> → ` : curId ? 'Đổi sang ' : 'Gắn '}<b>${esc(pxbName(to))}</b>?${other ? ` <span class="err-text">Nước đổi ${esc(curCountry)} → ${esc(to.country)}</span>` : ''}${share ? ` <span class="q2-share">${esc(share)}</span>` : ''}` : '';
       const typed = $('#px-line', dlg).value.trim();
       $('[data-ok]', dlg).title = to ? '' : paste.got ? pastedWhy() : typed ? 'Enter để thêm' : 'Chưa chọn proxy';

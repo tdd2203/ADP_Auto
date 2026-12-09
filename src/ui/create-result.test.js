@@ -156,13 +156,12 @@ test('a full-plan error that carries a half-made profile is never tried again, a
   }
 });
 
-test('"Thử lại" after a hand-picked proxy was the trouble: another proxy, given back when it fails again', async () => {
+// Owner 2026-12-10 («không cấm sử dụng»): a hand-picked proxy in use is no longer the trouble: it is sent as picked.
+test('a hand-picked proxy in use is sent as picked, not refused', async () => {
   const t = setup({ book: true, busy: ['1'], failFirst: true, createError: new Error('AdsPower: bận') });
   const job = await t.ended(await t.actions.quickCreate({ mode: 'count', count: 1, proxyIds: ['1'] }));
-  assert.deepEqual([job.items[0].info.why, job.items[0].info.ownProxy, job.items[0].info.retry, t.sentTo], ['Proxy h1: đang được dùng', true, true, []]);
-  const again = await t.ended(t.actions.retryCreate({ jobId: job.id, key: job.items[0].key }));
-  assert.equal(again.items[0].status, 'error');
-  assert.deepEqual([t.sentTo, t.held], [['2'], []]);
+  assert.deepEqual(t.sentTo, ['1']);
+  assert.doesNotMatch(String(job.items[0].info.why), /đang được dùng/);
 });
 
 test('a deleted gate failure leaves nothing: no lock record, and it holds neither a slot nor its proxy', async () => {

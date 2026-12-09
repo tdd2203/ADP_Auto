@@ -13,14 +13,15 @@ test('root domain: subdomains fold, country second levels are kept, public provi
   assert.equal(IP_CROWD, 6);
 });
 
-test('a pasted line on a proxy in use: refused, unless the caller says the row may share it', () => {
+// Owner 2026-12-10 («không cấm sử dụng»): a proxy in use is taken unless the caller says the row may not share it.
+test('a pasted line on a proxy in use: taken, unless the caller says the row may not share it', () => {
   const views = [{ proxyId: '1', host: 'h.example', port: '1', user: '', type: 'http', test: false, usedBy: 3, profiles: [] }];
   const back = { waiting: new Set(), holders: new Map() };
   const item = { line: 1, proxy: { host: 'h.example', port: '1', user: '' } };
   const row = { email: 'n@shop.example', test: false };
-  assert.throws(() => checkLine(item, row, views, back), /proxy đang dùng/);
-  assert.equal(checkLine(item, row, views, back, () => true).proxyId, '1');
+  assert.equal(checkLine(item, row, views, back).proxyId, '1');
+  assert.throws(() => checkLine(item, row, views, back, () => false), /proxy đang dùng/);
   const held = { waiting: new Set(), holders: new Map([['1', { email: 'a@shop.example', profileId: 'p1' }]]) };
-  assert.throws(() => checkLine(item, row, views, held), /dành sẵn/, 'held by another email: refused');
+  assert.throws(() => checkLine(item, row, views, held, () => false), /dành sẵn/, 'held by another email, sharing refused by the caller');
   assert.equal(checkLine(item, row, views, held, () => true).proxyId, '1', 'held by a mate: shared');
 });
