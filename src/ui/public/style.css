@@ -1141,7 +1141,7 @@ col.h-c-when { width: 15%; } col.h-c-result { width: 32%; } col.h-c-dur { width:
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
+  *, *::before, *::after { animation: none !important; transition: none !important; } /* reduced motion: nothing moves (spinners stand still) */
   .spin { border-right-color: currentColor; opacity: 0.6; }
 }
 
@@ -2783,10 +2783,8 @@ body:has(#bulk:not([hidden])) .job { bottom: 72px; }
 body:has(#bulk:not([hidden])) .job { bottom: 84px; }
 body:has(#bulk:not([hidden])) .job-bubble { bottom: 84px; }
 @media (max-width: 860px) { .job { left: auto; right: 12px; bottom: 12px; } }
-.job-bubble { position: fixed; right: 24px; bottom: 24px; z-index: 19; width: 52px; height: 52px; padding: 0; border: 0; border-radius: 50%; background: var(--pop); backdrop-filter: blur(40px) saturate(1.6); box-shadow: var(--shadow-float); color: var(--text); cursor: pointer; display: grid; place-items: center; transition: transform var(--m-fast) var(--m-ease), opacity var(--m-slow) var(--m-ease); }
+.job-bubble { position: fixed; right: 24px; bottom: 24px; z-index: 19; width: 52px; height: 52px; padding: 0; border: 0; border-radius: 50%; background: var(--pop); backdrop-filter: blur(40px) saturate(1.6); box-shadow: var(--shadow-float); color: var(--text); cursor: pointer; display: grid; place-items: center; transition: opacity var(--m-slow) var(--m-ease); }
 .job-bubble[hidden] { display: none; }
-.job-bubble:hover { transform: scale(1.05); }
-.job-bubble:active { transform: scale(0.97); }
 .job-bubble .ring { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); }
 .job-bubble .ring circle { fill: none; stroke-width: 3; }
 .job-bubble .ring-bg { stroke: color-mix(in srgb, var(--text) 52%, var(--bg)); } /* the track: 3:1 against the bubble in both themes */
@@ -4000,24 +3998,7 @@ dialog#dlg.dialog.q2-create:not([data-src="quick"]) .cr-form > .mc:has(#q2-email
   }
 }
 
-/* ================= motion ================= */
-/* Dialogs fade in and out with opacity only (no transform): a scale or a slide would change the box sizes and positions that a measuring script reads
-   right after open. Exit uses display/overlay with allow-discrete, so the closing dialog stays drawn until its fade ends (Chrome 117+; older engines just close at once). */
-@keyframes dx-fade { from { opacity: 0; } to { opacity: 1; } }
-@media (prefers-reduced-motion: no-preference) {
-  .dialog:not(.q2-set) { opacity: 0; transition: opacity var(--m-base) var(--m-out), display var(--m-base) allow-discrete, overlay var(--m-base) allow-discrete; }
-  .dialog:not(.q2-set)[open] { opacity: 1; }
-  .dialog:not(.q2-set)::backdrop { opacity: 0; transition: opacity var(--m-base) var(--m-out), display var(--m-base) allow-discrete, overlay var(--m-base) allow-discrete; }
-  .dialog:not(.q2-set)[open]::backdrop { opacity: 1; }
-  @starting-style {
-    .dialog:not(.q2-set)[open] { opacity: 0; }
-    .dialog:not(.q2-set)[open]::backdrop { opacity: 0; }
-  }
-  /* menus open at once, as on macOS; the rest fade (no transform: the page reads their size to keep room under them) */
-  .gp-pop, .rmk-ed, .menu:not([hidden]), .filter-more.open { animation: dx-fade var(--m-fast) var(--m-out); }
-  .job:not([hidden]) { animation: dx-fade var(--m-base) var(--m-out); }
-  .toast, .bulk:not([hidden]) { animation: m-rise var(--m-fast) var(--m-ease); }
-}
+/* motion: see «Motion» at the --m-* tokens near the end of this file */
 
 /* ================= sheets and alerts ================= */
 .dialog:not(.q2-set) {
@@ -4390,7 +4371,7 @@ dialog#dlg.dialog.q2-create:not([data-src="quick"]) .cr-form > .mc:has(#q2-email
 .job .item-detail { font-size: 13px; color: var(--dx-text3); }
 .job .log-panel > summary { min-height: 36px; font-size: 14px; color: var(--dx-text3); }
 .job .job-bar, .job .job-meta { font-size: 13px; color: var(--dx-text3); }
-.job-bubble { width: 52px; height: 52px; background: var(--dx-menu); -webkit-backdrop-filter: blur(30px) saturate(1.5); backdrop-filter: blur(30px) saturate(1.5); box-shadow: var(--dx-shadow-menu); transition: transform var(--m-fast) var(--m-ease), opacity var(--m-fast) var(--m-ease); }
+.job-bubble { width: 52px; height: 52px; background: var(--dx-menu); -webkit-backdrop-filter: blur(30px) saturate(1.5); backdrop-filter: blur(30px) saturate(1.5); box-shadow: var(--dx-shadow-menu); transition: opacity var(--m-fast) var(--m-ease); }
 .job-bubble .ring circle { stroke-width: 3; }
 .job-bubble .ring-bg { stroke: var(--dx-track); }
 .job-bubble .ring-fg { stroke: var(--dx-accent); }
@@ -4740,13 +4721,6 @@ dialog#dlg.dialog.q2-create[data-px-at="row"]:has(.q2-blk[data-mode="each"]):not
   .cr-more { grid-template-columns: minmax(0, 1fr); }
 }
 
-/* Tab switch cue (owner 2026-12-07, «thêm hiệu ứng chuyển sang tab email»): data-swap is set for one render by swapCue(). */
-@media (prefers-reduced-motion: no-preference) {
-  /* the size and the cross-fade of "Tạo nhanh" <-> "Theo email" run in swapCue() (Web Animations); here only a source switch */
-  .dialog.q2-create[data-swap="src"] .cr-form > :not(:first-child) { animation: q2-swap-src var(--m-base) var(--m-out) both; }
-  .dialog.q2-create[data-swap="src"] .cr-pick-in { animation: dx-fade var(--m-base) var(--m-out) 40ms both; }
-}
-@keyframes q2-swap-src { from { opacity: 0; translate: var(--swap-dx, 10px) 0; } to { opacity: 1; translate: 0 0; } }
 
 /* The flexible parts of the wide layout give way before anything scrolls: the emails box and the "Sẽ tạo" list may be 54 / 200 px (they were 154 / 300),
    so a pasted proxy list (293 px of proxy block) still fits a 1440x900 window without the body scrolling. */
@@ -4800,24 +4774,59 @@ dialog#dlg.dialog.q2-create[data-px-at="row"]:has(.q2-blk[data-mode="each"]):not
 /* UI v29: no text under 13 px on the Settings screens (Proxy, Cấu hình profile, Hệ thống); the controls keep their 28 px (macOS Settings look). */
 :is(.dialog.q2-set, [data-screen="settings"]):not(#mac-settings) :is(.q2-sub, .q2-fchip, .q2-fchip .n, .q2-fchip .cut, .q2-hnote, .px-tag, .q2-pty, .q2-dotsep, .q2-pst, .q2-phost, .q2-pu-t, .k, .cfg-tally, .cfg-cover, .chip, .lk-name, .lk-val, .cfg-det, .cfg-det *, .q2-r .n, .q2-tabs .n, .q2-phead, .q2-phead *) { font-size: 13px; }
 
-/* ================= Motion tokens (owner 2026-12-07, «các animation khác cũng chẳng có gì cả cần cải thiện tổng thể dự án») =================
-   One set of durations and curves for the whole dashboard; app.js MOTION holds the same numbers for Web Animations. Only opacity, shadow,
-   colour and `translate` move: no box changes size mid-animation (fitCreate and the ui-* scripts read sizes). prefers-reduced-motion: the
-   rule near the top of this file cuts every transition and animation to 1 ms, and app.js motion() runs none. */
+/* ================= Motion (owner 2026-12-10: «hiệu ứng nào cũng không ổn nên làm lại đi»; picked «B · macOS» of three) =================
+   One spec for the whole dashboard, after macOS Finder and System Settings (the look the owner chose). app.js MOTION holds the same numbers.
+   Never moves:
+   - the screens of the sidebar, Cài đặt and its sections: a pane is swapped at once, as in System Settings (no fade, no slide);
+   - table rows: sort, filter, search and a new row put each row where it belongs at once, as a Finder list does;
+   - text, numbers, the page under a dialog. Nothing slides in or out anywhere (no translate, no scale on enter or leave).
+   Moves, because the eye follows a state: the switch knob, the segment pill, disclosure chevrons, the sidebar width, progress.
+   Fades (the only appear/go effects): sheets and alerts in 180 ms; popovers, the bulk bar in 120 ms; toasts and the job panel in 180 ms;
+   a menu opens at once and fades as it closes (120 ms, app.js closeMenu); a toast fades as it goes (app.js CUES). Going is shorter than
+   coming, --m-out coming, --m-in going. A dialog's closing fade needs `overlay` (Chrome); WebKit, the Mac app, closes it at once.
+   Only opacity on the appearing box itself: never fade a big subtree that holds backdrop-filter glass (WebKit redraws the glass when
+   the fade ends: a flash), never animate width/height/top/left. «Tạo nhanh» / «Theo email» is a pane switch inside the sheet: new size
+   and content at once (views.js swapCue; the old 240 ms resize cut the content at the sheet's edge, owner 2026-12-10).
+   prefers-reduced-motion: reduce: no transition and no animation at all (rule near the top of this file; app.js motion() runs none). */
 :root {
-  --m-fast: 150ms; /* hover, press, colour, menus */
-  --m-base: 200ms; /* switches, the segment pill, toasts, dialogs in */
-  --m-slow: 260ms; /* a box changing size, progress */
+  --m-fast: 120ms; /* going: dialogs, menus, toasts; coming: popovers, bulk bar; hover colour */
+  --m-base: 180ms; /* coming: dialogs, toasts, the job panel; switch knob, segment pill */
+  --m-slow: 240ms; /* the sidebar width, progress */
   --m-ease: cubic-bezier(0.25, 0.1, 0.25, 1); /* standard */
   --m-out: cubic-bezier(0.2, 0.8, 0.2, 1); /* entering: quick start, soft landing */
   --m-in: cubic-bezier(0.4, 0, 1, 1); /* leaving */
   --m-spring: cubic-bezier(0.32, 0.72, 0, 1); /* macOS sheet and switch knob */
 }
-@keyframes m-rise { from { opacity: 0; } to { opacity: 1; } } /* toasts and the bulk bar fade in, no slide (owner 2026-12-10, «hai hiệu ứng cũ») */
+@keyframes m-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: no-preference) {
   .seg[data-ind-move]::before, .q2-tabs[data-ind-move]::before { transition: transform var(--m-base) var(--m-spring), width var(--m-base) var(--m-spring), height var(--m-base) var(--m-spring); }
   .side-item, .btn, .icon-btn { transition-timing-function: var(--m-ease); }
   .btn:active, .icon-btn:active, .seg-btn:active { transition-duration: 0s; } /* a press shows at once; the release eases back */
+  .side-item, .side-item .ico, .grid td { transition: none; } /* a list selection and the sidebar highlight change at once, as in Finder */
+  /* sheets and alerts fade (Cài đặt, a pane, does not) */
+  .dialog:not(.q2-set), .dialog:not(.q2-set)::backdrop { opacity: 0; transition: opacity var(--m-fast) var(--m-in), display var(--m-fast) allow-discrete, overlay var(--m-fast) allow-discrete; }
+  .dialog:not(.q2-set)[open], .dialog:not(.q2-set)[open]::backdrop { opacity: 1; transition-duration: var(--m-base); transition-timing-function: var(--m-out); }
+  @starting-style {
+    .dialog:not(.q2-set)[open], .dialog:not(.q2-set)[open]::backdrop { opacity: 0; }
+  }
+  :is(.gp-pop, .rmk-ed, .filter-more.open, .bulk:not([hidden])) { animation: m-in var(--m-fast) var(--m-out); }
+  :is(.toast, .job:not([hidden])) { animation: m-in var(--m-base) var(--m-out); }
+  /* the create sheet, another email source: the fields fade in where they stand (the sheet takes its size at once) */
+  .dialog.q2-create[data-swap="src"] :is(.cr-form > :not(:first-child), .cr-pick-in) { animation: m-in var(--m-base) var(--m-out) both; }
+}
+/* Segmented controls in sheets («Tạo nhanh» / «Theo email», owner 2026-12-10: «hiệu ứng thô quá k mượt mà gì cả»): the sliding pill is
+   the only mark of the choice, as on macOS. The pressed button used to draw its own grey block at once at the new place while the pill
+   still slid from the old one (two blocks for 180 ms), and its label went from 500 to 600 weight (the text jumped). The pill has the
+   raised look of a macOS segment: a hairline, a soft shadow and, in dark, a top highlight. */
+.dialog:not(.q2-set) .seg[data-ind] .seg-btn[aria-pressed="true"],
+.dialog:not(.q2-set) .seg[data-ind] .seg-btn[aria-pressed="true"]:hover,
+.dialog:not(.q2-set) .seg[data-ind] .seg-btn[aria-pressed="true"]:active { background: transparent; box-shadow: none; font-weight: 500; }
+/* a redrawn control starts without its pill for an instant (the pressed button's own block); with a fade on its background that
+   block lingered 120 ms beside the sliding pill: the buttons of a segment change background at once, only the pill moves */
+.dialog:not(.q2-set) .seg .seg-btn { transition: color var(--m-fast) var(--m-ease); }
+.dialog:not(.q2-set) .seg[data-ind]::before { border-radius: 7px; background: var(--dx-seg-on); box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.16); }
+@media (prefers-color-scheme: dark) {
+  .dialog:not(.q2-set) .seg[data-ind]::before { background: #5f5f63; box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.18), 0 0 0 0.5px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.4); }
 }
 
 /* ===== UI v30: audit fixes (2026-12-07) — keyboard focus colour is an opaque token (--mac-focus-color, set in the :root blocks above),

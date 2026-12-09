@@ -1240,7 +1240,6 @@ const openDlg = (dlg, flat) => {
 /** Take the dialog element for one of these screens (openDialog in app.js gives it back to the plain dialogs). */
 function shell(screen, cls) {
   const dlg = DLG();
-  stopLeave(dlg); // a screen opens while Cài đặt fades out: it stays
   popClose();
   dlg.className = `dialog q2 ${cls}`;
   dlg.style.width = '';
@@ -1261,9 +1260,6 @@ function shell(screen, cls) {
   };
   dlg.onclose = () => {
     if (dlg.open) return; // a late close event of the screen this one replaced
-    const soft = dlg.q2Soft;
-    dlg.q2Soft = false;
-    if (dlg.dataset.screen === 'settings' && !soft) motion($(`#tab-${S.tab}`), [{ opacity: 0.4 }, { opacity: 1 }], 120, MOTION.ease); // left another way (sidebar): the list cross-fades in
     document.body.classList.remove('in-section');
     inertShell(false);
     popClose();
@@ -1683,56 +1679,19 @@ function answerAsk(yes) {
   ask.then?.();
 }
 
-/** A switch of tab is seen moving (owner 2026-12-07, «thêm hiệu ứng chuyển sang tab email»): "Tạo nhanh" <-> "Theo
- *  email" widens or narrows the dialog smoothly and its content fades in; another email source slides its fields in.
- *  The cue lives one render only, so a later redraw (a line dropped, a count changed) does not replay it. */
-/*  Motion v2 (owner 2026-12-07, «chưa được đẹp và mượt»): the sheet resizes like a macOS window from its old size to the
- *  new one (width and height together, one spring curve) while the new content fades in (the old one goes at once). The
- *  new content is laid out at its final width from the first frame (no text re-wraps mid-way); fitCreate() runs again
- *  once the size has settled, so its measurements are never taken from a half-way box. A source switch slides the
- *  fields in from the side of the chosen tab. Reduced motion: the render alone. */
+/** "Tạo nhanh" <-> "Theo email" is a pane switch inside the sheet: the sheet takes its new size and content at once, as a
+ *  macOS sheet does (motion spec, style.css). Owner 2026-12-10, «lúc ấn chuyển tab sang email nó có lỗi UI nhẹ đấy»: the
+ *  old cue grew the sheet over 240 ms around content already laid out at its final width, so the right column, Proxy and
+ *  Trang mở were cut at the sheet's edge mid-way. Only the segment pill still slides (app.js syncSegs). Another email
+ *  source: its fields fade in where they stand (style.css, data-swap="src"), for one render only, so a later redraw (a
+ *  line dropped, a count changed) does not replay it. */
 function swapCue(dlg, kind, render) {
-  const pressed = () => [...dlg.querySelectorAll('.cr-src .seg-btn')].findIndex((b) => b.getAttribute('aria-pressed') === 'true');
-  const live = kind && dlg.open && typeof calmMotion === 'function' && typeof MOTION === 'object' && !calmMotion() && dlg.getClientRects().length > 0; // app.js absent (a test): the render alone
-  const was = live ? dlg.getBoundingClientRect() : null; // read before stopping a running switch: it goes on from where it is
-  const from = pressed();
-  for (const a of dlg.q2Anims ?? []) a.cancel();
   clearTimeout(dlg.q2Swap);
-  const id = (dlg.q2SwapId = (dlg.q2SwapId ?? 0) + 1);
-  if (kind) dlg.dataset.swap = kind;
+  if (kind === 'src') dlg.dataset.swap = kind;
   else delete dlg.dataset.swap;
   render();
   if (typeof syncSegs === 'function') syncSegs(); // the pill starts its slide in this frame (app.js), not one frame later
-  if (!live) return void (kind && (dlg.q2Swap = setTimeout(() => delete dlg.dataset.swap, 400)));
-  const to = pressed();
-  dlg.style.setProperty('--swap-dx', `${from >= 0 && to >= 0 && to < from ? -10 : 10}px`);
-  const now = dlg.getBoundingClientRect();
-  const cs = getComputedStyle(dlg);
-  const dw = dlg.offsetWidth - parseFloat(cs.width); // 0 with border-box; else padding and border
-  const dh = dlg.offsetHeight - parseFloat(cs.height);
-  const body = $(':scope > .q2-body', dlg);
-  const wrap = body?.firstElementChild;
-  const anims = [];
-  if (Math.abs(was.width - now.width) > 1 || Math.abs(was.height - now.height) > 1) {
-    if (wrap) Object.assign(wrap.style, { width: `${wrap.offsetWidth}px`, minWidth: `${wrap.offsetWidth}px` });
-    dlg.style.overflow = 'hidden';
-    if (body) body.style.overflow = 'hidden';
-    anims.push(dlg.animate([{ width: `${was.width - dw}px`, height: `${was.height - dh}px` }, { width: `${now.width - dw}px`, height: `${now.height - dh}px` }], { duration: MOTION.slow, easing: MOTION.spring }));
-  }
-  // the old content goes at once (a copy of it would be laid out by the new mode's CSS); the new one fades in while the sheet resizes
-  if (kind === 'mode' && body) anims.push(body.animate([{ opacity: 0 }, { opacity: 1 }], { duration: MOTION.slow, easing: MOTION.out }));
-  dlg.q2Anims = anims;
-  const done = () => {
-    if (wrap) Object.assign(wrap.style, { width: '', minWidth: '' });
-    if (body) body.style.overflow = '';
-    if (dlg.q2SwapId !== id) return; // a newer switch owns the sheet now
-    dlg.style.overflow = '';
-    delete dlg.dataset.swap;
-    dlg.q2Anims = [];
-    if (isScreen('create')) fitCreate();
-  };
-  if (anims.length) Promise.allSettled(anims.map((a) => a.finished)).then(done);
-  else dlg.q2Swap = setTimeout(done, MOTION.slow + 60);
+  if (kind === 'src') dlg.q2Swap = setTimeout(() => delete dlg.dataset.swap, 400);
 }
 
 function sourceRows() {
@@ -3152,13 +3111,11 @@ function openSettings(section = 'proxy', fromCreate) {
   SET.section = sections().some(([k]) => k === section) ? section : 'proxy';
   section = SET.section;
   SET.ask = null;
-  const entering = !isScreen('settings'); // from the lists (or Tạo profile): the section rises in once
   const dlg = shell('settings', 'q2-set');
   if (SET.fromCreate) dlg.setAttribute('aria-label', 'Cài đặt'); // the title is not drawn: the way back is the button
   else dlg.removeAttribute('aria-label');
   renderSettings();
   openDlg(dlg, true);
-  if (entering) motion(dlg, [{ opacity: 0 }, { opacity: 1 }], MOTION.fast, MOTION.ease); // a plain cross-fade, no slide (owner 2026-12-10)
   screenHash(`#settings-${section}`);
   if (section === 'config') { // drawn once more now that the dialog has a width: the columns (and the placeholder's) follow it
     if ($('#cfg .cfg-sk')) $('#cfg').innerHTML = '';
@@ -3179,31 +3136,8 @@ function openSettings(section = 'proxy', fromCreate) {
     loadProxyCountries().then(() => isScreen('settings') && SET.section === 'proxy' && renderSettings());
   }
 }
-const exitSettings = () => (SET.fromCreate && Q ? renderCreate('#q2-to-set') : leaveSoftly(DLG()));
-/** Cài đặt leaves by fading out (owner 2026-12-10, «thêm hiệu ứng khi đóng Cài đặt»): the list under it shows through as it goes,
- *  then the element closes. Opacity only, no slide. A second press while it fades does nothing; opening a screen meanwhile
- *  (shell) cancels the fade and keeps the element open. Reduced motion: closed at once. */
-function leaveSoftly(dlg) {
-  if (dlg.q2Leave) return;
-  const out = motion(dlg, [{ opacity: 1 }, { opacity: 0 }], 120, MOTION.ease, { fill: 'forwards' });
-  if (!out) return void dlg.close();
-  dlg.q2Leave = out;
-  dlg.q2Soft = true; // onclose: the list was already seen through, no second fade
-  out.onfinish = () => {
-    if (dlg.q2Leave !== out) return;
-    dlg.q2Leave = null;
-    dlg.close(); // its close event comes a moment later and reads q2Soft
-    out.cancel();
-  };
-}
-/** Another screen or dialog takes the element while Cài đặt fades out: the fade stops, the element stays as it is. */
-function stopLeave(dlg) {
-  const fading = dlg.q2Leave;
-  if (!fading) return;
-  dlg.q2Leave = null;
-  dlg.q2Soft = false;
-  fading.cancel();
-}
+// Cài đặt is a pane, as in macOS System Settings: it opens and closes at once (motion spec, style.css).
+const exitSettings = () => (SET.fromCreate && Q ? renderCreate('#q2-to-set') : DLG().close());
 /** Leave the section: unsaved changes ask Lưu / Bỏ first (one line in the footer, never a second dialog). */
 function leaveSettings(then) {
   if (SET.kernSaving) return SET.kernSaving.then(() => leaveSettings(then)); // ask only about what is really unsaved
@@ -3266,7 +3200,6 @@ function renderSettings() {
     <div class="q2-body" id="q2-sb" role="tabpanel" aria-labelledby="q2-tab-${SET.section}" data-section="${SET.section}">${body}</div>
     <div class="q2-foot" id="q2-sf"></div>`;
   $('#q2-sb', dlg).scrollTop = top;
-  if (sb && sb.dataset.section !== SET.section) motion($('#q2-sb', dlg), [{ opacity: 0.4 }, { opacity: 1 }], 120, MOTION.ease); // another section: its page fades in (motion in app.js)
   fitProxyList();
   if (listTop) $('.q2-plist', dlg).scrollTop = listTop;
   const all = $('#q2-tickall', dlg);

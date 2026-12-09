@@ -1525,7 +1525,7 @@ function renderRows() {
   renderBulk(every);
   renderSortHeads();
   const shape = tableShape(rows);
-  const key = JSON.stringify([rows, [...S.moveErr], EDITS.marks(), S.snap.openIds, S.snap.busy, [...S.selected], S.snap.api?.up, Boolean(S.vault), S.vault?.limit, S.vault?.used, S.config.needsMeasured, S.sort, shape]);
+  const key = JSON.stringify([rows, [...S.moveErr], EDITS.marks(), S.snap.openIds, S.snap.busy, [...S.hiddenOpen.keys()], S.config?.showWindow, [...S.selected], S.snap.api?.up, Boolean(S.vault), S.vault?.limit, S.vault?.used, S.config.needsMeasured, S.sort, shape]);
   if (key === S.lastTableKey) return;
   S.lastTableKey = key;
   applyShape(shape);
@@ -1541,7 +1541,6 @@ function renderRows() {
   const empty = (html, ic = 'empty') => `<tr><td colspan="11" class="empty">${html.includes('class="skeleton') ? html : `<span class="empty-mark">${icon(ic)}</span>${html}`}</td></tr>`;
   // Loading: rows the shape of the real ones, grey, so the table does not jump when the list arrives
   const skRows = (label) => `<tr class="sk-tr"><td colspan="11"><span class="sr-only" role="status">${label}</span></td></tr>${'<tr class="sk-tr" aria-hidden="true"><td class="col-check"><span class="sk-bar sk-sq"></span></td><td><span class="sk-bar sk-s"></span></td><td><span class="sk-bar sk-m"></span></td><td><span class="sk-bar sk-l"></span></td><td><span class="sk-bar sk-l"></span></td><td><span class="sk-bar sk-m"></span></td><td><span class="sk-bar sk-m"></span></td><td><span class="sk-bar sk-s"></span></td><td><span class="sk-bar sk-m"></span></td><td><span class="sk-bar sk-m"></span></td><td><span class="sk-bar sk-btn"></span></td></tr>'.repeat(8)}`;
-  let rowsBefore = null;
   if (!rows.length) {
     if (!S.vault && !S.vaultError) tbody.innerHTML = skRows('Đang đọc kho tài khoản');
     else if (every.some(shownRow)) {
@@ -1557,7 +1556,6 @@ function renderRows() {
     const groups = SECTIONS.map(([id, title]) => [title, rows.filter((r) => sectionOf(r) === id)]).filter(([, list]) => list.length);
     // Removed rows: the latest delete on top (owner 2026-12-08, «đưa các email mới xoá lên đầu»); no time known: by days left
     const order = (a, b) => (b.x?.deletedAt ?? 0) - (a.x?.deletedAt ?? 0) || (b.x?.daysLeft ?? -1) - (a.x?.daysLeft ?? -1) || a.email.localeCompare(b.email);
-    rowsBefore = rowTops(tbody); // motion: rows slide into place after the rebuild (moveRows below)
     tbody.innerHTML = groups
       .map(([title, list]) => `<tr class="section-row"><th colspan="11" scope="colgroup"><span>${esc(title)}</span><span class="count">${list.length}</span></th></tr>${sortList(list[0].kind === 'active' ? list : [...list].sort(order)).map(rowHtml).join('')}`)
       .join('');
@@ -1567,13 +1565,31 @@ function renderRows() {
   const view = JSON.stringify([S.filter, S.q, S.group, S.sort, S.showTest]);
   const sameView = view === S.lastRowView;
   if (sameView && page && page.scrollTop !== pageY) page.scrollTop = pageY;
-  if (rowsBefore) moveRows(tbody, rowsBefore, sameView);
   S.lastRowView = view;
   mountRemark(typing);
   if (CELL.kind !== 'bulk') mountCell(cellTyping);
   if (held?.select) tbody.querySelector(`[data-select="${CSS.escape(held.select)}"]`)?.focus({ preventScroll: true });
   else if (held?.menu) tbody.querySelector(`[data-menu="${CSS.escape(held.menu)}"]`)?.focus({ preventScroll: true });
   else if (held?.rowAct) tbody.querySelector(`[data-row-act="${CSS.escape(held.rowAct)}"][data-key="${CSS.escape(held.key)}"]`)?.focus({ preventScroll: true });
+  markSelected(rows);
+}
+/** One row ticked or unticked: the marks and the bar change in place, the rows are not rebuilt (WKWebView: 10-20 ms, a frame
+ *  over 34 ms). The next renderRows rebuilds them as before (S.selected is in its key). Only a removed row's buttons follow
+ *  "any row ticked" (rowButtons): when that flips with such a row on screen, the full render. */
+function tickRow(anyBefore) {
+  const rows = filteredRows();
+  if (anyBefore !== S.selected.size > 0 && rows.some((r) => r.kind === 'stored' && !r.p)) return renderRows();
+  renderBulk(allRows());
+  markSelected(rows);
+}
+/** The ticks of the rows on screen and of "check all", from S.selected. */
+function markSelected(rows) {
+  for (const tr of $$('#rows tr[data-row]')) {
+    const on = S.selected.has(tr.dataset.row);
+    tr.classList.toggle('is-selected', on);
+    const box = tr.querySelector('input[data-select]');
+    if (box) box.checked = on;
+  }
   const pickable = rows.filter(selectable);
   const all = $('#check-all');
   all.checked = pickable.length > 0 && pickable.every((r) => S.selected.has(r.key));
@@ -1617,14 +1633,21 @@ function applyShape(shape) {
  * edited remark moves no column.
  */
 const GROWS = ['c-gr', 'c-who', 'c-nt', 'c-lg', 'c-sv']; // an IP and a time are never squeezed
+let fitKey = '';
 function fitColumns() {
   const table = $('.grid.accounts');
-  const cols = $$('col', table);
-  for (const c of cols) c.style.width = '';
-  table.classList.remove('no-nt-fit');
   // The width of the frame, not of the table: before it is shared, the starting widths may add up to more.
   const box = table.parentElement;
   const W = box.clientWidth;
+  // The widths depend only on these (above): a sort, a filter, a tick or a redraw of the same columns measures nothing again
+  // (the measuring lays the table out three times: 11-18 ms in WKWebView, a frame over 34 ms on every sort).
+  const html = document.documentElement;
+  const key = [W, innerWidth, [...table.classList].filter((c) => c !== 'no-nt-fit').join(' '), html.className, html.lang, html.dataset.side].join('|');
+  if (key === fitKey) return;
+  fitKey = key;
+  const cols = $$('col', table);
+  for (const c of cols) c.style.width = '';
+  table.classList.remove('no-nt-fit');
   if (!W || window.matchMedia('(max-width: 860px)').matches) return;
   const read = () => {
     table.style.width = '0px'; // the declared widths, not the ones the table spread over its room
@@ -2035,17 +2058,20 @@ function setBubbleHidden(bubble, hide, fade) {
   clearTimeout(bubble._fade);
   if (!hide) {
     bubble.classList.remove('leaving');
+    bubble.inert = false;
     bubble.hidden = false;
     return;
   }
   if (bubble.hidden) return;
   if (!fade || matchMedia('(prefers-reduced-motion: reduce)').matches) {
     bubble.hidden = true;
+    bubble.inert = false;
     bubble.classList.remove('leaving');
     return;
   }
   bubble.classList.add('leaving');
-  bubble._fade = setTimeout(() => { bubble.hidden = true; bubble.classList.remove('leaving'); }, TrayRules.FADE_MS);
+  bubble.inert = true; // fading out: Tab and Enter no longer reach it
+  bubble._fade = setTimeout(() => { bubble.hidden = true; bubble.inert = false; bubble.classList.remove('leaving'); }, TrayRules.FADE_MS);
 }
 function setTray(open, { auto = false } = {}) {
   S.trayOpen = open;
@@ -2288,20 +2314,18 @@ function toggleSide() {
   try { localStorage.setItem(SIDE_KEY, next); } catch { /* not kept */ }
   document.documentElement.classList.add('side-anim'); // only a press on the button moves the sidebar slowly
   applySide();
+  if (calmMotion()) requestAnimationFrame(relayoutFrame); // reduced motion: no width transition, no transitionend to wait for
 }
 let shownTab = null;
 function renderTabs() {
   // Another tab starts at its top: the scroll of the long Profile list would hide the head of a short page under the bar.
   if (shownTab && shownTab !== S.tab) window.scrollTo(0, 0);
-  const moved = Boolean(shownTab) && shownTab !== S.tab;
   shownTab = S.tab;
   const want = `#${S.tab}`;
   const onScreen = typeof SET !== 'undefined' && SET.hash && DLG().open; // Cài đặt or Tạo profile holds the address (F5 comes back to it)
   if (!onScreen && location.hash !== want && (location.hash || S.tab !== 'accounts')) history.replaceState(null, '', S.tab === 'accounts' ? location.pathname : want);
   $$('.nav-item').forEach((t) => (t.dataset.tab === S.tab ? t.setAttribute('aria-current', 'page') : t.removeAttribute('aria-current')));
   for (const name of TABS) $(`#tab-${name}`).hidden = S.tab !== name;
-  // Another screen: a short cross-fade from part-way, as macOS swaps panes (owner 2026-12-10: no slide, «animation đang có quá xấu»).
-  if (moved) motion($(`#tab-${S.tab}`), [{ opacity: 0.4 }, { opacity: 1 }], 120, MOTION.ease);
   $('#page-title').textContent = $(`.nav-item[data-tab="${S.tab}"]`)?.dataset.title ?? '';
   document.body.dataset.tab = S.tab;
   // The job strip sits between the filters and the list on Profile, above the page elsewhere.
@@ -2382,6 +2406,9 @@ function zoomUnits() {
 }
 
 function showMenu(menu, button, key) {
+  menu._out?.cancel(); // closing fade of the last one stops: this one is shown whole
+  menu._out = null;
+  menu.inert = false;
   menu.dataset.id = key;
   menu.hidden = false;
   $$('[aria-expanded="true"][data-menu]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
@@ -2410,8 +2437,19 @@ function showMenu(menu, button, key) {
 }
 
 let menuAnchor = null;
+/** The row menu is open: shown and not fading out (closeMenu). */
+const menuOpen = () => !$('#menu').hidden && !$('#menu')._out;
 function closeMenu() {
-  $('#menu').hidden = true;
+  const menu = $('#menu');
+  if (!menu.hidden && !menu._out) { // macOS: a menu opens at once and fades as it goes
+    const out = cue('menuOut', menu);
+    if (out) {
+      menu._out = out;
+      menu.inert = true; // fading out: no longer clickable or focusable (a quick second click must not run a row action)
+      out.onfinish = () => { if (menu._out !== out) return; menu._out = null; menu.hidden = true; out.cancel(); };
+    } else menu.hidden = true;
+  }
+  if (!menu._out) menu.hidden = true;
   $('#scrim').hidden = true;
   $$('[aria-expanded="true"][data-menu]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
 }
@@ -2459,7 +2497,6 @@ function rowAction(act, key) {
 
 function openDialog({ title, body, confirm, danger = false, validate, onConfirm, wide = false, viewOnly = false }) {
   const dlg = $('#dlg');
-  stopLeave(dlg); // Cài đặt was fading out: this dialog takes the element now (views.js)
   if (dlg.open) dlg.close();
   FLAT = false; // a plain dialog is modal: it takes the element from Cài đặt (the section comes back at its close)
   document.body.classList.remove('in-section');
@@ -3375,34 +3412,28 @@ function toast(msg, tone = '') {
   el.textContent = msg;
   $('#toasts').append(el);
   setTimeout(() => {
-    const out = motion(el, [{ opacity: 1 }, { opacity: 0 }], MOTION.fast, MOTION.ease, { fill: 'forwards' }); // fades, no slide (owner 2026-12-10)
+    const out = cue('fadeOut', el);
     if (out) out.onfinish = () => el.remove(); else el.remove();
   }, tone === 'bad' ? 8000 : 4000);
 }
 
-// ---- motion (owner 2026-12-07: smooth, macOS-like, never in the way) ----------------------------------------------
+// ---- motion (owner 2026-12-10, «hiệu ứng nào cũng không ổn nên làm lại đi»; the spec is at the --m-* tokens in style.css) ----
 /** The same numbers as the --m-* tokens in style.css. */
-const MOTION = { fast: 150, base: 200, slow: 260, mark: 600, ease: 'cubic-bezier(0.25, 0.1, 0.25, 1)', out: 'cubic-bezier(0.2, 0.8, 0.2, 1)', in: 'cubic-bezier(0.4, 0, 1, 1)', spring: 'cubic-bezier(0.32, 0.72, 0, 1)' };
+const MOTION = { fast: 120, base: 180, slow: 240, ease: 'cubic-bezier(0.25, 0.1, 0.25, 1)', out: 'cubic-bezier(0.2, 0.8, 0.2, 1)', in: 'cubic-bezier(0.4, 0, 1, 1)', spring: 'cubic-bezier(0.32, 0.72, 0, 1)' };
 const calmMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 /** One Web Animation; none when the viewer asked for less motion (the caller then just does the end state). */
 function motion(el, frames, ms = MOTION.base, easing = MOTION.out, more = {}) {
   if (!el?.animate || calmMotion()) return null;
   return el.animate(frames, { duration: ms, easing, ...more });
 }
-/** Table rows: where each row (by key) is now, to slide the others into a gap or a new place after a rebuild (FLIP). */
-const rowTops = (tbody) => new Map([...tbody.querySelectorAll('tr[data-row]')].map((tr) => [tr.dataset.row, tr.getBoundingClientRect().top]));
-function moveRows(tbody, before, sameView) {
-  if (calmMotion() || !before.size) return;
-  const rows = [...tbody.querySelectorAll('tr[data-row]')];
-  // Owner 2026-12-10 («hai hiệu ứng cũ» were the ugly ones): rows no longer slide to their new place and the list no longer
-  // flashes; as in a macOS list, rows are at once where they belong. Another filter, search or sort: a short cross-fade.
-  if (!sameView) return void motion(tbody, [{ opacity: 0.6 }, { opacity: 1 }], 120, MOTION.ease);
-  if (rows.length > 400) return;
-  for (const tr of rows) {
-    if (before.has(tr.dataset.row)) continue;
-    // A new row (a profile just made): fades in with one soft tint on the row (not one animation per cell).
-    motion(tr, [{ opacity: 0, backgroundColor: 'color-mix(in srgb, var(--mac-accent, #0a84ff) 10%, transparent)' }, { opacity: 1, offset: 0.25 }, { opacity: 1, backgroundColor: 'transparent' }], MOTION.mark, MOTION.ease);
-  }
+/** Leaving cues (entering ones are CSS, style.css «Motion»): a toast and a menu fade as they go. */
+const CUES = {
+  fadeOut: [[{ opacity: 1 }, { opacity: 0 }], MOTION.fast, MOTION.in],
+  menuOut: [[{ opacity: 1 }, { opacity: 0 }], MOTION.fast, MOTION.in],
+};
+function cue(name, el) {
+  const c = CUES[name];
+  return c ? motion(el, c[0], c[1], c[2], { fill: 'forwards' }) : null;
 }
 
 // ---- events --------------------------------------------------------------------------
@@ -3487,9 +3518,10 @@ document.addEventListener('click', (e) => {
     S.sort = { key: d.sort, dir: same && S.sort.dir === 'asc' ? 'desc' : 'asc' };
     renderRows();
   } else if (d.select) {
+    const any = S.selected.size > 0;
     if (t.checked) S.selected.add(d.select);
     else S.selected.delete(d.select);
-    renderRows();
+    tickRow(any);
   } else if (t.id === 'check-all') {
     for (const r of filteredRows().filter(selectable)) {
       if (t.checked) S.selected.add(r.key);
@@ -3513,7 +3545,7 @@ document.addEventListener('click', (e) => {
     renderRemoved();
   } else if (d.menu) {
     const menu = $('#menu');
-    if (!menu.hidden && menu.dataset.id === d.menu) closeMenu();
+    if (menuOpen() && menu.dataset.id === d.menu) closeMenu();
     else openMenu(t, d.menu);
   } else if (d.bulk) {
     const list = selectedRows();
@@ -3599,13 +3631,13 @@ document.addEventListener('keydown', (e) => {
   } else if (e.key === 'Escape' && notes && !$('#dlg').open) {
     notes.open = false;
     $('summary', notes).focus();
-  } else if (e.key === 'Escape' && !$('#menu').hidden) {
+  } else if (e.key === 'Escape' && menuOpen()) {
     closeMenu();
     menuAnchor?.focus();
   } else if (e.key === 'Escape' && !e.defaultPrevented && !$('#dlg').open && !$('#tray').hidden) {
     setTray(false); // the popup folds into its bubble; a menu, a dialog or an editor takes Esc first
   }
-  if (!$('#menu').hidden && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+  if (menuOpen() && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
     e.preventDefault();
     const items = $$('#menu button:not(:disabled)');
     const at = items.indexOf(document.activeElement);
