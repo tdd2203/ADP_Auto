@@ -8,7 +8,7 @@ import { presetsForOs, pickPreset, WINDOW_FRACTIONS } from './hardware-presets.j
 import { languagesForNewProfile } from './languages.js';
 import { DEFAULT_KERNEL_VERSIONS } from './kernel-settings.js';
 import { shareStatus } from './kernel.js';
-import { zonesForCountry } from './timezones.js';
+import { zonesForCountry, newProfileZones } from './timezones.js';
 import { NOISE_FIELDS } from './noise.js';
 import { REMARK_UNCHECKED } from './gate-mark.js';
 import { thisHostOnlyLine, withHostOnlyLine } from './host-only-remark.js';
@@ -35,6 +35,9 @@ const NAMES = Object.freeze({
   kernel_version: 'Phiên bản Chrome', hardware_preset: 'Cấu hình máy', host_os: 'Hệ điều hành', screen: 'Màn hình',
   dpr: 'Tỉ lệ điểm ảnh', launch_args: 'Tham số khởi chạy', timezone: 'Múi giờ', proxy: 'Proxy', group_id: 'Nhóm',
 });
+
+const ZONE_FIXED = 'Cố định theo nước của proxy, không theo IP';
+const ZONE_WEIGHTED = 'Bốc một múi giờ của nước proxy theo tỉ lệ dân số ước lượng';
 
 const G = { browser: 'Trình duyệt', machine: 'Máy', gpu: 'WebGL', noise: 'Nhiễu', screen: 'Màn hình', lang: 'Ngôn ngữ và vị trí', net: 'Mạng', device: 'Thiết bị và quyền riêng tư', profile: 'Hồ sơ AdsPower' };
 
@@ -98,9 +101,9 @@ function flatten(fingerprint) {
 }
 
 /** Everything createProfile sends for one machine, one version and one point of the random draws. */
-function payloadFor({ preset, os, version, versions, draw, languages, overrides }) {
+function payloadFor({ preset, os, version, versions, draw, languages, overrides, country }) {
   const applied = applySettings(overrides, { preset, random: () => draw });
-  const plan = planNewProfile({ fp: applied.fp, preset: applied.preset, hostOs: os, random: () => draw });
+  const plan = planNewProfile({ fp: applied.fp, preset: applied.preset, hostOs: os, random: () => draw, country });
   let sent = createFingerprint(plan.fp, version, versions, 'preview');
   if (plan.traits.pinBuild) {
     const dummy = `${version}.0.0.0`;
@@ -201,12 +204,13 @@ export function describeNewProfile({ country, os, kernelSettings, preset: named_
   const drawn = Object.entries(share).map(([version, s]) => ({ version, share: s }));
 
   const payloads = pool.flatMap((p) => drawn.flatMap(({ version }) => DRAWS.map((draw, i) =>
-    payloadFor({ preset: p, os: hostOs, version, versions, draw, overrides, languages: languageLists[i % languageLists.length] }))));
+    payloadFor({ preset: p, os: hostOs, version, versions, draw, overrides, country, languages: languageLists[i % languageLists.length] }))));
 
   const keys = distinct(payloads.flatMap((p) => Object.keys(p.fields)));
   const known = Object.keys(FIELDS);
   const ordered = [...known, ...keys.filter((k) => !known.includes(k))];
   const fieldItems = ordered.flatMap((key) => {
+    if (key === 'timezone') return []; // its own item below, with every zone the country can get
     const meta = FIELDS[key] ?? item('Khác', key);
     const values = payloads.filter((p) => p.fields[key] !== undefined).map((p) => p.fields[key]);
     if (values.length) return [described(key, meta, values, hostOs)];
@@ -223,6 +227,7 @@ export function describeNewProfile({ country, os, kernelSettings, preset: named_
   const totalWeight = pool.reduce((s, p) => s + p.weight, 0);
   const machines = pool.map((p) => ({ key: p.key, label: p.label, share: totalWeight ? p.weight / totalWeight : 1 }));
   const zones = zonesForCountry(country);
+  const fixedZones = newProfileZones(country);
   const plain = (key, group, label, value, state, note, noteTech) => {
     const words = typeof label === 'string' ? { label } : label;
     return { key, group, label: words.label, ...techOf(words.tech, noteTech), value, state, ...(note ? { note } : {}) };
@@ -243,7 +248,10 @@ export function describeNewProfile({ country, os, kernelSettings, preset: named_
   afterGroup(items, G.noise, [plain('noise_seeds', G.noise, named('Số nhiễu của profile', Object.keys(NOISE_FIELDS).join(', ')),
     'AdsPower cấp riêng cho từng profile; khoảng giá trị: chưa xác định', 'random', 'Không gửi khi tạo mới')]);
   afterGroup(items, G.screen, screenItems(payloads));
-  afterGroup(items, G.lang, [plain('timezone', G.lang, NAMES.timezone, zones, 'random', 'AdsPower đặt theo IP proxy')]);
+  afterGroup(items, G.lang, [fixedZones
+    ? plain('timezone', G.lang, NAMES.timezone, fixedZones.length === 1 ? fixedZones[0].zone : fixedZones.map((z) => z.zone),
+      fixedZones.length === 1 ? 'fixed' : 'random', fixedZones.length === 1 ? ZONE_FIXED : ZONE_WEIGHTED, "automatic_timezone '0'")
+    : plain('timezone', G.lang, NAMES.timezone, zones, 'random', 'AdsPower đặt theo IP proxy')]);
   items.push(
     plain('proxy', G.profile, NAMES.proxy, 'Bắt buộc phải chọn proxy', 'on', 'Không có proxy mặc định', 'proxyid, user_proxy_config'),
     plain('group_id', G.profile, NAMES.group_id, DEFAULT_GROUP_ID, 'fixed', 'Mặc định khi không chọn nhóm: chưa phân nhóm', "'0' = Ungrouped"),
@@ -389,8 +397,11 @@ export function appliedItems({ os, preset, version, body, languageFields, client
   if (screen) items.push(entry('screen', G.screen, NAMES.screen, `${screen.width}x${screen.height}`));
   if (screen || scale) items.push(entry('dpr', G.screen, named(NAMES.dpr, 'devicePixelRatio'), String(screen ? screen.dpr : Number(scale))));
   items.push(entry('launch_args', G.screen, NAMES.launch_args, args.length ? args.join(' ') : 'Không có', args.length ? 'fixed' : 'off'));
-  // No time zone is sent: AdsPower sets it from the proxy's IP, and nothing here reads it back.
-  if (fields.automatic_timezone === '1') items.push(entry('timezone', G.lang, NAMES.timezone, `Theo IP proxy${/^[A-Z]{2}$/.test(country ?? '') ? ` (${country})` : ''}`));
+  // A fixed zone of the proxy's country (new-profile-plan.js). Without one, AdsPower sets it from the proxy's IP and
+  // nothing here reads it back.
+  const zone = plainText(fields.timezone);
+  if (fields.automatic_timezone === '0' && /^[A-Za-z]+(\/[A-Za-z0-9_+-]+){1,2}$/.test(zone)) items.push(entry('timezone', G.lang, named(NAMES.timezone, `timezone ${zone}`), zone.replaceAll('_', ' '), 'fixed', "automatic_timezone '0'"));
+  else if (fields.automatic_timezone === '1') items.push(entry('timezone', G.lang, NAMES.timezone, `Theo IP proxy${/^[A-Z]{2}$/.test(country ?? '') ? ` (${country})` : ''}`));
   const inline = body.user_proxy_config?.proxy_soft;
   const saved = plainText(body.proxyid);
   items.push(

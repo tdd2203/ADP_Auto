@@ -541,7 +541,7 @@ export class AdsPower {
         // The saved choice is applied to the machines as this computer shows them (their screens may be its monitors).
         const drawn = chooseMachine({ pool: settingsPool(chosen, table.map(here)), forced: here(options.preset), fp: own, history, screens: chosen.screens });
         const applied = applySettings(chosen, { preset: drawn.preset, fp: own });
-        const plan = planNewProfile({ fp: applied.fp, preset: applied.preset, hostOs });
+        const plan = planNewProfile({ fp: applied.fp, preset: applied.preset, hostOs, country: options.country });
         drawnPreset = drawn.preset;
         fp = plan.fp;
         const { clientHints } = plan;

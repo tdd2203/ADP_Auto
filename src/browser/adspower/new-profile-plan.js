@@ -6,6 +6,7 @@ import { clientHintsForWrite } from './client-hints.js';
 import { languagesForWrite } from './languages.js';
 import { pinChromeVersion } from './kernel.js';
 import { parseResolution } from './fingerprint-verify.js';
+import { zoneForNewProfile } from './timezones.js';
 import { HOST_TRAITS, macScreenLaunchArgs, macClientHints, macUserAgent } from '../../platform/index.js';
 
 export const DEFAULT_GROUP_ID = '0';
@@ -15,12 +16,15 @@ export const FRESH_FORBIDDEN = Object.freeze(['cookie', 'tabs', 'username', 'pas
 
 /**
  * One machine for one new profile, before the Chrome version is picked.
- * @param {object} args fp: caller's fingerprint_config; preset; hostOs; random: float in [0,1)
+ * @param {object} args fp: caller's fingerprint_config; preset; hostOs; random: float in [0,1);
+ *   country: the proxy's country (ISO alpha-2): the profile gets a fixed zone of it (timezones.js), not AdsPower's
+ *   by-IP zone, unless the caller set a zone or the by-IP switch. Unknown country: by IP, as before.
  * @returns {{fp:object, traits:object, launchArgs:string[]|null, clientHints:object|null}}
  *   launchArgs and clientHints are written after the create (the create request does not take them)
  */
-export function planNewProfile({ fp: own = {}, preset, hostOs, random = Math.random }) {
-  let fp = newProfileFingerprint(own, preset, hostOs, random);
+export function planNewProfile({ fp: own = {}, preset, hostOs, random = Math.random, country }) {
+  const zone = own.timezone === undefined && own.automatic_timezone === undefined ? zoneForNewProfile(country, random) : null;
+  let fp = newProfileFingerprint(zone ? { ...own, timezone: zone } : own, preset, hostOs, random);
   const traits = HOST_TRAITS[hostOs];
   let launchArgs = null;
   if (traits.screen === 'pinned' && parseResolution(fp.screen_resolution)) launchArgs = screenLaunchArgs(fp.screen_resolution, random);

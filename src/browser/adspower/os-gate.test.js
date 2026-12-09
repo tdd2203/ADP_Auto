@@ -620,7 +620,7 @@ test('createProfile stores launch args and languages without ending freshness; a
     assert.deepEqual(stored[2], { profile_id: p.profile_id, launch_args: p.launch_args });
     assert.match(p.screen_resolution, /^\d+_\d+$/);
     const sent = ads.log.find(([c]) => c === 'create-browser')[2].fingerprint_config;
-    assert.deepEqual([sent.fonts, sent.automatic_timezone, sent.location_switch, sent.location, sent.do_not_track], [['all'], '1', '1', 'ask', 'default'], 'the create request carries them');
+    assert.deepEqual([sent.fonts, sent.automatic_timezone, sent.timezone, sent.location_switch, sent.location, sent.do_not_track], [['all'], '0', 'Asia/Ho_Chi_Minh', '1', 'ask', 'default'], 'the create request carries them');
     assert.equal(p.launch_args[0], '--force-device-scale-factor=1');
     assert.deepEqual(sent.webgl_config.webgpu, { webgpu_switch: '1' }, 'webgpu is sent, not left to the default');
     assert.equal(ads.log.find(([c]) => c === 'create-browser')[2].launch_args, undefined, 'create-browser does not take launch_args');

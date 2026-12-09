@@ -65,6 +65,7 @@ function expected(key, v) {
   if (key === 'mac_address_config') return v.model === '1' ? 'Thay địa chỉ' : 'Của máy thật';
   if (key === 'fonts') return 'Mặc định của AdsPower';
   if (key === 'screen_resolution' && v !== 'none') return v.split('_').join('x');
+  if (key === 'timezone') return v.split('_').join(' ');
   if (v === '') return '—';
   if (Array.isArray(v)) return v.join(', ');
   const words = { webrtc: { forward: 'Chuyển tiếp qua proxy' }, speech_switch: { 0: 'Giọng của máy' }, 'webgl_config.webgpu.webgpu_switch': { 1: 'Theo card đã khai' }, webgl: { 2: 'Tự khai' }, location: { ask: 'Hỏi trước' }, do_not_track: { default: 'Không gửi' }, screen_resolution: { none: 'Theo màn hình khai' } };
@@ -93,7 +94,9 @@ for (const [hostOs, table] of [['mac', MAC_PRESETS], ['windows', WINDOWS_PRESETS
       assert.equal(items.get('hardware_preset').tech, `${preset.key}; ${preset.label}`);
       for (const i of items.values()) assert.ok(!['', '#', 'undefined', 'null', '[object Object]'].includes(i.value) && !/undefined|\[object/.test(i.value), `${preset.key} ${i.key}: ${i.value}`);
       if (hostOs === 'mac') assert.equal(items.get('client_hints.model').value, '—');
-      assert.equal(items.get('timezone').value, 'Theo IP proxy (VN)');
+      assert.equal(items.get('timezone').value, 'Asia/Ho Chi Minh', 'the fixed zone of the proxy\'s country');
+      assert.equal(items.get('timezone').tech, "timezone Asia/Ho_Chi_Minh; automatic_timezone '0'");
+      assert.equal(items.get('automatic_timezone').value, 'Tắt');
       if (hostOs === 'mac') {
         assert.match(items.get('ua').value, /Chrome\/158\.0\.8127\.37/);
         // --screen-info is in device pixels, the item in CSS pixels

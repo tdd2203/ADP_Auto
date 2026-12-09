@@ -38,6 +38,8 @@
 //     location                                                                       hidden (2026-12-02, adspower-
 //   do_not_track           default (no DNT)                default                   explicit-fields.mjs): same page
 //                                                                                    values as without. Mac: reference
+//   timezone               a fixed zone of the proxy's country, automatic_timezone 0: owner 2026-12-10. Set by
+//                          planNewProfile (new-profile-plan.js); here only when the country is unknown (by IP).
 //
 // Caller-supplied values always win (tests, noise-mode 'clean', the control profile).
 import { applyHardwarePreset, pickScreenResolution } from './hardware-presets.js';

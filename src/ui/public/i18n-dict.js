@@ -1959,6 +1959,8 @@ globalThis.I18N_DICT = [
 ["AdsPower cấp riêng cho từng profile; khoảng giá trị: chưa xác định","AdsPower assigns per profile; range unknown","AdsPower 按环境分配；范围未知"],
 ["Không gửi khi tạo mới","Not sent on create","新建时不发送"],
 ["AdsPower đặt theo IP proxy","AdsPower sets it from proxy IP","AdsPower 按代理 IP 设置"],
+["Cố định theo nước của proxy, không theo IP","Fixed to the proxy's country, not by IP","按代理所在国家固定，不按 IP"],
+["Bốc một múi giờ của nước proxy theo tỉ lệ dân số ước lượng","One time zone of the proxy's country, drawn by estimated population share","按估算人口比例抽取代理所在国家的一个时区"],
 ["Bắt buộc phải chọn proxy","A proxy is required","必须选代理"],
 ["Không có proxy mặc định","No default proxy","没有默认代理"],
 ["Mặc định khi không chọn nhóm: chưa phân nhóm","With no group chosen: ungrouped","未选分组时：未分组"],
