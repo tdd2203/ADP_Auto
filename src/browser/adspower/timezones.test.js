@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ZONE_WEIGHTS, newProfileZones, zoneForNewProfile, zonesForCountry, zoneIsInCountry } from './timezones.js';
+import { localeZones } from './timezones.js';
 import { planNewProfile } from './new-profile-plan.js';
 import { describeNewProfile } from './create-preview.js';
 import { WINDOWS_PRESETS, MAC_PRESETS } from './hardware-presets.js';
@@ -69,4 +70,11 @@ test('the create preview shows the fixed zone, or every zone that can be drawn',
   const us = describeNewProfile({ country: 'US', os: 'mac', hostChip: 'Apple M4 Max', hostForm: null }).find((i) => i.key === 'timezone');
   assert.equal(us.state, 'random');
   assert.deepEqual(us.value, newProfileZones('US').map((z) => z.zone));
+});
+
+test('localeZones reads the method of newer Node and the getter of older Node', () => {
+  assert.deepEqual(localeZones({ getTimeZones: () => ['Asia/Saigon'] }), ['Asia/Saigon']);
+  assert.deepEqual(localeZones({ timeZones: ['Asia/Saigon'] }), ['Asia/Saigon']);
+  assert.deepEqual(localeZones({}), []);
+  assert.deepEqual(localeZones(null), []);
 });

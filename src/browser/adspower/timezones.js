@@ -14,11 +14,21 @@ const canonicalZone = (zone) => {
   }
 };
 
+/**
+ * The zones ICU gives a locale. Newer V8 (Node 24) has the method getTimeZones(); older Node versions have the getter
+ * timeZones instead (Intl Locale Info before its rename). A PC with an older Node read none and the gate said
+ * "country VN unknown" (owner's Windows PC, 2026-12-10), so both are read.
+ */
+export function localeZones(locale) {
+  const zones = typeof locale?.getTimeZones === 'function' ? locale.getTimeZones() : locale?.timeZones;
+  return Array.isArray(zones) ? zones : [];
+}
+
 /** The zones of a country (ISO-3166 alpha-2, any case), or null when the country is not known. */
 export function zonesForCountry(country) {
   const code = String(country ?? '').trim().toUpperCase();
   if (!/^[A-Z]{2}$/.test(code)) return null;
-  const zones = new Intl.Locale(`und-${code}`).getTimeZones?.() ?? [];
+  const zones = localeZones(new Intl.Locale(`und-${code}`));
   return zones.length ? zones.map(canonicalZone) : null;
 }
 
